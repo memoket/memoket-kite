@@ -84,6 +84,9 @@ class Vocab:
         max_width = max(1, max_width)
         out, frontier = {code}, {code}
         for _ in range(max_depth):
+            remaining = max_width - len(out)
+            if remaining <= 0:
+                break
             nxt = set()
             for c in sorted(frontier):
                 for ch in sorted(self.children(c)):
@@ -94,13 +97,8 @@ class Vocab:
                         continue
                     if ch not in out:
                         nxt.add(ch)
-            remaining = max_width - len(out)
-            if remaining <= 0:
-                break
             frontier = set(sorted(nxt)[:remaining])
             out.update(frontier)
-            if len(frontier) < len(nxt):
-                break
             if not frontier:
                 break
         return out

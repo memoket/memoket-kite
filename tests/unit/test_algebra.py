@@ -1,6 +1,7 @@
 """Offline unit tests for the symbolic retrieval core (no LLM)."""
 
 import xml.etree.ElementTree as ET
+from unittest.mock import patch
 
 import pytest
 
@@ -105,6 +106,10 @@ def test_vocab_downset_width_is_deterministic_and_includes_root():
         "bravo",
     }
     assert vocab.downset("root", max_width=0, include_candidates=True) == {"root"}
+
+    with patch.object(vocab, "children", wraps=vocab.children) as children:
+        assert vocab.downset("root", max_width=5, include_candidates=True) == set(vocab.topics)
+        children.assert_called_once_with("root")
 
 
 @pytest.mark.parametrize(
