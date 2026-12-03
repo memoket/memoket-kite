@@ -26,26 +26,29 @@
 
 import type { EngineInterface, ToolCallResult } from 'claude-code'
 
-import type { Access, Call, Ctx, Destination, ItemSource, Judgement, MemoryItem } from './model'
+import type { Access, Call, Ctx, ItemSource, Judgement, MemoryItem } from './model'
 import type { TaskMeta, Tracker } from '../types'
 import { parseCommand } from './bash'
-import { carries, contentShingles, destinationPayloads } from './carry'
-import type { CarryPayload, ResolveGitRemote } from './carry'
+import { configuredPushUrl, placeOf } from './carry'
+import type { ResolveGitRemote } from './carry'
 import { judge, targetsOf } from './classify'
-import { extractItems, isAgentMemory, isInstructionFile, itemDetail, listingPlan, needsToolCatalog, sourceOfCall, sourceOfTool, splitMcp, taskTitleOf } from './items'
+import { isAgentMemory, isInstructionFile, itemDetail, listingPlan, needsToolCatalog, sourceOfTool, splitMcp, taskTitleOf } from './items'
 import type { ItemCtx, ItemDetail } from './items'
 import { RULES, isUnder, resolvePath, secretFileRule } from './rules'
-import { maskSecrets } from './secrets'
 import type { Rules } from './rules'
 import { track } from './session'
 import { commitLive, contextFillOf, countError, hashText, homeOf, isLiveStarted, loadTracker, markLiveStarted, readTaskMeta, saltOf, seedChip, setContext, setTaskMeta, userRulesOf } from './store'
 import { aiTitleOf, transcriptLines, listSubagentTranscripts, parseLineWithText, readFileHead, readResultText, readSessionNames, sessionNameOf, unwrapPersisted, utf8Bytes } from './transcript'
 import type { ToolResultEvent, ToolUseEvent } from './transcript'
-import { byId, chipMarksOf, memoryKey, newestDestinations, taskMetaOf, taskView } from './view'
+import { byId, chipMarksOf, memoryKey, taskMetaOf, taskView } from './view'
 import type { ConnectedSource, TaskItem, TaskView } from './view'
 import { createLine, reachOfCall, touchedLines } from './live'
 import { noteAlerts, redrawBand } from './alert'
 import type { Raised } from './alert'
+import { carried, createHold, holdPrompt, holdTake, takeOf, taskViewOfHold } from './task'
+import type { CallTake, HeldBack, TaskHold } from './task'
+export { takeOf, TASK_ITEMS_MAX } from './task'
+export type { CallTake, HeldBack } from './task'
 import type { Line, LiveEnv } from './live'
 import { paneModel } from './ui/draw'
 import type { PaneModel } from './ui/draw'
@@ -568,29 +571,23 @@ function sessionStartOf($: Dollar, sessionId: string): Promise<number | undefine
   return held
 }
 
+// The host overlays these variables. Git must not write repository paths or arguments to inherited trace files.
+const gitTraceEnv = {
+  GIT_TRACE: '0', GIT_TRACE_SETUP: '0', GIT_TRACE_PERFORMANCE: '0', GIT_TRACE_REFS: '0',
+  GIT_TRACE_BARE: '0', GIT_TRACE_FSMONITOR: '0', GIT_TRACE_SHALLOW: '0', GIT_TRACE_WORKING_TREE_ENCODING: '0',
+  GIT_TRACE_PACKET: '0', GIT_TRACE_PACKFILE: '0', GIT_TRACE_PACK_ACCESS: '0', GIT_TRACE_CURL: '0',
+  GIT_TRACE2: '0', GIT_TRACE2_EVENT: '0', GIT_TRACE2_PERF: '0',
+  GIT_REDIRECT_STDOUT: '', GIT_REDIRECT_STDERR: '', GIT_REDIRECT_STDIN: '',
+}
+
 /** Resolve Git's configured push URL without contacting the remote. */
 async function gitRemoteOf($: Dollar, cwd: string, alias?: string): Promise<string | undefined> {
   try {
     const git = async (...args: string[]): Promise<string | undefined> => {
-      const result = await $.process.run(['git', ...args], { cwd, timeoutMs: 1500 })
+      const result = await $.process.run(['git', ...args], { cwd, env: gitTraceEnv, timeoutMs: 1500 })
       return result.exitCode === 0 ? result.stdout.trim() || undefined : undefined
     }
-    let name = alias
-    if (!name) {
-      const branch = await git('symbolic-ref', '--quiet', '--short', 'HEAD')
-      if (branch) name = await git('config', '--get', `branch.${branch}.pushRemote`)
-      name ??= await git('config', '--get', 'remote.pushDefault')
-      if (!name && branch) name = await git('config', '--get', `branch.${branch}.remote`)
-      if (!name) {
-        const remotes = await git('remote')
-        name = remotes && !remotes.includes('\n') ? remotes : 'origin'
-      }
-    }
-    if (name === '.') return '.'
-    const url = await git('remote', 'get-url', '--push', '--', name)
-    if (url || !alias) return url
-    // Git accepts an existing local directory even without a leading ./.
-    return await $.fs.exists(`${cwd}/${alias}`) ? '.' : undefined
+    return await configuredPushUrl(alias, git, path => $.fs.exists(`${cwd}/${path}`))
   } catch {
     return undefined
   }
@@ -713,46 +710,6 @@ export const __test = {
 
 // ------------------------------------------------------------ judging
 
-type Moment = { at: number; lane: string; order?: number }
-
-type Evidence = {
-  member: MemoryItem
-  hashes?: Set<number>
-  prints?: readonly string[]
-}
-
-/** The session's indexed content is bounded. Taken titles and key fingerprints still match after hash eviction. */
-const MAX_SHINGLES = 256_000
-
-function dropHashes(h: Hold, entry: Evidence): void {
-  if (h.shingled.delete(entry)) h.shingleCount -= entry.hashes?.size ?? 0
-  delete entry.hashes
-}
-
-function indexHashes(h: Hold, parts: readonly Evidence[]): void {
-  for (const entry of parts) {
-    if (!entry.hashes?.size) continue
-    h.shingled.add(entry)
-    h.shingleCount += entry.hashes.size
-  }
-  while (h.shingleCount > MAX_SHINGLES) dropHashes(h, h.shingled.values().next().value!)
-}
-
-/** What one call took, as the task holds it. */
-export type CallTake = {
-  id: string
-  items: MemoryItem[]
-  /** The store a connector call reached, items or none. */
-  source?: ItemSource
-  connector?: string
-  evidence?: Map<string, Evidence[]>
-  started?: Moment
-  finished?: Moment
-  payloads?: CarryPayload[]
-  /** Titles observed in MEMORY.md indexes. No index text is retained. */
-  noteTitles?: Map<string, string>
-}
-
 export type BatchResult = {
   rows: Access[]
   tracker: Tracker
@@ -850,81 +807,6 @@ export async function outerRepoOf(repo: string | undefined, repos: RepoResolver)
 }
 
 /**
- * The memory items one judged call took, stamped with when it ran, its agent
- * and where its result can be read back; the store it reached; what it sent.
- * No `$`. Its parts never throw; a caller still counts one that does.
- */
-export async function takeOf(
-  call: Call,
-  judgement: Judgement,
-  ctx: Ctx,
-  meta: {
-    id: string
-    at: number
-    agentId?: string
-    transcriptPath?: string
-    serverTools?: (server: string) => readonly string[]
-    outerRepo?: string
-    madeHere?: (abs: string) => boolean
-    /** Where a listing's names are on disk (checkListing). */
-    listed?: (abs: string) => boolean | undefined
-    gitRemote?: ResolveGitRemote
-    lane?: string
-    startOrder?: number
-    endOrder?: number
-    endedAt?: number
-  },
-  rules?: Rules,
-): Promise<CallTake> {
-  const itemCtx: ItemCtx = { ...ctx }
-  if (meta.serverTools !== undefined) itemCtx.serverTools = meta.serverTools
-  if (meta.outerRepo !== undefined) itemCtx.outerRepo = meta.outerRepo
-  if (meta.madeHere !== undefined) itemCtx.madeHere = meta.madeHere
-  if (meta.listed !== undefined) itemCtx.listed = meta.listed
-  const evidence = new Map<string, Evidence[]>()
-  const noteTitles = new Map<string, string>()
-  const items = extractItems({ ...call, id: meta.id }, judgement, itemCtx, rules, (ownerId, member, text) => {
-    const entry: Evidence = { member }
-    if (text && member.source === 'memory' && member.ref?.endsWith('/MEMORY.md')) {
-      indexNoteTitles(member.ref, text, noteTitles, rules)
-    }
-    if (member.source === 'keys') {
-      const suffix = member.ref?.slice((member.ref.lastIndexOf('#') + 1))
-      // A named key has only its own value. A whole key file represents all of its values.
-      if (member.ref?.includes('#')) {
-        entry.prints = judgement.outputKeyFingerprints?.get(`name:${member.title}`) ?? judgement.outputKeyFingerprints?.get(`kind:${suffix}`)
-        if (!entry.prints && typeof call.input.command === 'string' && call.input.command.trim() === `printenv ${member.title}`) entry.prints = judgement.secretFingerprints
-      } else entry.prints = judgement.secretFingerprints
-    } else if (text) entry.hashes = contentShingles(text)
-    const parts = evidence.get(ownerId) ?? []
-    parts.push(entry)
-    evidence.set(ownerId, parts)
-  })
-  for (const item of items) {
-    for (const member of [item, ...(item.members ?? [])]) {
-      member.at = meta.at
-      if (meta.agentId !== undefined) member.agentId = meta.agentId
-      if (meta.transcriptPath !== undefined) member.transcriptPath = meta.transcriptPath
-    }
-  }
-  const lane = meta.lane ?? 'live'
-  const take: CallTake = { id: meta.id, items, evidence, finished: { at: meta.endedAt ?? meta.at, order: meta.endOrder, lane } }
-  if (noteTitles.size) take.noteTitles = noteTitles
-  const payloads = await destinationPayloads(call, judgement, ctx, rules, meta.gitRemote)
-  if (payloads.length) {
-    take.started = { at: meta.at, order: meta.startOrder, lane }
-    take.payloads = payloads
-  }
-  const source = sourceOfCall(call, judgement, itemCtx, rules)
-  if (source !== undefined) {
-    take.source = source
-    const split = splitMcp(call.tool)
-    if (split !== undefined) take.connector = split.server
-  }
-  return take
-}
-
-/**
  * Judges a batch in order and feeds the tracker; no `$`. A call the
  * classifier throws on is counted in `failures` and left out; the rest
  * go on.
@@ -994,37 +876,6 @@ export async function judgeBatch(
 
 // ------------------------------------------------------------ the task's memories, held
 
-type Hold = {
-  sessionId: string
-  /** The person's first prompt of the session, and when it was typed. */
-  title?: { text: string; at: number }
-  /** The session's name as the app shows it (its latest `custom-title`), preferred over all else. */
-  name?: string
-  /** The engine's own title for the session (its latest `ai-title`), when it has no name. */
-  aiName?: string
-  /** Items by tool_use_id, in the order the calls were taken. */
-  calls: Map<string, MemoryItem[]>
-  /** Stores a call reached, with the servers that reached them. */
-  touched: Map<ItemSource, Set<string>>
-  outbound: Map<string, number>
-  /** Each send's places, when it was sent, and the place's send before it: what a send held back on the live line leaves out. */
-  sends: Map<string, { name: string; at: number; before?: number }[]>
-  noteTitles: Map<string, string>
-  shingled: Set<Evidence>
-  shingleCount: number
-  evidence: Map<string, { owner: MemoryItem; parts: Evidence[]; at: Moment }>
-  /** Live sends received before the historical reads are in place, released when the load finishes. */
-  duringLoad?: CallTake[]
-  /** A checked but missing or empty transcript can appear after startup. */
-  loadState: 'starting' | 'waitingForTranscript' | 'done'
-  items: number
-  rev: number
-  /** What the agent made in the session, by path: memory only. */
-  made: MadeHere
-}
-
-/** Items held at most: past it the oldest calls' items are let go. */
-export const TASK_ITEMS_MAX = 20_000
 /** How often the session's connectors are asked for again. */
 const CONNECTED_MS = 5 * 60_000
 
@@ -1052,6 +903,8 @@ export async function readProvider($: Dollar): Promise<void> {
   return providerRead
 }
 
+type Hold = TaskHold & { made: MadeHere }
+
 let hold: Hold | undefined
 /** The rules the last drain or load judged by, for the view (a drawing asks `$` for nothing but state). */
 let heldRules: Rules | undefined
@@ -1067,7 +920,7 @@ function toolsOfServer(server: string): readonly string[] {
 
 function holdOf(sessionId: string): Hold {
   if (hold === undefined || hold.sessionId !== sessionId) {
-    hold = { sessionId, calls: new Map(), touched: new Map(), outbound: new Map(), sends: new Map(), noteTitles: new Map(), evidence: new Map(), shingled: new Set(), shingleCount: 0, loadState: 'starting', items: 0, rev: (hold?.rev ?? 0) + 1, made: new MadeHere() }
+    hold = { ...createHold(sessionId, (hold?.rev ?? 0) + 1), made: new MadeHere() }
   }
   return hold
 }
@@ -1076,102 +929,6 @@ function holdOf(sessionId: string): Hold {
 function madeOf(h: Hold, env: Pick<Surroundings, 'startedAt'>): MadeHere {
   if (env.startedAt !== undefined) h.made.startedAt = env.startedAt
   return h.made
-}
-
-function takenBefore(end: Moment, start: Moment): boolean {
-  if (end.lane === 'session-start') return true
-  if (end.lane === start.lane && end.order !== undefined && start.order !== undefined) return end.order < start.order
-  if (!end.at || !start.at) return false
-  return end.at < start.at || (end.at === start.at && end.lane === start.lane)
-}
-
-function carried(h: Hold, take: CallTake, sends?: Raised[]): boolean {
-  const start = take.started
-  if (!start || !take.payloads?.length) return false
-  let changed = false
-  for (const held of h.evidence.values()) {
-    if (held.owner.toolUseId === take.id || !takenBefore(held.at, start)) continue
-    for (const payload of take.payloads) {
-      const previous = held.owner.destinations?.find(d => d.name === payload.name)
-      let matched = 0
-      let memberChanged = false
-      for (const part of held.parts) {
-        if (!carries(part.member, part.hashes, part.prints, payload)) continue
-        matched++
-        if (held.owner.isStack) {
-          const before = part.member.destinations ?? []
-          const last = before.find(d => d.name === payload.name)
-          if (!last || last.at < start.at) {
-            part.member.destinations = newestDestinations([...before, { name: payload.name, at: start.at }])
-            memberChanged = true
-          }
-        }
-      }
-      if (!matched || (previous && previous.at >= start.at && !memberChanged)) continue
-      const destination = { name: payload.name, at: Math.max(previous?.at ?? 0, start.at) }
-      const count = held.owner.isStack ? held.parts.filter(p => p.member.destinations?.some(d => d.name === payload.name)).length : 1
-      held.owner.destinations = newestDestinations([...(held.owner.destinations ?? []).filter(p => p.name !== payload.name), count > 1 ? { ...destination, count } : destination])
-      changed = true
-      sends?.push({ type: 'sent', item: held.owner, place: payload.name })
-    }
-  }
-  return changed
-}
-
-/** Sends remembered for the live line's hold-back: only the latest few can be on it. */
-const SENDS_HELD = 64
-
-/** One call's take into the hold; false when it changed nothing. `sends`: the memories it carried to a place, for the band (calls seen run here alone). */
-function holdTake(h: Hold, take: CallTake, sends?: Raised[]): boolean {
-  let changed = carried(h, take, sends)
-  for (const payload of take.payloads ?? []) {
-    const at = take.started?.at ?? 0
-    const last = h.outbound.get(payload.name)
-    if (last !== undefined && last >= at) continue
-    h.outbound.set(payload.name, at)
-    const sent = h.sends.get(take.id) ?? []
-    sent.push({ name: payload.name, at, ...(last !== undefined ? { before: last } : {}) })
-    h.sends.set(take.id, sent)
-    while (h.sends.size > SENDS_HELD) h.sends.delete(h.sends.keys().next().value as string)
-    changed = true
-  }
-  for (const [path, title] of take.noteTitles ?? []) {
-    if (h.noteTitles.get(path) === title) continue
-    h.noteTitles.set(path, title)
-    changed = true
-  }
-  if (take.items.length > 0 && !h.calls.has(take.id)) {
-    h.calls.set(take.id, take.items)
-    for (const item of take.items) {
-      const parts = take.evidence?.get(item.id) ?? [{ member: item }]
-      indexHashes(h, parts)
-      h.evidence.set(item.id, { owner: item, parts, at: take.finished ?? { at: item.at ?? 0, lane: 'live' } })
-    }
-    h.items += take.items.length
-    changed = true
-    while (h.items > TASK_ITEMS_MAX && h.calls.size > 1) {
-      const oldest = h.calls.keys().next().value as string
-      for (const item of h.calls.get(oldest) ?? []) {
-        h.evidence.get(item.id)?.parts.forEach(part => dropHashes(h, part))
-        h.evidence.delete(item.id)
-        h.items--
-      }
-      h.calls.delete(oldest)
-    }
-  }
-  if (take.source !== undefined) {
-    const servers = h.touched.get(take.source) ?? new Set<string>()
-    if (!h.touched.has(take.source)) changed = true
-    if (take.connector !== undefined) servers.add(take.connector)
-    h.touched.set(take.source, servers)
-  }
-  return changed
-}
-
-function holdPrompt(h: Hold, prompt: { at: number; text: string }): boolean {
-  if (h.title !== undefined && h.title.at <= prompt.at) return false
-  h.title = prompt
-  return true
 }
 
 /** A drained batch into the hold of its session; true when the task changed. `sends` gathers the memories it carried, for the band. */
@@ -1187,52 +944,8 @@ export function holdBatch(sessionId: string, out: Pick<BatchResult, 'takes' | 'p
   return changed
 }
 
-/**
- * The task's title: the session's name, else its ai-title, else the first
- * prompt. The prompt only once the load is done, so a name read back from
- * the transcript never replaces a long prompt a moment after it was drawn.
- */
-function titleOfHold(h: Hold): string {
-  return h.name ?? h.aiName ?? (h.loadState !== 'starting' ? h.title?.text : undefined) ?? ''
-}
-
-/** Calls the live line holds back a moment (it is still showing them land): whose items, and whose sends, the list leaves out. */
-export type HeldBack = { items: ReadonlySet<string>; sends: ReadonlySet<string> }
-
-/**
- * The task as the pane shows it. `without`: what the live line holds back:
- * those calls' items, and the places their sends reached, are left out
- * until it hands them off (a send's place until its message arrives).
- */
 function viewOfHold(h: Hold, rules?: Rules, without?: HeldBack): TaskView {
-  const items: MemoryItem[] = []
-  for (const [id, list] of h.calls) if (without === undefined || !without.items.has(id)) items.push(...list)
-  let outbound: Destination[] = Array.from(h.outbound, ([name, at]) => ({ name, at }))
-  const unsent = without === undefined ? [] : [...without.sends].flatMap(id => h.sends.get(id) ?? [])
-  if (unsent.length > 0) {
-    const isUnsent = (d: Destination): boolean => unsent.some(one => one.name === d.name && one.at === d.at)
-    outbound = outbound.flatMap(d => {
-      const one = unsent.find(u => u.name === d.name && u.at === d.at)
-      if (one === undefined) return [d]
-      return one.before !== undefined ? [{ name: d.name, at: one.before }] : []
-    })
-    for (let i = 0; i < items.length; i++) {
-      const item = items[i]!
-      if (item.destinations?.some(isUnsent)) items[i] = { ...item, destinations: item.destinations.filter(d => !isUnsent(d)) }
-    }
-  }
-  return taskView({
-    sessionId: h.sessionId,
-    title: titleOfHold(h),
-    items,
-    provider,
-    outbound,
-    noteTitles: h.noteTitles,
-    connected,
-    touched: [...h.touched.keys()],
-    status: h.loadState === 'starting' ? 'loading' : items.length > 0 ? 'ready' : 'empty',
-    ...(rules !== undefined ? { rules } : {}),
-  })
+  return taskViewOfHold(h, provider, connected, rules, without)
 }
 
 /** How often a drain looks again for the session's name (the app names a session after its first turns). */
@@ -1599,21 +1312,6 @@ async function* loadFile($: Dollar, path: string, isMain: boolean, h: Hold): Asy
 /** The connector a note the engine loaded itself is taken through (the context, no call). */
 export const CONTEXT_CONNECTOR = 'Context'
 
-/** Resolve labels from the observed local index. Links are never followed. */
-function indexNoteTitles(index: string, text: string, titles: Map<string, string>, rules?: Rules): void {
-  const dir = parentOf(index)
-  const link = /^\s*[-*+]\s+\[(.+?)\]\((?:<([^>\r\n]+)>|([^\s)]+))(?:[ \t]+(?:"[^"\r\n]*"|'[^'\r\n]*'))?\)/gm
-  for (const match of text.matchAll(link)) {
-    let relative = (match[2] ?? match[3] ?? '').split('#', 1)[0] ?? ''
-    try { relative = decodeURIComponent(relative) } catch { continue }
-    if (!/\.md$/i.test(relative) || /^(?:\/|~|\$|[a-z][\w+.-]*:)/i.test(relative)) continue
-    const path = resolvePath(relative, dir, dir)
-    if (!isUnder(path, dir)) continue
-    const title = maskSecrets(match[1]!, rules).trim().slice(0, 160)
-    if (title) titles.set(path, title)
-  }
-}
-
 /** How often the context's memory files are asked for again. */
 const CONTEXT_MEMORY_MS = 5 * 60_000
 let contextMemoryAt = 0
@@ -1873,7 +1571,8 @@ function modelOfHold(h: Hold, rules?: Rules): PaneModel {
 /** A take to the live line: the list lines it added or changed; for a send, its place and whether it carried a memory there. Never throws. */
 function noteLand($: Dollar, line: Line, take: CallTake, before: PaneModel, after: PaneModel): void {
   try {
-    const place = take.payloads?.[0]?.name
+    const first = take.payloads?.[0]
+    const place = first === undefined ? undefined : placeOf(first)
     const countAt = (model: PaneModel): number => model.delivery?.places.find(one => one.name === place)?.count ?? 0
     const lines = touchedLines(before.groups.flatMap(group => group.lines), after.groups.flatMap(group => group.lines))
     line.land(take.id, { lines, ...(place !== undefined ? { sent: { place, isCarried: countAt(after) > countAt(before) } } : {}) })

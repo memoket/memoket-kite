@@ -284,7 +284,7 @@ test('in memory, live: the task\'s title, items, people and key names; never a k
   expect(out.itemFailures).toBe(0)
   expect(out.takes.find(take => take.id === 't5')?.items).toEqual([])
   expect(holdBatch(SESSION, out)).toBe(true)
-  // Review 13: the prompt is held, and not drawn before a load says the session has no name.
+  // A prompt title can appear once the transcript confirms the session has no name.
   const view = __taskTest.view()!
   expect(view.title).toBe('')
   expect(__taskTest.hold()?.title?.text).toBe(`${M.title} plan the offsite`)
@@ -335,7 +335,7 @@ test('in memory, loaded: the first prompt behind a wrapper, subagent calls, unto
   __taskTest.reset()
 })
 
-test('a key detail shows its file class and hidden-value label', async ($, on) => {
+test('a key detail shows its file class and hidden-value label', async (_, on) => {
   const w = world(on)
   const detail = await readItemDetail(w.detail, { id: 'k:0', toolUseId: 'k', source: 'keys', kind: 'key', title: 'API_KEY', depth: 'full', level: 'high', reason: 'key', connector: '.env', origin: { label: 'env file' } })
   expect(detail).toEqual({ fields: [], caption: 'Value hidden', location: 'env file' })
@@ -374,7 +374,7 @@ function fakeKey(): string {
   return out
 }
 
-test('review 0: a session name and an ai-title have keys masked before the cut, and are cut by code point', () => {
+test('a session name and an ai-title have keys masked before the cut, and are cut by code point', () => {
   const key = fakeKey()
   const named = sessionNameOf(JSON.stringify({ type: 'custom-title', customTitle: `Rotate ${key} today` }))!
   expect(named.startsWith('Rotate ')).toBe(true)
@@ -394,7 +394,7 @@ test('review 0: a session name and an ai-title have keys masked before the cut, 
   expect(sessionNameOf(JSON.stringify({ type: 'ai-title', customTitle: 'x' }))).toBeUndefined()
 })
 
-test('review 11: with no name the ai-title is the title, over the first prompt; a name wins over both; memory only', async () => {
+test('with no name the ai-title is the title, over the first prompt; a name wins over both; memory only', async () => {
   __taskTest.reset()
   const files = transcripts()
   const live = files[LIVE]!
@@ -420,7 +420,7 @@ test('review 11: with no name the ai-title is the title, over the first prompt; 
   __taskTest.reset()
 })
 
-test('review 13: a hold not loaded shows no prompt title; a name or an ai-title it already has shows at once', async () => {
+test('a hold not loaded shows no prompt title; a name or an ai-title it already has shows at once', async () => {
   __taskTest.reset()
   holdBatch(SESSION, { takes: [], prompts: [{ at: 10, text: 'a long first prompt' }] })
   expect(__taskTest.view()).toMatchObject({ title: '', status: 'loading' })
@@ -442,7 +442,7 @@ test('review 13: a hold not loaded shows no prompt title; a name or an ai-title 
   __taskTest.reset()
 })
 
-test('review 14: a first prompt stored as a string behind a wrapper is the title; message counts stay as they were', async () => {
+test('a first prompt stored as a string behind a wrapper is the title; message counts stay as they were', async () => {
   __taskTest.reset()
   const files = transcripts()
   const wrapped = { ...base, type: 'user', uuid: 'u-0', timestamp: at(0), message: { role: 'user', content: `<system-reminder>engine context</system-reminder>\n${M.loadTitle} wrapped words` } }
@@ -470,7 +470,7 @@ test('review 14: a first prompt stored as a string behind a wrapper is the title
   __taskTest.reset()
 })
 
-test('review 9: the tail read takes the last 64 KiB, and 512 KiB only when that held no name record', async () => {
+test('the tail read takes the last 64 KiB, and 512 KiB only when that held no name record', async () => {
   const pad = (bytes: number): string => `${JSON.stringify({ type: 'assistant', uuid: 'pad', message: { content: [{ type: 'text', text: 'p'.repeat(bytes) }] } })}\n`
   const name = (title: string): string => `${JSON.stringify({ type: 'custom-title', customTitle: title, sessionId: SESSION })}\n`
   const ai = (title: string): string => `${JSON.stringify({ type: 'ai-title', aiTitle: title, sessionId: SESSION })}\n`
@@ -569,7 +569,8 @@ test('live drains and a cold rebuild agree on the items carried between main and
   }
   const live = snapshot()
   const outbound = __taskTest.view()!.outbound
-  expect(outbound.map(place => place.name)).toEqual(['Fictionalvault', 'Slack', 'Fictionalbox', 'Web'])
+  // The web request is its host's place; the searches keep the fixed word.
+  expect(outbound.map(place => place.name)).toEqual(['Fictionalvault', 'Slack', 'Fictionalbox', 'carry.invalid', 'Web'])
   expect(__taskTest.view()!.sources.flatMap(source => source.items).some(item =>
     item.destinations?.some(place => place.name === 'Fictionalvault'))).toBe(false)
   const byTitle = new Map(live.map(([name, places]) => [name, places]))
@@ -578,7 +579,7 @@ test('live drains and a cold rebuild agree on the items carried between main and
   ])
   expect(byTitle.get('Fictional autumn invitation')).toEqual([])
   expect(byTitle.get('FIRST_TOKEN')).toEqual([])
-  expect(byTitle.get('SECOND_TOKEN')).toEqual([['Web', NOW + 6_000]])
+  expect(byTitle.get('SECOND_TOKEN')).toEqual([['carry.invalid', NOW + 6_000]])
   expect(byTitle.get('DB_PASSWORD')).toEqual([['Slack', NOW + 9_000]])
 
   __taskTest.reset()

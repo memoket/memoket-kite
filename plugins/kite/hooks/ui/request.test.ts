@@ -1,3 +1,4 @@
+import { fixtureUuid } from '../fixtures/ids'
 import { expect, test } from 'claude-code/testing'
 import type { MemoryItem } from '../model'
 import { MASK } from '../secrets'
@@ -19,7 +20,7 @@ test('why preserves the recorded Bash and Agent descriptions, including an ordin
 test('why gives a search query and a readable connector name, including an opaque server', () => {
   const meeting: MemoryItem = { ...note, source: 'meetings', kind: 'recording', connector: 'memoket', tool: 'mcp__memoket__search_conversations' }
   expect(whyOf(meeting, { query: 'renewal' })).toBe('Searched Memoket for "renewal"')
-  expect(whyOf({ ...meeting, connector: '3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f' }, { query: '/private/data' })).toBe('Searched Meetings')
+  expect(whyOf({ ...meeting, connector: fixtureUuid(1) }, { query: '/private/data' })).toBe('Searched Meetings')
   expect(whyOf({ ...note, tool: 'Glob', depth: 'name' })).toBe('Listed a folder')
   expect(whyOf({ ...note, tool: 'WebFetch' })).toBe('Fetched a web page')
 })

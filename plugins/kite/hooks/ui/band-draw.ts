@@ -11,9 +11,9 @@
 import type { RenderChildren, RenderElement } from 'claude-code'
 
 import type { Alert, Shown } from '../alert'
-import { LINE_CHIP_DRAWN_W, LINE_H, lineChipSvg, svgDoc } from './draw'
+import { CELL_SEEN_PX, LINE_CHIP_DRAWN_W, LINE_H, PLACE_UNIT_PX, clipHost, lineChipSvg, placeWeigh, svgDoc, unitsOf } from './draw'
 import { palette } from './pictograms'
-import { RED, chipAlt } from './tree'
+import { CELL_PX, RED, chipAlt } from './tree'
 import type { Table } from './tree'
 
 const pal = palette.dark
@@ -36,6 +36,27 @@ export const TRAIL_ALT = { read: 'Read', sent: 'Sent' } as const
 /** The trail's length for a band `width` px across: 96 px, down to 56 on a narrow band. */
 export function trailWidth(width: number): number {
   return Math.max(TRAIL_NARROW_W, Math.min(TRAIL_W, Math.round((Number.isFinite(width) ? width : 480) * 0.2)))
+}
+
+/** The band row's step between its parts, `View ›`, a `+N` character and the least a name keeps beside a long host, in px. */
+const STEP_PX = 8
+const VIEW_PX = 61
+const MORE_CHAR_PX = 8.7
+const NAME_MIN_PX = 56
+
+/**
+ * The most a send's place takes on a band `width` px across (CELL_PX a
+ * cell), in placeWeigh units: all the row leaves, as the desktop draws it,
+ * after the chip, the name, `+N`, the trail and `View`; when that is less, up
+ * to a third of the row, the name keeping NAME_MIN_PX, so a host reads whole
+ * before the name does. Never under 6.
+ */
+export function placeUnits(width: number | undefined, trailW: number, name: string, more = 0): number {
+  const w = ((width !== undefined && Number.isFinite(width) ? width : 480) / CELL_PX) * CELL_SEEN_PX
+  const fixed = LINE_CHIP_DRAWN_W + STEP_PX + (more > 0 ? STEP_PX + `+${more}`.length * MORE_CHAR_PX : 0) + STEP_PX + Math.min(trailW, w) + 2 * STEP_PX + VIEW_PX
+  const shared = w - fixed
+  const leaves = shared - unitsOf(name, placeWeigh) * PLACE_UNIT_PX
+  return Math.max(6, Math.max(leaves, Math.min(w / 3, shared - NAME_MIN_PX)) / PLACE_UNIT_PX)
 }
 
 /** A band too narrow for the whole trail: a read leaves out its trail and the provider there, so the item's name keeps the room. */
@@ -90,8 +111,9 @@ export function bandTree(E: Table, b: BandDraw, onView: () => Promise<unknown> |
   ]
   if (b.more > 0) children.push(E.Box({ flexShrink: 0, marginLeft: 'xs', children: E.Text({ dimColor: true, tabular: true, children: `+${b.more}` }) }))
   if (hasTrail) children.push(E.Box({ flexShrink: 0, marginLeft: 'xs', children: Svg({ source: trailSvg(alert.type, b.trailW), alt: TRAIL_ALT[alert.type], ...fitted(b.trailW, TRAIL_H, b.width) }) }))
-  // The place never shrinks (a fixed short word): on a narrow band the name gives way.
-  if (hasTrail) children.push(E.Box({ flexShrink: 0, marginLeft: 'xs', children: E.Text({ wrap: 'truncate-end', maxLines: 1, ...(isSent ? { color: RED } : { dimColor: true }), children: alert.place }) }))
+  // The place never shrinks: the name gives way. A send's host past its room keeps the part that names who received it.
+  const place = isSent ? clipHost(alert.place, placeUnits(b.width, b.trailW, alert.name, b.more)) : alert.place
+  if (hasTrail) children.push(E.Box({ flexShrink: 0, marginLeft: 'xs', children: E.Text({ wrap: 'truncate-end', maxLines: 1, ...(isSent ? { color: RED } : { dimColor: true }), children: place }) }))
   children.push(E.Box({ flexGrow: 1 }))
   if (!isSent && alert.word !== undefined) children.push(E.Box({ flexShrink: 0, marginLeft: 'xs', children: E.Text({ color: RED, children: alert.word }) }))
   children.push(E.Box({ flexShrink: 0, marginLeft: 'xs', children: E.Button({ key: 'kite:view', plain: true, dimColor: true, label: VIEW_LABEL, onPress: onView }) }))

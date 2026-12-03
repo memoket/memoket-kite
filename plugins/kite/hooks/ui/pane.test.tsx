@@ -21,7 +21,6 @@ import {
   LINE_CHIP_W,
   LINE_H,
   LINE_MARK_MAX,
-  MAX_W,
   MIN_W,
   SOURCE_NAMES,
   SOURCE_ORDER,
@@ -1156,7 +1155,7 @@ test('drawings: field labels read short', () => {
 const LONG_EN = 'Prep me for tomorrow’s renewal call with Northwind and pull the last QBR notes, the open invoices and anything Sam said about pricing'
 const LONG_ZH = '整理本周所有客户续约会议的纪要并对比上季度报价差异与发票状态然后起草回复邮件给法务同事'.slice(0, 40)
 
-test('round 3d A: the header is host Text in the host\'s face: the glyph drawn, `Memory Console` bold, the title at most two lines the host wraps; red while a high-risk item arrives', () => {
+test('the header is host Text in the host\'s face: the glyph drawn, `Memory Console` bold, the title at most two lines the host wraps; red while a high-risk item arrives', () => {
   const view = treeView()
   const model = paneModel(view)
   for (const width of [256, 352, 512, 560]) {
@@ -1214,7 +1213,6 @@ test('drawings: a drawing wider than the body scales whole', () => {
 })
 
 test('drawings: the opened item: its title on the value column for every kind; the wordmark level with ‹ › ×; a quiet title on the terminal', () => {
-  const now = Date.parse('2026-11-25T20:00:00Z')
   const view = treeView()
   const items = view.sources.flatMap(source => source.items)
   const g = geometryOf(400)
@@ -1290,7 +1288,7 @@ function token(seed: number, n: number): string {
   return out
 }
 
-test('review 3: what was asked is masked whole before it is cut; a quoted header is masked', () => {
+test('what was asked is masked whole before it is cut; a quoted header is masked', () => {
   const key = token(7, 40)
   // A key late in a long JSON argument: cut at 80 it would lose its closing quote.
   const asked = askedOf({ body: { model: 'model-x', temperature: 0.2, prompt: 'p'.repeat(40), api_key: key } }) ?? ''
@@ -1305,7 +1303,7 @@ test('review 3: what was asked is masked whole before it is cut; a quoted header
   expect(askedOf({ password: key.slice(0, 12), query: 'inbox' })).toBe(`password ${MASK}, query inbox`)
 })
 
-// ------------------------------------------------------------ round 3b: what the desktop and a live session showed
+// ------------------------------------------------------------ what the desktop and a live session showed
 
 const MEM_DIR = `${HOME}/.claude/projects/${PROJECT}/memory`
 
@@ -1319,7 +1317,7 @@ test('the context line moves during a turn: each drain reads the fill as it stan
   await w.clock.settle()
   const writes = (): unknown[] => w.sets.filter(one => one.key === 'context').map(one => (one.value as { value: unknown }).value)
   expect(writes()).toEqual([{ tokens: 10_000, window: 200_000, percent: 5 }])
-  // Probe C: the agent works on; the window fills. Before, nothing moved until session.measure at the turn's end.
+  // The context meter should advance before the final session measurement arrives.
   context.tokens = 180_000
   context.percent = 90
   for (let i = 0; i < 5; i++) await $.tool.call({ tool: 'Read', file_path: `${REPO}/src/f${i}.ts` } as never)
@@ -1395,7 +1393,7 @@ test('an opened item stays open when the agent reads it more deeply, and shows t
   await pane.press({ key: `open:${globId}:0` })
   await w.clock.settle()
   expect(await pane.find({ type: 'Button', key: 'kite:close' })).toBeDefined()
-  // P3: the agent reads the open note whole. Before, the item's id moved to the read and the pane fell back to the list.
+  // Reading the full note should preserve the selection made from its listing.
   await $.tool.call({ tool: 'Read', file_path: alpha } as never)
   const readId = w.ids[1]!
   w.held.set(LIVE, { text: transcriptOf([{ id: globId, tool: 'Glob', input: { pattern: '*.md', path: MEM_DIR }, text: `${alpha}\n${beta}` }, { id: readId, tool: 'Read', input: { file_path: alpha }, text: 'ALPHA-BODY first line' }]), mtimeMs: NOW })
@@ -1446,9 +1444,9 @@ test('a chip\'s alt says how many memories the call took, a listing\'s folded na
   const E = { ...RAW, Svg: sizedSvg(RAW.Svg!) }
   const altOf = (tree: unknown): string => String(nodesOf(tree).find(node => node.type === 'Svg')?.props.alt)
   const marks = Array.from({ length: 24 }, () => ({ kind: 'doc' as const, level: 'ordinary' as const, depth: 'name' as const }))
-  // R3: a chip holds at most 24 marks; before, a 200-item call read `24 memories`.
+  // The chip can draw only 24 marks, so its count must come from the full result.
   expect(altOf(chipTree(E, marks, false, undefined, 'auto', 200))).toBe('200 memories')
-  // P4: `ls` of 60 files: 12 names and a stack of 48.
+  // A 60-file listing groups the 48 names beyond the first twelve.
   const listed: MemoryItem[] = [...Array.from({ length: 12 }, () => item('files', 'doc', 'ordinary', 'name')), item('files', 'doc', 'ordinary', 'name', { isStack: true, count: 48 })]
   const ci = chipMarksOf(listed)
   expect(ci.items).toBe(60)
@@ -1477,9 +1475,9 @@ test('a folded line opens every named member as a plain dim button on both surfa
   }
 })
 
-// ------------------------------------------------------------ round 3d
+// ------------------------------------------------------------ desktop layout
 
-test('round 3d A: mounted on the desktop, the wordmark turns red as a high-risk item arrives, and back to ink once FLASH_MS has passed', async ($, on) => {
+test('mounted on the desktop, the wordmark turns red as a high-risk item arrives, and back to ink once FLASH_MS has passed', async ($, on) => {
   __taskTest.reset()
   __paneTest.reset()
   const w = world(on)
@@ -1508,7 +1506,7 @@ test('round 3d A: mounted on the desktop, the wordmark turns red as a high-risk 
   __paneTest.reset()
 })
 
-test('round 3d B: a folder label after a shared name never vanishes: its box does not shrink, the name\'s does; cut to its own share with its own ellipsis', () => {
+test('a folder label after a shared name never vanishes: its box does not shrink, the name\'s does; cut to its own share with its own ellipsis', () => {
   const longName = 'quarterly-planning-and-renewal-forecast-notes'
   const view = taskView({
     sessionId: 's',
@@ -1555,7 +1553,7 @@ test('round 3d B: a folder label after a shared name never vanishes: its box doe
   expect(clipUnits('quarterly-reports-archive-north/site', 12)).toBe('quarterly-r…')
 })
 
-test('round 3d C: an opened item keeps the list\'s column: held to MAX_COLS cells with the same inset on a wide body, so no edge moves', async ($, on) => {
+test('an opened item keeps the list\'s column: held to MAX_COLS cells with the same inset on a wide body, so no edge moves', async ($, on) => {
   const view = treeView()
   const model = paneModel(view)
   const one = view.sources.flatMap(source => source.items)[0]!
@@ -1589,7 +1587,7 @@ test('round 3d C: an opened item keeps the list\'s column: held to MAX_COLS cell
   __paneTest.reset()
 })
 
-test('round 3d D: detail fields: the label on its value\'s first line; a narrow body puts it above the value; a label said once for rows that repeat it', () => {
+test('detail fields: the label on its value\'s first line; a narrow body puts it above the value; a label said once for rows that repeat it', () => {
   const one = treeView().sources.find(source => source.source === 'calendar')!.items[0]!
   const on = DETAIL_ON
   const fields = [
@@ -1632,7 +1630,7 @@ function contrast(a: string, b: string): number {
   return (hi! + 0.05) / (lo! + 0.05)
 }
 
-test('round 3d E: ordinary chips at least 3:1 on the ground and well short of the ink; a slot chip its kind\'s own mark, at least 2:1 and fainter', () => {
+test('ordinary chips at least 3:1 on the ground and well short of the ink; a slot chip its kind\'s own mark, at least 2:1 and fainter', () => {
   for (const theme of ['light', 'dark'] as const) {
     const p = palette[theme]
     expect(contrast(p.grey, p.ground)).toBeGreaterThanOrEqual(3)

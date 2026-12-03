@@ -4,15 +4,18 @@
 // here is made up. Kept as a module (not .jsonl files) because a test reads
 // no disk; the test's fake file system serves these texts.
 
+import { fixtureUuid } from './ids'
+
 export const HOME = '/home/tester'
 export const REPO = `${HOME}/work/demo`
 export const PROJECTS = `${HOME}/.claude/projects`
 export const PROJECT = '-home-tester-work-demo'
-export const SESSION = '0f0f0f0f-1111-4222-8333-444444444444'
+export const SESSION = fixtureUuid(3)
+const OLD_SESSION = fixtureUuid(4)
 export const MAIN = `${PROJECTS}/${PROJECT}/${SESSION}.jsonl`
 export const AGENT_ID = 'a5ynth3t1c'
 export const AGENT = `${PROJECTS}/${PROJECT}/${SESSION}/subagents/agent-${AGENT_ID}.jsonl`
-export const OLD = `${PROJECTS}/${PROJECT}/99999999-0000-4000-8000-000000000000.jsonl`
+export const OLD = `${PROJECTS}/${PROJECT}/${OLD_SESSION}.jsonl`
 
 /** The test clock's now: every file below but OLD lies within 30 days of it. */
 export const NOW = Date.parse('2026-11-25T12:00:00.000Z')
@@ -98,8 +101,8 @@ const agentLines: object[] = [
 ]
 
 const oldLines: object[] = [
-  use({ ...base, sessionId: '99999999-0000-4000-8000-000000000000' }, '2026-10-01T09:00:00.000Z', IDS.oldRead, 'Read', { file_path: `${REPO}/old.txt` }),
-  result({ ...base, sessionId: '99999999-0000-4000-8000-000000000000' }, '2026-10-01T09:00:01.000Z', IDS.oldRead, 'old'),
+  use({ ...base, sessionId: OLD_SESSION }, '2026-10-01T09:00:00.000Z', IDS.oldRead, 'Read', { file_path: `${REPO}/old.txt` }),
+  result({ ...base, sessionId: OLD_SESSION }, '2026-10-01T09:00:01.000Z', IDS.oldRead, 'old'),
 ]
 
 const jsonl = (lines: object[]): string => `${lines.map(line => JSON.stringify(line)).join('\n')}\n`

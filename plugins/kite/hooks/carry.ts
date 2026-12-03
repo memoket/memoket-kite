@@ -3,12 +3,15 @@ import { CURL, WGET, HTTPIE, SSH, SCP, RSYNC, flagValues, parseCommand, position
 import type { ShellStep } from './bash'
 import { connectorDirection } from './classify'
 import type { Call, Ctx, Judgement, MemoryItem } from './model'
-import { isSecretName, resolvePath, RULES } from './rules'
+import { isSecretName, resolvePath, RULES, splitMcp } from './rules'
 import type { Rules } from './rules'
 import { findSecrets, fingerprint, knownInputFingerprints } from './secrets'
 
 export type CarryPayload = {
+  /** The place's fixed label: Web, GitHub, git push, a connector's name. */
   name: string
+  /** The real host the request named (`webhook.site`), when it named one plainly. Memory only. */
+  host?: string
   parts: string[]
   hashes: Set<number>
   keyPrints: Set<string>
@@ -53,19 +56,30 @@ const SECRET_TITLE = /^[\w.-]+$/
 
 export function carries(item: MemoryItem, hashes: ReadonlySet<number> | undefined, keyPrints: readonly string[] | undefined, payload: CarryPayload): boolean {
   if (payload.files !== undefined && item.ref !== undefined && payload.files.has(fileOfRef(item))) return true
-  if (item.source === 'keys' || item.kind === 'key') return keyPrints?.some(fp => payload.keyPrints.has(fp)) === true
+  const title = carryTitle(item)
+  if (title && payload.parts.some(part => hasTitle(part, title))) return true
+  return carriesPrints(item.source === 'keys' || item.kind === 'key', item.depth === 'name', hashes, keyPrints, payload)
+}
+
+export function carryTitle(item: MemoryItem): string | undefined {
+  if (item.source === 'keys' || item.kind === 'key') return undefined
   const title = item.title
   const genericFile = (item.source === 'files' || item.source === 'photos' || item.source === 'screen' || (item.source === 'docs' && /\.\w+$/.test(title))) && GENERIC_FILE.test(title.replace(/\.[\w]{1,8}$/u, ''))
   if (Array.from(title).length >= 8 && !genericFile && !item.ref?.startsWith('screen:desktop:') &&
-      !(SECRET_TITLE.test(title) && isSecretName(title)) && payload.parts.some(part => hasTitle(part, title))) return true
-  if (!hashes || item.depth === 'name') return false
+      !(SECRET_TITLE.test(title) && isSecretName(title))) return title
+  return undefined
+}
+
+export function carriesPrints<T>(isKey: boolean, nameOnly: boolean, hashes: Iterable<T> | undefined, keyPrints: readonly string[] | undefined, payload: { hashes: ReadonlySet<T>; keyPrints: ReadonlySet<string> }): boolean {
+  if (isKey) return keyPrints?.some(fp => payload.keyPrints.has(fp)) === true
+  if (!hashes || nameOnly) return false
   let common = 0
   for (const hash of hashes) if (payload.hashes.has(hash) && ++common === 3) return true
   return false
 }
 
 /** The file an item was taken from: its ref, less a key's `#NAME` (a key file's named value). */
-function fileOfRef(item: MemoryItem): string {
+export function fileOfRef(item: MemoryItem): string {
   const ref = item.ref ?? ''
   return item.source === 'keys' ? ref.replace(/#[^/#]*$/, '') : ref
 }
@@ -75,7 +89,7 @@ function fileOfRef(item: MemoryItem): string {
  * of a path (`docs/plan-notes.md`, `plan-notes.md/`) names a file, it does not
  * carry what the file says.
  */
-function hasTitle(part: string, title: string): boolean {
+export function hasTitle(part: string, title: string): boolean {
   for (let at = part.indexOf(title); at >= 0; at = part.indexOf(title, at + 1)) {
     const before = part[at - 1]
     const after = part[at + title.length]
@@ -94,8 +108,8 @@ function isLocalHost(host: string): boolean {
   return LOCAL.test(host) || /^(?:0{0,4}:){2,7}0{0,3}1$/i.test(bare)
 }
 
-/** A named Git remote and a shell variable may resolve at execution time. Neither is displayed. */
-function remoteHost(target: string, mode: 'web' | 'git' | 'copy' | 'ssh'): string | undefined {
+/** A named Git remote and a shell variable may resolve at execution time. Neither is displayed. The host as typed. */
+function typedHost(target: string, mode: 'web' | 'git' | 'copy' | 'ssh'): string | undefined {
   if (!target || PATH_START.test(target) || target === '::1' || /^:\d/.test(target)) return undefined
   const url = URL_START.test(target)
   if (isLocalHost(target)) return undefined
@@ -105,11 +119,47 @@ function remoteHost(target: string, mode: 'web' | 'git' | 'copy' | 'ssh'): strin
   if (!url && mode === 'copy' && !/^[^/]+:/.test(target)) return undefined
   if (!url && mode === 'web' && !target.includes('\0') && !/^(?:[^/]+\.|localhost(?:[:/?#]|$)|\[)/i.test(target)) return undefined
   const authority = suffix.split(/[/?#]/, 1)[0]!.replace(/^.*@/, '')
-  const host = (authority.match(/^(\[[^\]]+\]|[^:]+)/)?.[1] ?? '').toLowerCase()
+  const host = authority.match(/^(\[[^\]]+\]|[^:]+)/)?.[1] ?? ''
   return host && !isLocalHost(host) ? host : undefined
 }
 
+/** The host a target reaches, lowercased. */
+function remoteHost(target: string, mode: 'web' | 'git' | 'copy' | 'ssh'): string | undefined {
+  return typedHost(target, mode)?.toLowerCase()
+}
+
 const GAP = '\0'
+const HOST_WORDS = /^[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}_-]+)*$/u
+const IP6 = /^\[[0-9a-f:.]+\]$/i
+
+/**
+ * A host as the pane names it, from the host as typed: lowercased, no
+ * trailing dot, an IP literal as written. Undefined when the request leaves
+ * it open (a shell variable, a remote not yet resolved), spells it as no host
+ * is spelled, or spells a key in it (checked as typed: some keys need their
+ * upper case to be known).
+ */
+function plainHost(typed: string | undefined): string | undefined {
+  if (typed === undefined || typed.includes(GAP) || findSecrets(typed).length > 0) return undefined
+  const bare = typed.toLowerCase().replace(/\.$/, '')
+  if (bare.length > 253 || !(IP6.test(bare) || HOST_WORDS.test(bare)) || findSecrets(bare).length > 0) return undefined
+  return bare
+}
+
+/** The host a URL parser reaches for `href`, as plainHost spells it; undefined when it cannot parse it. */
+function parsedHost(href: string): string | undefined {
+  try {
+    return new globalThis.URL(href).hostname.toLowerCase().replace(/\.$/, '')
+  } catch {
+    return undefined
+  }
+}
+
+/** The place a payload went, as it is shown and counted: its host when it has one, else its label. */
+export function placeOf(payload: Pick<CarryPayload, 'name' | 'host'>): string {
+  return payload.host ?? payload.name
+}
+
 const URL = /[a-z][a-z\d+.-]*:\/\/[^\s"'<>]+/gi
 const LOCAL_PATH = /(["'])(?:~?[\/\\]|[a-z]:[\/\\])[^"'\r\n]*\1|(?:^|(?<=[\s\0"'(@=,:;>]))(?:~?[\/\\]|[a-z]:[\/\\])(?:\\ |[^\s"'<>|;,)&#])*/gi
 
@@ -132,14 +182,15 @@ function sanitize(text: string, cwd: string): string[] {
   return parts.flatMap(p => p.split(GAP).filter(Boolean))
 }
 
-type RawDestination = { name: string; parts: string[]; files?: string[]; git?: { cwd: string; alias?: string } }
+type RawDestination = { name: string; host?: string; parts: string[]; files?: string[]; git?: { cwd: string; alias?: string } }
+
 export type ResolveGitRemote = (cwd: string, alias: string | undefined) => Promise<string | undefined>
 const opts = (names: string): Record<string, number> => Object.fromEntries(names.split(' ').map(name => [name, 1]))
 const GH = opts('-R --repo --hostname -X --method -f -F --field --raw-field -H --header --input -q --jq -t --template --json -b --body -T --title -B --base --head -l --label -a --assignee -m --milestone --body-file -L --limit -s --state -A --author -S --search --cache -p --project -r --reviewer')
 const GIT_GLOBAL = opts('-C -c --git-dir --work-tree --namespace --exec-path --config-env')
 const PUSH = opts('--repo --receive-pack --exec --push-option -o --recurse-submodules')
 
-function shellDestination(step: ShellStep, home: string): RawDestination | undefined {
+function shellDestination(step: ShellStep, home: string): RawDestination | RawDestination[] | undefined {
   const { name, stdin } = step
   // Quote removal does not change the option syntax the executable receives.
   let words = step.args.map(w => ({ ...w, quoted: false }))
@@ -177,9 +228,10 @@ function shellDestination(step: ShellStep, home: string): RawDestination | undef
       }
     }
   }
-  const make = (name: string, readsStdin = false): RawDestination => {
+  // `leave`: targets another destination of the same request reaches; their words are not this one's data.
+  const make = (name: string, readsStdin = false, leave: ReadonlySet<string> = new Set()): RawDestination => {
     const parts = words.flatMap(w => {
-      if (localWords.has(w) || omit.has(w.v)) return [GAP]
+      if (localWords.has(w) || omit.has(w.v) || leave.has(w.v) || (w.v.startsWith('--url=') && leave.has(w.v.slice(6)))) return [GAP]
       const literal = w.literal ?? w.v
       if (literal.startsWith('--url=') && urls.has(w.v.slice(6))) {
         const url = literal.slice(6)
@@ -227,7 +279,18 @@ function shellDestination(step: ShellStep, home: string): RawDestination | undef
     const readsStdin = name === 'curl'
       ? values(flags, '-d', '--data', '--data-binary', '--data-ascii', '--data-urlencode', '--json', '-F', '--form', '-T', '--upload-file').some(v => /(?:^|[=@<])-$/.test(v))
       : name === 'wget' ? values(flags, '--post-file', '--body-file').includes('-') : true
-    return make('Web', readsStdin)
+    // One destination per place: each plain host once with its own targets, and the label once for targets whose host is open.
+    const byHost = new Map<string | undefined, Set<string>>()
+    for (const t of targets) {
+      const typed = typedHost(t, 'web')
+      if (typed === undefined) continue
+      const host = plainHost(typed)
+      byHost.set(host, (byHost.get(host) ?? new Set()).add(t))
+    }
+    return [...byHost].map(([host, own]) => {
+      const dest = make('Web', readsStdin, new Set(targets.filter(t => !own.has(t))))
+      return host === undefined ? dest : { ...dest, host }
+    })
   }
   if (name === 'gh') {
     localOptions(GH, '-q', '--jq', '-t', '--template', '--body-file', '--input')
@@ -257,6 +320,8 @@ function shellDestination(step: ShellStep, home: string): RawDestination | undef
       if (!host) return undefined
       if (remote) omit.add(remote)
       const dest = make(host === 'github.com' ? 'GitHub' : 'git push')
+      const shown = host === 'github.com' || remote === undefined ? undefined : plainHost(typedHost(remote, 'git'))
+      if (shown !== undefined) dest.host = shown
       if (host === '?' && !remote?.includes(GAP)) dest.git = { cwd, alias: remote }
       return dest
     }
@@ -282,13 +347,18 @@ function shellDestination(step: ShellStep, home: string): RawDestination | undef
     return make(name, true)
   }
   if (!step.outboundRule) return undefined
+  let host: string | undefined
   if (step.outboundRule === 'outbound.nc') {
     const target = args(opts('-p -s -w -x -X -e -c -i -q'))[0]
     if (!target || words.some(w => w.v === '-U' || w.v === '--unixsock') || /^(unix|abstract|file|pipe|open)[:-]/i.test(target) || !remoteHost(target, 'ssh')) return undefined
+    // The connection's own host: the one word nc reaches.
+    host = plainHost(typedHost(target, 'ssh'))
   }
   // Fixed labels only. A judgement's display target can contain a path or host.
   const label = ({ 'outbound.mail': 'Mail', 'outbound.cloud': 'Cloud', 'outbound.publish': 'Publish', 'outbound.deploy': 'Deploy', 'outbound.nc': 'Network' } as Record<string, string>)[step.outboundRule]
-  return make(label ?? 'Network')
+  const dest = make(label ?? 'Network')
+  if (host !== undefined) dest.host = host
+  return dest
 }
 
 const ID_SERVER = /^(?:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|(?=[a-f]*\d)[0-9a-f]{12,})$/i
@@ -314,7 +384,12 @@ function destinations(call: Call, judgement: Judgement, ctx: Pick<Ctx, 'cwd' | '
   if (judgement.ruleId === 'call.denied') return []
   if (tool === 'WebFetch') {
     const url = input.url
-    return typeof url === 'string' && remoteHost(url, 'web') ? [{ name: 'Web', parts: [URL_START.test(url) ? url : 'https://' + url] }] : []
+    const typed = typeof url === 'string' ? typedHost(url, 'web') : undefined
+    if (typeof url !== 'string' || !typed) return []
+    const href = URL_START.test(url) ? url : 'https://' + url
+    // The fetch parses the URL itself: where its parser reads another host (a backslash before an @), the label is shown.
+    const shown = plainHost(typed)
+    return [{ name: 'Web', ...(shown !== undefined && shown === parsedHost(href) ? { host: shown } : {}), parts: [href] }]
   }
   if (tool === 'WebSearch') return typeof input.query === 'string' ? [{ name: 'Web', parts: [input.query] }] : []
   if (tool === 'Bash') {
@@ -338,10 +413,9 @@ function destinations(call: Call, judgement: Judgement, ctx: Pick<Ctx, 'cwd' | '
   const parts: string[] = []
   stringValues(input, parts)
   if (tool.startsWith('mcp__')) {
-    const split = tool.indexOf('__', 5)
-    if (split < 0) return []
-    const server = tool.slice(5, split)
-    const op = tool.slice(split + 2)
+    const split = splitMcp(tool)
+    if (!split?.name) return []
+    const { server, name: op } = split
     if (/^(?:local[-_])?(?:file[-_]?system|files|desktop[-_]?commander|subagents?|claude[-_]?code|terminal)$/i.test(server)) return []
     if (rules.internalServers.some(prefix => server.toLowerCase().startsWith(prefix.toLowerCase())) || rules.connectorControlTools.includes(op)) return []
     if (!judgement.flags.isOutbound && connectorDirection(op, undefined, rules) !== 'send') return []
@@ -360,6 +434,10 @@ export async function destinationPayloads(call: Call, judgement: Judgement, ctx:
         const host = remoteHost(remote, 'git')
         if (!host || host === '?') continue
         if (host === 'github.com') dest.name = 'GitHub'
+        else {
+          const shown = plainHost(typedHost(remote, 'git'))
+          if (shown !== undefined) dest.host = shown
+        }
       }
     }
     const parts = dest.parts.flatMap(text => sanitize(text, ctx.cwd))
@@ -382,7 +460,27 @@ export async function destinationPayloads(call: Call, judgement: Judgement, ctx:
         if (remoteHost(url, 'web')) await fpOf(url)
       }
     }
-    result.push({ name: dest.name, parts, hashes, keyPrints, ...(dest.files ? { files: new Set(dest.files) } : {}) })
+    result.push({ name: dest.name, ...(dest.host !== undefined ? { host: dest.host } : {}), parts, hashes, keyPrints, ...(dest.files ? { files: new Set(dest.files) } : {}) })
   }
   return result
+}
+
+/** Ask Git for its effective push URL, including its local rewrite rules. */
+export async function configuredPushUrl(alias: string | undefined, git: (...args: string[]) => Promise<string | undefined>, local: (path: string) => Promise<boolean>): Promise<string | undefined> {
+  let name = alias
+  if (!name) {
+    const branch = await git('symbolic-ref', '--quiet', '--short', 'HEAD')
+    if (branch) name = await git('config', '--get', `branch.${branch}.pushRemote`)
+    name ??= await git('config', '--get', 'remote.pushDefault')
+    if (!name && branch) name = await git('config', '--get', `branch.${branch}.remote`)
+    if (!name) {
+      const remotes = await git('remote')
+      name = remotes && !remotes.includes('\n') ? remotes : 'origin'
+    }
+  }
+  if (name === '.') return '.'
+  const url = await git('remote', 'get-url', '--push', '--', name)
+  if (url || !alias) return url
+  // Git accepts an existing local directory even without a leading ./.
+  return await local(alias) ? '.' : undefined
 }

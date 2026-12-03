@@ -12,17 +12,22 @@ import { NO_KEY_VALUE, detailLocation } from '../items'
 import { newestDestinations, type TaskItem } from '../view'
 import type { Delivery, Geometry, Glyph, ListGroup, ListLine, Mode, PaneModel, Route, RoutePlace, RouteSource, Stats, Tag } from './draw'
 import {
+  CELL_SEEN_PX,
   CONTEXT_NARROW_CW,
+  DIM_PLACES,
   GLYPH_W,
   LINE_CHIP_DRAWN_W,
   LINE_H,
+  PLACE_UNIT_PX,
   ROUTE_PITCH,
+  ROUTE_TIGHT_CW,
   SLOT_KIND,
   SOURCE_NAMES,
   STRETCH_W,
   WORDMARK,
   chipGlyphs,
   chipSvg,
+  clipHost,
   clipUnits,
   contextBarSvg,
   contextWords,
@@ -31,11 +36,16 @@ import {
   geometryOf,
   glyphSvg,
   hairlineSvg,
+  isHostWord,
+  keepsDomain,
   lineChipSvg,
   memberOrigin,
   nounOf,
   routeSlices,
+  routeWidth,
 } from './draw'
+
+export { ROUTE_TIGHT_CW }
 
 /** The elements a tree is built from; `Svg` absent where the surface has none (the terminal). */
 export type Table = {
@@ -182,9 +192,15 @@ function nameTone(level: ItemLevel): Pick<TextProps, 'color' | 'dimColor'> {
   return level === 'high' ? { color: RED } : level === 'ordinary' ? { dimColor: true } : {}
 }
 
+/** The tag a host too long for its share reads: the route map above names the host. */
+export const SENT_WORD = 'Sent'
+
 function tagText(E: Table, tag: Tag, wordLimit: number): RenderElement {
-  const word = E.Text({ size: 'footnote', color: RED, weight: 'semibold', wrap: 'truncate-end', children: clipUnits(tag.word, wordLimit) })
-  if (!tag.more) return word
+  // A host shows only while the part that names who received it fits; else the name keeps the room.
+  const isCut = isHostWord(tag.word) && !keepsDomain(tag.word, wordLimit)
+  const shown = isCut ? SENT_WORD : isHostWord(tag.word) ? clipHost(tag.word, wordLimit) : clipUnits(tag.word, wordLimit)
+  const word = E.Text({ size: 'footnote', color: RED, weight: 'semibold', wrap: 'truncate-end', children: shown })
+  if (!tag.more || isCut) return word
   return E.Text({ size: 'footnote', wrap: 'truncate-end', children: [word, E.Text({ dimColor: true, children: ` +${tag.more}` })] })
 }
 
@@ -193,11 +209,15 @@ function destinationLine(E: Table, delivery: Delivery): RenderElement {
   const dim = (words: string) => E.Text({ dimColor: true, children: words })
   const parts: RenderChildren[] = [dim('Sent to'), ' ', delivery.provider, ' ', dim(countWords(delivery.count, 'items'))]
   if (delivery.places.length === 0) parts.push(dim(', nowhere else'))
+  // Every place a memory went to; of those sent nothing, the newest few, as the route map has them.
+  const empty = delivery.places.filter(place => !(place.count > 0))
+  const folded = empty.length > DIM_PLACES + 1 ? empty.length - DIM_PLACES : 0
+  const shown = new Set(empty.slice(0, folded > 0 ? DIM_PLACES : empty.length))
   for (const place of delivery.places) {
-    parts.push('   ')
-    if (place.count > 0) parts.push(E.Text({ color: RED, weight: 'semibold', children: place.name }), ' ', dim(countWords(place.count, 'items')))
-    else parts.push(dim(place.name))
+    if (place.count > 0) parts.push('   ', E.Text({ color: RED, weight: 'semibold', children: place.name }), ' ', dim(countWords(place.count, 'items')))
+    else if (shown.has(place)) parts.push('   ', dim(place.name))
   }
+  if (folded > 0) parts.push('   ', dim(`+${folded} more`))
   return E.Text({ size: 'footnote', children: parts })
 }
 
@@ -388,9 +408,6 @@ function headerOf(E: Table, title: string, mode: Mode, isRed: boolean): RenderEl
 /** The most lines that matter drawn above `Show all`; past it a dim `+N more`. */
 export const RISK_MAX = 6
 
-/** The content width under which the route map's source side takes 48%, so the names keep their room. */
-export const ROUTE_TIGHT_CW = 300
-
 /** The content width under which the provider's count is left out: it is always the `taken` number right above. */
 export const ROUTE_BARE_CW = 260
 
@@ -457,16 +474,37 @@ function routeSourceCell(E: Table, mode: Mode, one: RouteSource): RenderElement[
   ]
 }
 
+/** The route map's steps between its columns (`xs`) and a tabular digit, in px. */
+const ROUTE_STEP_PX = 8
+const DIGIT_PX = 8.7
+
 /**
- * A place on a route row: its name in its tone, cut at the end on one line,
- * then its count dim in a Box of its own that never shrinks (for a red place
- * the number of memories carried there, which a cut must never take). On the
- * narrowest panes the provider's count is left out: it is the `taken` number.
+ * The room a place has on a route row, in placeWeigh units: the content as
+ * the desktop draws it, less the source side, the drawing and the steps
+ * between, less its count.
  */
-function routePlaceCells(E: Table, place: RoutePlace, isBare: boolean): RenderElement[] {
+function routePlaceRoom(g: Geometry, count: string | undefined): number {
+  const cw = (g.W / CELL_PX) * CELL_SEEN_PX - 2 * g.M
+  const left = (cw * parseFloat(routeLeft(g.CW))) / 100
+  const right = cw - left - routeWidth(g.CW) - 2 * ROUTE_STEP_PX
+  return Math.max(4, (right - (count === undefined ? 0 : ROUTE_STEP_PX + count.length * DIGIT_PX)) / PLACE_UNIT_PX)
+}
+
+/**
+ * A place on a route row: its name in its tone on one line (a host cut to
+ * keep the part that names who received it), then its count dim at the
+ * content's right edge, in a Box of its own that never shrinks, so the counts
+ * stand in one column. Left out: the provider's on the narrowest panes (the
+ * `taken` number), a red place's on a tight one (the numbers and tags say it),
+ * and on the row that folds further places.
+ */
+function routePlaceCells(E: Table, place: RoutePlace, g: Geometry): RenderElement[] {
   const tone = place.tone === 'red' ? { color: RED } : place.tone === 'dim' ? { dimColor: true } : {}
-  const cells = [E.Box({ flexShrink: 1, minWidth: 0, children: E.Text({ wrap: 'truncate-end', maxLines: 1, ...tone, children: place.name }) })]
-  if (!(isBare && place.tone === 'ink')) cells.push(E.Box({ flexShrink: 0, marginLeft: 'xs', children: E.Text({ dimColor: true, tabular: true, children: String(place.count) }) }))
+  const isCounted = place.more === undefined && !(g.CW < ROUTE_BARE_CW && place.tone === 'ink') && !(g.CW < ROUTE_TIGHT_CW && place.tone === 'red')
+  const count = isCounted ? String(place.count) : undefined
+  const name = place.more === undefined ? clipHost(place.name, routePlaceRoom(g, count)) : place.name
+  const cells = [E.Box({ flexGrow: 1, flexShrink: 1, minWidth: 0, children: E.Text({ wrap: 'truncate-end', maxLines: 1, ...tone, children: name }) })]
+  if (count !== undefined) cells.push(E.Box({ flexShrink: 0, marginLeft: 'xs', children: E.Text({ dimColor: true, tabular: true, children: count }) }))
   return cells
 }
 
@@ -479,7 +517,6 @@ function routePlaceCells(E: Table, place: RoutePlace, isBare: boolean): RenderEl
 function routeMap(E: Table, route: Route, g: Geometry, mode: Mode): RenderElement {
   const slices = routeSlices(route, g.CW, mode)
   const left = routeLeft(g.CW)
-  const isBare = g.CW < ROUTE_BARE_CW
   return E.Box({
     key: 'route',
     flexDirection: 'column',
@@ -492,7 +529,7 @@ function routeMap(E: Table, route: Route, g: Geometry, mode: Mode): RenderElemen
         children: [
           E.Box({ width: left, flexShrink: 0, flexDirection: 'row', alignItems: 'center', children: row.source !== undefined ? routeSourceCell(E, mode, row.source) : null }),
           E.Box({ flexShrink: 0, marginLeft: 'xs', children: E.Svg!({ source: slices.slices[i]!, alt: ROUTE_ALT, width: slices.width, height: ROUTE_PITCH }) }),
-          E.Box({ flexGrow: 1, flexShrink: 1, minWidth: 0, marginLeft: 'xs', flexDirection: 'row', alignItems: 'center', children: row.place !== undefined ? routePlaceCells(E, row.place, isBare) : null }),
+          E.Box({ flexGrow: 1, flexShrink: 1, minWidth: 0, marginLeft: 'xs', flexDirection: 'row', alignItems: 'center', children: row.place !== undefined ? routePlaceCells(E, row.place, g) : null }),
         ],
       }),
     ),
@@ -805,11 +842,12 @@ export function detailTree(E: Table, d: DetailModel, width: number, mode: Mode, 
     if (d.siblings.length > 3) names.push(dim(`+${d.siblings.length - 3}`))
     children.push(fieldRow(E, 'with', E.Box({ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', ...flush, children: names }), g, 'with', layout))
   }
-  const route: RenderChildren[] = [E.Text({ children: d.provider ?? 'Anthropic' })]
+  // One place a line, the provider first: the card has the room for a whole host, which wraps rather than being cut.
+  const went: RenderElement[] = [E.Text({ children: d.provider ?? 'Anthropic' })]
   for (const place of newestDestinations(item.destinations ?? [])) {
-    route.push(', ', E.Text({ color: RED, children: [place.name, destinationTime(place.at, d.now ?? Date.now())].filter(Boolean).join(' ') }))
+    went.push(E.Text({ color: RED, children: [place.name, destinationTime(place.at, d.now ?? Date.now())].filter(Boolean).join(' ') }))
   }
-  children.push(fieldRow(E, 'went to', E.Text({ children: route }), g, 'destinations', layout))
+  children.push(fieldRow(E, 'went to', E.Box({ flexDirection: 'column', children: went }), g, 'destinations', layout))
   if (d.rawRequest) {
     children.push(detailRow(E, g, [E.Box({ ...flush, children: E.Button({ key: 'kite:details', plain: true, dimColor: true, label: 'details', onPress: on.toggleDetails }) })], { marginTop: 'sm' }))
     if (d.showDetails) children.push(bodyRow(E.Text({ mono: true, size: 'footnote', children: d.rawRequest })))

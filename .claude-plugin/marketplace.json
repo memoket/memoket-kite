@@ -1,6 +1,7 @@
 {
   "name": "memoket",
   "owner": { "name": "Memoket Inc.", "url": "https://github.com/memoket" },
+  "metadata": { "description": "KITE Memory Console shows which memories Claude Code used, their sensitivity and their observed destinations." },
   "plugins": [
     {
       "name": "kite",

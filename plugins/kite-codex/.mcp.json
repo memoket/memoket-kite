@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "kite": {
+      "command": "node",
+      "cwd": ".",
+      "args": ["dist/server.mjs"],
+      "env_vars": ["CODEX_HOME"]
+    }
+  }
+}

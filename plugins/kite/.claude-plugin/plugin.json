@@ -1,6 +1,6 @@
 {
   "name": "kite",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "See which of your memories your agent took, how sensitive each one is, and where it went.",
   "author": { "name": "Memoket Inc.", "url": "https://github.com/memoket" },
   "homepage": "https://github.com/memoket/memoket-kite/tree/main/plugins/kite",

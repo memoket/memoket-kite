@@ -1,8 +1,9 @@
 import { expect, mock, test } from 'claude-code/testing'
 
 import { __taskTest, __test as queueTest, ensureTaskLoaded, liveViewOf, noteMessage, noteTurn, resumeLive, runTaskLoad } from './capture'
-import { fakeDollar, LIVE } from './fixtures/task-host'
-import { NOW } from './fixtures/transcripts'
+import { fakeDollar, LIVE, SESSION } from './fixtures/task-host'
+import { NOW, REPO } from './fixtures/transcripts'
+import { paneModel } from './ui/draw'
 
 function meetingCall(id: string, title: string): string {
   const use = { type: 'tool_use', id, name: 'mcp__memoket-prod__list_conversations', input: {} }
@@ -102,5 +103,32 @@ test('a reload mid-session gives a session whose main turn started its live line
   expect(back?.shelfSrc).not.toContain('infinite')
   // What $.state keeps of it: the session's id, nothing else.
   expect([...fake.state.entries()].filter(([key]) => key.includes('liveStarted')).map(([, held]) => held.value)).toEqual([{ shape: 'live-1', value: sessionId }])
+  __taskTest.reset()
+})
+
+test('a reload rebuilds each place\'s host from the transcript, in memory only; a place whose host cannot be known shows its label', async () => {
+  __taskTest.reset()
+  const at = (s: number): string => new Date(NOW + s * 1000).toISOString()
+  const base = { sessionId: SESSION, cwd: REPO }
+  const pair = (s: number, id: string, name: string, input: object, content: string): object[] => [
+    { ...base, type: 'assistant', timestamp: at(s), message: { content: [{ type: 'tool_use', id, name, input }] } },
+    { ...base, type: 'user', timestamp: at(s + 1), message: { content: [{ type: 'tool_result', tool_use_id: id, content }] } },
+  ]
+  const lines = [
+    ...pair(1, 'list', 'mcp__memoket-prod__list_conversations', {}, JSON.stringify({ items: [{ id: 'list', title: 'Fictional workshop' }] })),
+    ...pair(3, 'post', 'Bash', { command: 'curl -X POST https://Hooks.Example.NET:8443/in -d "Fictional workshop"' }, 'ok'),
+    ...pair(5, 'search', 'WebSearch', { query: 'Fictional workshop' }, 'ok'),
+    ...pair(7, 'push', 'Bash', { command: 'git push origin main' }, 'ok'),
+  ]
+  // The module is loaded again: its memory is gone, and the read-back replays the session through the same carry.
+  const fake = fakeDollar({ [LIVE]: { text: lines.map(line => JSON.stringify(line)).join('\n') + '\n', mtimeMs: NOW } })
+  await runTaskLoad(fake.$)
+  const view = __taskTest.view()!
+  expect(view.outbound.map(place => place.name)).toEqual(['git push', 'Web', 'hooks.example.net'])
+  expect(view.sources[0]?.items[0]?.destinations?.map(place => place.name)).toEqual(['Web', 'hooks.example.net'])
+  expect(paneModel(view).delivery?.places).toEqual([{ name: 'git push', count: 0 }, { name: 'Web', count: 1 }, { name: 'hooks.example.net', count: 1 }])
+  // $.state holds counts only: no host, no title.
+  const state = JSON.stringify([...fake.state.values()]).toLowerCase()
+  for (const marker of ['hooks.example.net', 'fictional workshop']) expect(state).not.toContain(marker)
   __taskTest.reset()
 })

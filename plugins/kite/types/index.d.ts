@@ -1,6 +1,7 @@
 // The $.state contract of the KITE mod: every value the capture layer, the
 // backfill and the pane keep for the session. Metadata only: no file
-// content, command output, message text, paths, connector names or secrets.
+// content, command output, message text, paths, hosts, connector names or
+// secrets.
 //
 // Each key is Shaped<T>: its atom names a shape tag, so a reload whose code
 // changed a value's idea declines what an older version stored.

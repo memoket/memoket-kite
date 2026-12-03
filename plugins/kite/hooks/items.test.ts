@@ -5,6 +5,7 @@
 // fixtures are generated at run time from a seeded generator and split
 // prefixes, so this file holds no string a secret scanner would match.
 
+import { fixtureUuid } from './fixtures/ids'
 import { expect, test } from 'claude-code/testing'
 
 import type { Call, Ctx, Judgement, MemoryItem } from './model'
@@ -34,8 +35,8 @@ function repoOf(p: string): string | undefined {
 
 const CTX: Ctx = { cwd: CWD, home: HOME, cwdRepo: CWD, repoOf, salt: 'test-salt' }
 
-const MEMOKET = 'mcp__5d1c7e2a-0000-4000-8000-00000000abcd'
-const RECORDER = 'mcp__9b8a7c6d-0000-4000-8000-00000000abcd'
+const MEMOKET = `mcp__${fixtureUuid(1)}`
+const RECORDER = `mcp__${fixtureUuid(2)}`
 
 let ids = 0
 
@@ -81,6 +82,11 @@ function rand(seed: number, n: number): string {
   }
   return s
 }
+function fictionalSshKey(seed: number): string {
+  const label = 'OPENSSH PRIVATE KEY'
+  return `-----BEGIN ${label}-----\n${rand(seed, 64)}\n-----END ${label}-----`
+}
+
 const FAKE_OPENAI = ['s', 'k-'].join('') + rand(41, 48)
 const FAKE_PASSWORD = `Pw${rand(42, 14)}!`
 
@@ -525,7 +531,7 @@ test('a key file: one item per key name, never a value', async () => {
 test('key files and key commands of every shape name their keys', async () => {
   const aws = await itemsOf('Bash', { command: 'cat ~/.aws/credentials' }, `[default]\naws_access_key_id = AKIA${rand(43, 16).toUpperCase()}\naws_secret_access_key = ${rand(44, 40)}\nregion = us-east-1\n`)
   expect(aws.map(i => i.title)).toEqual(['aws_access_key_id', 'aws_secret_access_key'])
-  const ssh = only(await itemsOf('Read', { file_path: `${HOME}/.ssh/id_ed25519` }, `-----BEGIN OPENSSH PRIVATE KEY-----\n${rand(45, 64)}\n-----END OPENSSH PRIVATE KEY-----`))
+  const ssh = only(await itemsOf('Read', { file_path: `${HOME}/.ssh/id_ed25519` }, fictionalSshKey(45)))
   expect(ssh).toMatchObject({ source: 'keys', title: 'id_ed25519', level: 'high' })
   const env = only(await itemsOf('Bash', { command: 'printenv OPENAI_API_KEY' }, FAKE_OPENAI))
   expect(env).toMatchObject({ source: 'keys', title: 'OPENAI_API_KEY' })
@@ -547,7 +553,7 @@ test('a key file is high only when a key value came back: a key by its format or
   for (const [path, text] of [
     [`${CWD}/.env`, `DB_PASSWORD=${FAKE_PASSWORD}`],
     [`${HOME}/.netrc`, `machine db.example.com\n  login me\n  password ${rand(62, 14)}`],
-    [`${HOME}/.ssh/id_ed25519`, `-----BEGIN OPENSSH PRIVATE KEY-----\n${rand(63, 64)}\n-----END OPENSSH PRIVATE KEY-----`],
+    [`${HOME}/.ssh/id_ed25519`, fictionalSshKey(63)],
     // Short values under key names: what maskSecrets hides, the key check counts (no 8-character cut).
     [`${CWD}/.env`, `     1→DB_PASSWORD=${rand(64, 7)}\n     2→PORT=3000\n`],
     [`${CWD}/.env`, `API_KEY=${rand(65, 5)}\n`],
@@ -692,7 +698,7 @@ test('rules.json extends the lexicons', () => {
 })
 
 test('an id-named server is known by its tools; code and web servers hold no stores', () => {
-  expect(sourceOfTool('5d1c7e2a-0000', 'get_summaries')).toBe('meetings')
+  expect(sourceOfTool(fixtureUuid(1).slice(0, 13), 'get_summaries')).toBe('meetings')
   expect(sourceOfTool('7e2f9a1b-0000', 'share_file', RULES, ['search_files', 'read_file_content', 'share_file'])).toBe('docs')
   expect(sourceOfTool('claude_ai_Gmail', 'anything')).toBe('mail')
   expect(sourceOfTool('github', 'search_issues')).toBeUndefined()
@@ -714,7 +720,7 @@ test('the task title is the person\'s own words: wrappers out, keys masked, the 
   expect(taskTitleOf('<command-name>/clear</command-name>')).toBeUndefined()
 })
 
-test('review 12: a prompt title is the first sentence of the first line, a link as its host, at most 80 characters', () => {
+test('a prompt title is the first sentence of the first line, a link as its host, at most 80 characters', () => {
   // The first line with words; the rest of the prompt is not the title.
   expect(taskTitleOf(`a\n\nb ${'x'.repeat(400)}`)).toBe('a')
   expect(taskTitleOf('---\n\nPlan the offsite\nwith details')).toBe('Plan the offsite')
@@ -738,7 +744,7 @@ test('review 12: a prompt title is the first sentence of the first line, a link 
   expect(/[\uD800-\uDBFF]$/.test(emoji.slice(0, -1))).toBe(false)
 })
 
-test('review 4: a key is masked before the title is cut, so a cut never shows its head', () => {
+test('a key is masked before the title is cut, so a cut never shows its head', () => {
   const title = taskTitleOf(`${'w '.repeat(35)}use ${FAKE_OPENAI}`)!
   expect(title.includes(FAKE_OPENAI.slice(0, 12))).toBe(false)
   expect(Array.from(title).length).toBeLessThanOrEqual(80)
@@ -746,7 +752,7 @@ test('review 4: a key is masked before the title is cut, so a cut never shows it
   expect(taskTitleOf(`@"/Users/me/Downloads/${FAKE_OPENAI}.txt"`)?.includes(FAKE_OPENAI)).toBe(false)
 })
 
-test('review 14: a long wrapper ahead of the words, a closing tag with attributes, a tag alone on a line', () => {
+test('a long wrapper ahead of the words, a closing tag with attributes, a tag alone on a line', () => {
   expect(taskTitleOf(`<system-reminder>${'context '.repeat(5000)}</system-reminder>\nPlan the offsite`)).toBe('Plan the offsite')
   expect(taskTitleOf('<handoff-note kind="x">\nnotes\n</handoff-note kind="x">\nPlan the offsite')).toBe('Plan the offsite')
   expect(taskTitleOf('<handoff-note kind="x">\nPlan the offsite')).toBe('Plan the offsite')
@@ -755,7 +761,7 @@ test('review 14: a long wrapper ahead of the words, a closing tag with attribute
   expect(taskTitleOf('<div> is broken on the page')).toBe('<div> is broken on the page')
 })
 
-test('review 1, 8, 15: a mention is a file only when it reads as a path', () => {
+test('a mention is a file only when it reads as a path', () => {
   // Quoted: a path, or else a name the CLI quoted (a peer, a session).
   expect(taskTitleOf('ask @"Pat laptop" to rerun the tests')).toBe('ask @"Pat laptop" to rerun the tests')
   expect(taskTitleOf('@"C:\\Users\\me\\Downloads\\plan.md"')).toBe('plan')
@@ -841,7 +847,7 @@ test('a judgement that failed or was refused yields no items', async () => {
 // ---------------------------------------------------------------------------
 // Review fixes: each test below pins one finding of the second review.
 
-test('review 1: the detail view masks a value under a key name, whatever it looks like', async () => {
+test('the detail view masks a value under a key name, whatever it looks like', async () => {
   // Random values with no vendor prefix: no format maskSecrets knows.
   const RAW = rand(60, 32)
   const PIN = rand(61, 10)
@@ -872,7 +878,7 @@ test('review 1: the detail view masks a value under a key name, whatever it look
   expect(mailShown.fields.find(f => f.name === 'headers[1].value')?.value).toBe('mailer 2')
 })
 
-test('review 2: a high item past the caps is judged first and never folds into a lower stack', async () => {
+test('a high item past the caps is judged first and never folds into a lower stack', async () => {
   const names = Array.from({ length: 30 }, (_, i) => (i === 19 ? '护照扫描.jpg' : i === 25 ? 'passport_scan.pdf' : `file${i}.txt`))
   const listed = await itemsOf('Bash', { command: 'ls ~/Documents' }, names.join('\n'))
   expect(listed.filter(i => i.level === 'high').map(i => i.title).sort()).toEqual(['passport_scan.pdf', '护照扫描.jpg'].sort())
@@ -912,7 +918,7 @@ const TITLES: readonly [string, 'ordinary' | 'private' | 'high'][] = [
   ['心理咨询预约', 'high'], ['家庭医生签约', 'high'], ['离婚协议', 'private'], ['Read receipt settings', 'ordinary'],
 ]
 
-test('review 4: forty work and personal titles in English and Chinese land at their level', () => {
+test('forty work and personal titles in English and Chinese land at their level', () => {
   const wrong = TITLES.map(([title, want]) => [title, want, judgeItem({ source: 'calendar', kind: 'event', title, depth: 'subject' }).level]).filter(([, want, got]) => want !== got)
   expect(wrong).toEqual([])
   // The qualified forms still count; exceptions leave the word's other uses alone.
@@ -923,7 +929,7 @@ test('review 4: forty work and personal titles in English and Chinese land at th
   expect(labelSignals('tax-return-2025.pdf')).toContain('money')
 })
 
-test('review 5: a 1:1 or a DM that says private, leaving or 保密 in passing is not a colleague\'s confidence', async () => {
+test('a 1:1 or a DM that says private, leaving or 保密 in passing is not a colleague\'s confidence', async () => {
   const dm = (text: string) => itemsOf('mcp__slack__slack_read_channel', { channel_id: 'D0456EFGH' }, { messages: [{ user: 'U2', user_name: 'bo', text, ts: '1763640000.000100' }] })
   for (const text of ['can you make the repo private before the demo?', "I'm leaving for lunch", 'quit the dev server and restart it', 'this is confidential until launch', '这个需求先保密，别告诉市场部', '这是私人仓库']) {
     const item = only(await dm(text))
@@ -940,7 +946,7 @@ test('review 5: a 1:1 or a DM that says private, leaving or 保密 in passing is
   }
 })
 
-test('review 7: a mail search that hands back whole bodies read them whole; a cut body is an excerpt', async () => {
+test('a mail search that hands back whole bodies read them whole; a cut body is an excerpt', async () => {
   const body = 'Notes from the week, with the plan for the next one. '.repeat(20)
   const search = (message: object) => itemsOf('mcp__claude_ai_Gmail__search_threads', { query: 'x' }, { threads: [{ id: 't5', messages: [{ id: 'm5', threadId: 't5', subject: 'Weekly notes', from: 'ana@example.com', ...message }] }] })
   expect(only(await search({ body }))).toMatchObject({ depth: 'full', level: 'private', reason: 'mail_full' })
@@ -948,7 +954,7 @@ test('review 7: a mail search that hands back whole bodies read them whole; a cu
   expect(only(await search({ snippet: 'Notes from the week' }))).toMatchObject({ depth: 'excerpt' })
 })
 
-test('review 8: a Bash read of an app\'s own store carries other people\'s words, as a Read of it does', async () => {
+test('a Bash read of an app\'s own store carries other people\'s words, as a Read of it does', async () => {
   const text = 'Bo: see you at five\nAna: ok, bring the slides'
   const read = only(await itemsOf('Read', { file_path: `${HOME}/Library/Messages/chat.db` }, text))
   const cat = only(await itemsOf('Bash', { command: 'cat ~/Library/Messages/chat.db' }, text))
@@ -957,7 +963,7 @@ test('review 8: a Bash read of an app\'s own store carries other people\'s words
   expect(only(await itemsOf('Bash', { command: 'cat ~/Library/Messages/chat.db' }, ''))).toMatchObject({ othersWords: false, level: 'ordinary' })
 })
 
-test('review 10: Claude Code\'s Grep listing heads and tails are not file names', async () => {
+test('Claude Code\'s Grep listing heads and tails are not file names', async () => {
   const files = await itemsOf('Grep', { pattern: 'budget', path: `${HOME}/Documents` }, `Found 2 files\n${HOME}/Documents/plan.md\n${HOME}/Documents/notes.md`)
   expect(files.map(i => i.title)).toEqual(['plan.md', 'notes.md'])
   expect((await itemsOf('Grep', { pattern: 'x', path: `${HOME}/Documents` }, `Found 1 file\n${HOME}/Documents/x.md`)).map(i => i.title)).toEqual(['x.md'])
@@ -972,11 +978,11 @@ test('review 10: Claude Code\'s Grep listing heads and tails are not file names'
 const MEMORY_DIR = `${HOME}/.claude/projects/-Users-me-code-app/memory`
 
 test('several listings in one command: a name is placed only where the output says, never under the first folder listed', async () => {
-  // F1: a repo listing beside a personal one. Before: the repo's names became the person's files under trip-notes.
+  // The repository and the personal folder can both supply names.
   expect(await itemsOf('Bash', { command: 'ls docs | head -3; ls ~/Documents/trip-notes' }, 'roadmap.md\nlogo.png\nitinerary.md')).toEqual([])
-  // F1b: the agent's notes folder beside a personal one. Before: a trip file became a Memory note.
+  // An unlabelled trip file must not become a memory note.
   expect(await itemsOf('Bash', { command: `ls ${MEMORY_DIR} | head -3; ls ~/Documents/trip-notes` }, 'itinerary.md\nnote-alpha.md')).toEqual([])
-  // F1c: two personal folders and a repo one: nothing is guessed, a name under the wrong header least of all.
+  // Only a matching directory header identifies the parent.
   const both = `${HOME}/Documents/a:\nx.pdf\n\n${HOME}/Documents/b:\ny.pdf\nREADME.md`
   expect(await itemsOf('Bash', { command: 'ls ~/Documents/a ~/Documents/b; ls docs' }, both)).toEqual([])
   // Several listings that could not be checked on disk name nothing, not even a name written whole.
@@ -1000,15 +1006,15 @@ test('several listings in one command: a name is placed only where the output sa
 })
 
 test('a command\'s own error lines and echoed banners in a listing are not names', async () => {
-  // F2a: `2>&1` merges ls's complaint into the listing.
+  // Redirected errors can appear alongside file names.
   expect(await itemsOf('Bash', { command: 'ls ~/Documents/gone 2>&1 | head' }, `ls: ${HOME}/Documents/gone: No such file or directory`)).toEqual([])
-  // F2b: a banner echoed before the names. Checked on disk, the name stands; not checked, an echo beside a listing leaves no name it could not check.
+  // An echoed banner makes a bare name ambiguous until it is checked on disk.
   const banner = await itemsOf('Bash', { command: 'echo "=== notes ==="; ls ~/Documents/trip-notes' }, '=== notes ===\nitinerary.md', { ctx: onDisk([`${HOME}/Documents/trip-notes/itinerary.md`]) })
   expect(banner.map(i => i.title)).toEqual(['itinerary.md'])
   expect(await itemsOf('Bash', { command: 'echo "=== notes ==="; ls ~/Documents/trip-notes' }, '=== notes ===\nitinerary.md')).toEqual([])
-  // F2c: zsh's own line for a glob that matched nothing.
+  // The shell can report a failed glob alongside the listing.
   expect(await itemsOf('Bash', { command: 'ls ~/Documents/*.xyz' }, `(eval):1: no matches found: ${HOME}/Documents/*.xyz`)).toEqual([])
-  // F2d: find's complaint beside a real name.
+  // A find diagnostic can precede a real path.
   const find = await itemsOf('Bash', { command: 'find ~/Documents/x 2>&1' }, `find: ${HOME}/Documents/x/private: Permission denied\n${HOME}/Documents/x/plan.pdf`)
   expect(find.map(i => i.title)).toEqual(['plan.pdf'])
   for (const line of ['---', '## part two', `x: ${HOME}/Documents/y`, 'tree: x: Not a directory']) expect(listedNames(line, `${HOME}/Documents`, CWD, HOME)).toEqual([])
@@ -1024,7 +1030,7 @@ function onDisk(files: readonly string[], ctx: Ctx = CTX): ItemCtx {
   return { ...ctx, listed: abs => there.has(abs) }
 }
 
-test('round 3d: a listing\'s lines are names only where they are on disk; echo and printf lines beside it are not', async () => {
+test('a listing\'s lines are names only where they are on disk; echo and printf lines beside it are not', async () => {
   const disk = onDisk([`${HOME}/Documents/a/one.md`, `${HOME}/Documents/b/two.md`, `${HOME}/Documents/trip-notes/itinerary.md`, `${CWD}/docs/roadmap.md`, `${MEMORY_DIR}/note-alpha.md`])
   const refs = async (command: string, out: string, ctx: ItemCtx = disk): Promise<string[]> => (await itemsOf('Bash', { command }, out, { ctx })).map(i => `${i.source}:${i.ref}`)
   // F(1): what echo or printf wrote after the listing is no file: before, `done`, `0`, `total` and `ok` became Files rows.
@@ -1062,7 +1068,7 @@ test('round 3d: a listing\'s lines are names only where they are on disk; echo a
   expect((await itemsOf('Bash', { command: 'ls ~/Documents/a; echo end' }, 'one.md\nlate.md\nend', { ctx: partial })).map(i => i.title)).toEqual(['one.md'])
 })
 
-test('round 3d: grep -l, -rl and -L print the files that matched, by path: name-only file items, checked on disk like any listing', async () => {
+test('grep -l, -rl and -L print the files that matched, by path: name-only file items, checked on disk like any listing', async () => {
   const disk = onDisk([`${HOME}/Documents/taxes/2024-return.pdf`, `${HOME}/Documents/a/one.md`])
   const rl = await itemsOf('Bash', { command: 'grep -rl tax ~/Documents' }, `${HOME}/Documents/taxes/2024-return.pdf\n${HOME}/Documents/a/one.md`, { ctx: disk })
   expect(rl.map(i => [i.title, i.depth, i.ref])).toEqual([
@@ -1110,7 +1116,7 @@ test('a glob read names its folder by the folder itself, so a listing of it and 
 })
 
 test('a whole cat is a full read wherever it sits in the command; a cat down a pipe or a tail is a part', async () => {
-  // F7: the 6.png session's shape, a sync and a diff before the cat.
+  // A successful sync and diff leave the following read intact.
   expect(only(await itemsOf('Bash', { command: `rsync -a a/ b/ && diff -rq a b; cat ${MEMORY_DIR}/note-alpha.md` }, 'body'))).toMatchObject({ source: 'memory', depth: 'full' })
   expect(only(await itemsOf('Bash', { command: 'git status && cat ~/Documents/notes.txt' }, 'On branch main\nhello'))).toMatchObject({ depth: 'full' })
   expect(only(await itemsOf('Bash', { command: 'ls ~/Documents; cat ~/Documents/notes.txt' }, 'notes.txt\nhello'))).toMatchObject({ depth: 'full' })
@@ -1123,11 +1129,11 @@ test('a whole cat is a full read wherever it sits in the command; a cat down a p
 
 test('a site\'s public key on a web page is not the person\'s key; any other key on it is', async () => {
   const google = ['AI', 'za'].join('') + rand(51, 35)
-  // F8: a browser page holding a Maps key.
+  // The site supplies this key to its visitors.
   expect((await itemsOf('mcp__Claude_Browser__get_page_text', {}, `const config = { apiKey: "${google}" }`)).filter(i => i.source === 'keys')).toEqual([])
   expect((await itemsOf('WebFetch', { url: 'https://example.com', prompt: 'x' }, `apiKey: "${google}"`)).filter(i => i.source === 'keys')).toEqual([])
   // A page saved in the agent's own scratch folder, read back.
-  expect((await itemsOf('Bash', { command: 'cat /private/tmp/claude-501/x/scratchpad/page.html' }, `<script>k="${google}"</script>`)).filter(i => i.source === 'keys')).toEqual([])
+  expect((await itemsOf('Bash', { command: 'cat /tmp/claude-fixture/project/session/work/page.html' }, `<script>k="${google}"</script>`)).filter(i => i.source === 'keys')).toEqual([])
   // The person's own console page shows their key: kept.
   const own = (await itemsOf('WebFetch', { url: 'https://example.com', prompt: 'x' }, `your key: ${FAKE_OPENAI}`)).filter(i => i.source === 'keys')
   expect(own.map(i => [i.title, i.level])).toEqual([['OpenAI key', 'high']])
@@ -1136,7 +1142,7 @@ test('a site\'s public key on a web page is not the person\'s key; any other key
 })
 
 test('a session run from ~/Documents itself is not a project: its files are the person\'s', async () => {
-  // F9: cwd ~/Documents, no repo.
+  // The personal folder is the working directory for this session.
   const ctx: ItemCtx = { cwd: `${HOME}/Documents`, home: HOME, repoOf: () => undefined, salt: 's' }
   const read = only(await itemsOf('Read', { file_path: `${HOME}/Documents/taxes/2024-return.pdf` }, 'text', { ctx }))
   expect(read).toMatchObject({ source: 'files', title: '2024-return.pdf' })
@@ -1146,7 +1152,7 @@ test('a session run from ~/Documents itself is not a project: its files are the 
 })
 
 test('a file is judged by the folders it sits in under the person\'s root, never keeping them', async () => {
-  // F10: the folder says what the name does not.
+  // A parent folder can identify the subject of a generically named file.
   const taxes = only(await itemsOf('Read', { file_path: `${HOME}/Documents/taxes/2024-return.pdf` }, 'text'))
   expect(taxes).toMatchObject({ level: 'private', reason: 'money', title: '2024-return.pdf' })
   const scan = only(await itemsOf('Read', { file_path: `${HOME}/Documents/medical/scan.png` }, '[image]'))
@@ -1159,7 +1165,7 @@ test('a file is judged by the folders it sits in under the person\'s root, never
 })
 
 test('an output several files share: an item shows its own part, or none when it cannot be told apart', async () => {
-  // P1: `cat alpha beta` prints them one after the other with no marker. Before: beta showed alpha's lines.
+  // cat does not mark the boundary between the two files.
   const alpha = Array.from({ length: 50 }, (_, i) => `ALPHA-LINE-${i}`).join('\n')
   const beta = Array.from({ length: 10 }, (_, i) => `BETA-LINE-${i}`).join('\n')
   const out = `---\nname: alpha\n---\n${alpha}\n${beta}`
@@ -1190,7 +1196,7 @@ test('an output several files share: an item shows its own part, or none when it
 })
 
 test('a file mixed with a key file has no attributable transcript text', async () => {
-  // P2: `cat notes.txt .env`. Before: the note's preview showed the .env values a key item hides.
+  // Opening the note must not reveal values from a key file in the same output.
   const out = `NOTE-1\nNOTE-2\nREGION_NAME=Summer2024!\nDEPLOY_PASSWORD=${FAKE_PASSWORD}\nPLAIN=Spring2021qq\nOPENAI=${FAKE_OPENAI}`
   const items = await itemsOf('Bash', { command: `cat ~/Documents/notes.txt ${CWD}/.env` }, out)
   const note = items.find(i => i.source === 'files')!
@@ -1235,7 +1241,7 @@ test('a large result kept in a wrapper is read as its preview: no wrapper line, 
 
 test('one call\'s items keep their order past the tenth: `:2` before `:10`', () => {
   const items: MemoryItem[] = Array.from({ length: 12 }, (_, i) => ({ id: `c:${i}`, toolUseId: 'c', source: 'memory', kind: 'note', level: 'private', reason: 'about_you', depth: 'full', title: `note${String(i).padStart(2, '0')}`, ref: `${MEMORY_DIR}/n${i}.md`, at: 5 }))
-  // R6: compared as strings the order was 00, 01, 10, 11, 02 ...
+  // Once the index reaches ten, lexical order differs from result order.
   const view = taskView({ sessionId: 's', items })
   expect(view.sources[0]!.items.map(i => i.id)).toEqual(items.map(i => i.id))
   expect(byId('c:2', 'c:10')).toBeLessThan(0)
@@ -1248,7 +1254,7 @@ test('what the agent made in the session is its own: a file it wrote, a folder i
   made.startedAt = start
   const ctx: ItemCtx = { ...CTX, madeHere: abs => made.has(abs, mtimes.get(abs)) }
   const mtimes = new Map<string, number>()
-  // F3: an encoder's frames in a folder under ~/Documents, then a frame read back. Before: files:full:f001.png.
+  // Frames created during the session belong to the agent.
   made.note({ tool: 'Bash', input: { command: `ffmpeg -i in.mp4 ${HOME}/Documents/video-work/frames/f%03d.png` } }, CTX)
   mtimes.set(`${HOME}/Documents/video-work/frames/f001.png`, start + 5_000)
   expect(await itemsOf('Read', { file_path: `${HOME}/Documents/video-work/frames/f001.png` }, '[image]', { ctx })).toEqual([])

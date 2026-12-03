@@ -146,7 +146,7 @@ export type Rules = {
   /** Where Claude Code keeps tool output it saved aside: reading it back is reading an earlier result. */
   toolResultPaths: string[]
   /**
-   * The agent's own scratch folders (Claude Code's per-session temp dir and scratchpad): files
+   * The agent's own temporary folders: files
    * there are the agent's own work and earlier output. A git repo cloned inside still counts as another project.
    */
   agentWorkPaths: string[]
@@ -157,7 +157,7 @@ export type Rules = {
   /**
    * Keyword in an MCP server name -> what kind of connector it is. Longest keyword wins.
    * A server named by an id (claude.ai connectors are `mcp__<uuid>__...`) is mapped by
-   * putting its id here: `{"connectorKinds": {"5d1c7e2a-...": "recordings"}}` in rules.json.
+   * putting its id here: `{"connectorKinds": {"<server-id>": "recordings"}}` in rules.json.
    */
   connectorKinds: Record<string, ConnectorKind>
   /**
@@ -1133,4 +1133,15 @@ export function isSecretName(name: string, rules: Rules = RULES): boolean {
   } catch {
     return false
   }
+}
+
+/** Codex groups connectors under one host namespace. The connector is the source. */
+export function splitMcp(tool: string): { server: string; name: string } | undefined {
+  if (!tool.startsWith('mcp__')) return undefined
+  let rest = tool.slice(5)
+  if (rest.startsWith('codex_apps__') && rest.indexOf('__', 'codex_apps__'.length) > 'codex_apps__'.length) {
+    rest = rest.slice('codex_apps__'.length)
+  }
+  const sep = rest.indexOf('__')
+  return sep === -1 ? { server: rest, name: '' } : { server: rest.slice(0, sep), name: rest.slice(sep + 2) }
 }

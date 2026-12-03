@@ -176,8 +176,10 @@ function world(
   on('fs.read', (_, e) => wrap(() => fs.read(e.path, e.as, e.offset, e.length)) as never)
   on('fs.stat', (_, e) => wrap(() => fs.stat(e.path, e.resolve === true)) as never)
   const commands: string[][] = []
+  const gitEnvs: Record<string, string>[] = []
   on('process.run', (_, e) => {
     commands.push([...e.argv])
+    if (e.argv[0] === 'git') gitEnvs.push(e.init?.env ?? {})
     const isList = e.argv[0] === 'ls'
     return { value: { exitCode: 0, stdout: isList ? `drwx------  5 tester  staff  160 Nov 25 12:00 ${e.argv.at(-1) ?? ''}\n` : '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
   })
@@ -207,6 +209,7 @@ function world(
     clock,
     fs,
     commands,
+    gitEnvs,
     sets,
     stored,
     statuses,
@@ -601,7 +604,9 @@ test('the backfill reads a synthetic transcript', async () => {
 })
 
 test('/kite scan folds 30 days and caches what it read', async ($, on) => {
-  const w = world(on, FILES)
+  const salt = 'ab'.repeat(32)
+  const dir = `${HOME}/.local/share/kite/console`
+  const w = world(on, { ...FILES, [`${dir}/salt`]: { text: salt, mtimeMs: NOW } })
   const scan = { command: 'kite', args: 'scan', origin: { kind: 'composer' as const }, presentation: { isFullscreen: false, columns: 100 } }
   const firstEnd = w.nextScanEnd()
   const answer = await $.command.run(scan)
@@ -611,6 +616,9 @@ test('/kite scan folds 30 days and caches what it read', async ($, on) => {
   await firstEnd
   const first = w.last('scan') as { status: string; filesTotal: number; filesCached: number; rows: number; rowsPerSec: number }
   expect(first).toMatchObject({ status: 'done', filesTotal: 2, filesCached: 0, rows: 10 })
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${salt}\npath\n${MAIN}`))
+  const key = [...new Uint8Array(digest).subarray(0, 20)].map(b => b.toString(16).padStart(2, '0')).join('')
+  expect(w.fs.exists(`${dir}/index/${key}.json`)).toBe(true)
   const history = w.last('history') as {
     calls: number
     messages: number
@@ -710,6 +718,19 @@ test('a live Read through a link to a key file is red, and its preview masks eve
   const preview = await readPreview(w.fs.dollar() as Parameters<typeof readPreview>[0], LIVE, id, undefined, { isKeyFile: true })
   expect(preview).toBe(`[default]\nDB_MAIN = ${MASK}`)
   expect(await readPreview(w.fs.dollar() as Parameters<typeof readPreview>[0], LIVE, id)).toContain('Summer2024!')
+})
+
+test('Git metadata queries suppress inherited trace files', async ($, on) => {
+  const w = world(on)
+  answerCalls(on, w.ids)
+  await $.tool.call({ tool: 'Bash', command: 'git push origin main' })
+  await w.clock.settle()
+  expect(w.gitEnvs.length).toBeGreaterThan(0)
+  for (const env of w.gitEnvs) {
+    const trace = `${HOME}/orchard-trace`
+    const child = { GIT_TRACE: trace, GIT_TRACE_SETUP: trace, GIT_TRACE_REFS: trace, ...env }
+    expect(child).toMatchObject({ GIT_TRACE: '0', GIT_TRACE_SETUP: '0', GIT_TRACE_REFS: '0', GIT_TRACE2: '0', GIT_TRACE2_EVENT: '0', GIT_TRACE2_PERF: '0' })
+  }
 })
 
 test('a later send in a completed context is yellow, marked as after the combo', async ($, on) => {
@@ -886,10 +907,10 @@ test('RealPaths caches where a path lands and asks again for one not there', asy
   expect(reals.lookup('/a/link')).toBe('/b/real')
 })
 
-// ------------------------------------------------------------ round 3b: start, opening, what the agent made
+// ------------------------------------------------------------ start, opening, what the agent made
 
 test('a refused /kite costs the command alone: the context seed, the status and the rest of the start still run', async ($, on) => {
-  // Probe K: before, startUp threw at the registration and skipped everything after it.
+  // Command registration can fail while the other startup operations still succeed.
   const w = world(on, {}, { refusesCommand: true, usage: () => ({ startedAt: NOW, context: { tokens: 90_000, window: 200_000, percent: 45 }, rateLimits: [] }) })
   await $.session.start({ cwd: REPO, surface: 'terminal', isInteractive: true })
   await w.clock.settle()
@@ -906,7 +927,7 @@ test('on the desktop, a first message in before the desktop attached opens the p
   const w = world(on, {}, { surfaces: () => surfaces, answersPrompts: true })
   await $.session.start({ cwd: REPO, surface: 'desktop', isInteractive: true })
   await w.clock.settle()
-  // Probe D: no desktop in the roster yet. Nothing opens, nothing is spent.
+  // Keep the first automatic open available until the desktop attaches.
   await w.say($, 'first words')
   expect(w.opened).toEqual([])
   expect(w.last('autoOpenSpent')).toBeUndefined()
@@ -995,7 +1016,7 @@ test('live: what the agent made in a folder under ~/Documents and read back is n
   expect(reals.mtimeOf(`${HOME}/Documents/taxes/2024-return.pdf`)).toBe(NOW - 86_400_000)
 })
 
-// ------------------------------------------------------------ round 3d: a listing's names, checked on disk
+// ------------------------------------------------------------ a listing's names, checked on disk
 
 test('live: a listing\'s names are checked on disk before the call is taken; echo lines and names in no folder listed are dropped, several listings name each where it is', async () => {
   const fs = new FakeFs({

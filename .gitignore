@@ -11,6 +11,8 @@ __pycache__/
 build/
 develop-eggs/
 dist/
+# Codex installs these bundles without running a build.
+!/plugins/kite-codex/dist/
 downloads/
 eggs/
 .eggs/
@@ -228,6 +230,7 @@ artifacts/*
 !artifacts/README.md
 .DS_Store
 
-# Claude Code plugin: the API types Claude Code writes on load, and the local dev marketplace
+# Plugin development dependencies and host-generated files
+node_modules/
 plugins/kite/.claude-plugin/types/
 plugins/kite/.claude-plugin/marketplace.json

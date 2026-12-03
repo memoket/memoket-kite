@@ -187,6 +187,7 @@ export type ItemReason =
   | 'about_you' // a note the agent keeps about the person
   | 'mail_full' // a mail read in full
 
+/** A place a memory went. `name`: the host the request named, else the place's fixed label. Module memory only. */
 export type Destination = { name: string; at: number; count?: number }
 
 export type MemoryItem = {

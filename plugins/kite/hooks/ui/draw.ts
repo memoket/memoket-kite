@@ -150,6 +150,97 @@ export function clipUnits(text: string, max: number, weigh: Weigh = narrowWeigh,
   return keepTail ? `…${out.trimStart()}` : `${out.trimEnd()}…`
 }
 
+/**
+ * About how wide the desktop draws a body cell, in px: 8.4 in its own face,
+ * 8.8 in the system one. For a room measured so a place fills it; the
+ * drawings' own bound stays CELL_PX.
+ */
+export const CELL_SEEN_PX = 8.6
+
+/** A placeWeigh unit as the desktop draws it, in px. */
+export const PLACE_UNIT_PX = 7.6
+
+/**
+ * A place word's width in the host's proportional face, in units of
+ * PLACE_UNIT_PX: thin letters and dots less, m and w more, capitals a little
+ * more. Made from the desktop's measured widths.
+ */
+export const placeWeigh: Weigh = ch => {
+  if (isWide(ch)) return 1.9
+  if (/[il.,:;'|!]/.test(ch)) return 0.5
+  if (/[ftrj\-/ ]/.test(ch)) return 0.65
+  if (/[mwMW]/.test(ch)) return 1.45
+  if (ch === 'I') return 0.55
+  if (/[A-Z]/.test(ch)) return 1.15
+  return 1
+}
+
+/** A place word that is a host: it has a dot, or is an IP literal in brackets. A label (`Web`, `GitHub`) is not. */
+export function isHostWord(word: string): boolean {
+  return word.startsWith('[') || /^[^\s.]+(?:\.[^\s.]+)+$/.test(word)
+}
+
+/**
+ * A host's registrable domain, the part that names who received it: its last
+ * two labels, three under a short second-level label (`example.co.uk`).
+ * Undefined for an IP literal or a label.
+ */
+function domainOf(host: string): string | undefined {
+  if (!isHostWord(host) || host.startsWith('[') || /^\d+(?:\.\d+){3}$/.test(host)) return undefined
+  const labels = host.split('.')
+  return labels.slice(labels.length > 2 && labels.at(-2)!.length <= 3 ? -3 : -2).join('.')
+}
+
+/** `text` cut at its end to `max` units, the cut never left on a dot, dash or underscore. */
+function cutEnd(text: string, max: number, weigh: Weigh): string {
+  const cut = clipUnits(text, max, weigh)
+  return cut.endsWith('…') && cut !== text ? `${cut.slice(0, -1).replace(/[.\-_\s]+$/, '')}…` : cut
+}
+
+/** Whether a place drawn in `max` units keeps the part that names who received it: whole, or its domain whole. */
+export function keepsDomain(place: string, max: number, weigh: Weigh = placeWeigh): boolean {
+  if (unitsOf(place, weigh) <= max) return true
+  const domain = domainOf(place)
+  return domain !== undefined && unitsOf(`…${domain}`, weigh) <= max
+}
+
+/**
+ * A domain too long for `max` units, cut at its end: after its whole labels
+ * that fit (`example-analytics…`) when they fill most of the room, else
+ * inside a label (`a.exam…`, not `a…`).
+ */
+function cutDomain(domain: string, max: number, weigh: Weigh): string {
+  const labels = domain.split('.')
+  let kept = ''
+  for (const label of labels.slice(0, -1)) {
+    const more = kept === '' ? label : `${kept}.${label}`
+    if (unitsOf(`${more}…`, weigh) > max) break
+    kept = more
+  }
+  return kept !== '' && unitsOf(`${kept}…`, weigh) >= max * 0.6 ? `${kept}…` : cutEnd(domain, max, weigh)
+}
+
+/**
+ * A place cut to `max` units. Whole when it fits. A host keeps its end, the
+ * labels that name who received it (`…example-analytics.com`), with as many
+ * labels before them as fit; when even its domain does not fit, the domain is
+ * cut at its end. A label is cut at its end.
+ */
+export function clipHost(place: string, max: number, weigh: Weigh = placeWeigh): string {
+  if (unitsOf(place, weigh) <= max) return place
+  const domain = domainOf(place)
+  if (domain === undefined) return cutEnd(place, max, weigh)
+  if (unitsOf(`…${domain}`, weigh) > max) return cutDomain(domain, max, weigh)
+  const labels = place.split('.')
+  let kept = domain
+  for (let i = labels.length - domain.split('.').length - 1; i >= 0; i--) {
+    const more = `${labels[i]}.${kept}`
+    if (unitsOf(`…${more}`, weigh) > max) break
+    kept = more
+  }
+  return `…${kept}`
+}
+
 // ------------------------------------------------------------ items
 
 /** One drawn item: an item, or an aggregate of items drawn as one stack. */
@@ -466,8 +557,15 @@ export type ChipLook = { kind: Kind; level: ItemLevel; depth: Depth; layers: num
 /** A source on the route map: its highest-level line's chip, its name and count, the places its items were carried to. */
 export type RouteSource = { source: ItemSource; name: string; count: number; chip: ChipLook; isInk: boolean; places: string[] }
 
-/** A place on the route map: the provider in ink, a place a memory was carried to in red, one the agent sent to with none dim. */
-export type RoutePlace = { name: string; count: number; tone: 'ink' | 'red' | 'dim' }
+/**
+ * A place on the route map: the provider in ink, a place a memory was carried
+ * to in red, one the agent sent to with none dim. `more`: a dim row that
+ * stands for that many further places sent to with none.
+ */
+export type RoutePlace = { name: string; count: number; tone: 'ink' | 'red' | 'dim'; more?: number }
+
+/** Places sent to with none of the person's memories named on the route map, newest first; past them one `+N more` row. */
+export const DIM_PLACES = 2
 
 /**
  * The route map: one row per source, top to bottom in the list's order (and
@@ -660,7 +758,13 @@ function routeSourceOf(group: ListGroup, items: readonly TaskItem[]): RouteSourc
 export function routeOf(provider: string, taken: number, sources: readonly RouteSource[], places: readonly { name: string; count: number }[]): Route {
   const others = places.filter(place => place.name !== provider)
   const reds = others.filter(place => place.count > 0)
-  const dims = others.filter(place => !(place.count > 0))
+  const empty = others.filter(place => !(place.count > 0))
+  // Past DIM_PLACES the rest share one row: a session of many fetches stays a few rows.
+  const folded = empty.length > DIM_PLACES + 1 ? empty.length - DIM_PLACES : 0
+  const dims: RoutePlace[] = [
+    ...(folded > 0 ? [{ name: `+${folded} more`, count: 0, tone: 'dim' as const, more: folded }] : []),
+    ...empty.slice(0, folded > 0 ? DIM_PLACES : empty.length).map(place => ({ name: place.name, count: 0, tone: 'dim' as const })),
+  ]
   const total = Math.max(sources.length, 1 + reds.length + dims.length)
   const rows: Route['rows'] = Array.from({ length: total }, (_, i) => (sources[i] !== undefined ? { source: sources[i] } : {}))
   const middle = Math.floor((total - 1) / 2)
@@ -677,7 +781,7 @@ export function routeOf(provider: string, taken: number, sources: readonly Route
   let bottom = total - 1
   for (const place of dims) {
     while (rows[bottom]!.place !== undefined) bottom--
-    rows[bottom]!.place = { name: place.name, count: 0, tone: 'dim' }
+    rows[bottom]!.place = place
   }
   const lines: Route['lines'] = []
   sources.forEach((_, i) => lines.push({ from: i, to: middle, isRed: false }))
@@ -699,9 +803,13 @@ export function riskLines(groups: readonly ListGroup[]): ListLine[] {
 /** The route map's row pitch: the 24 px chip centred. */
 export const ROUTE_PITCH = 32
 
-/** The route drawing's width: 58 px at a 320 px content, in step with it, never under 40. */
+/** The content width under which the route map's source side takes 48% and its drawing its narrowest, so names and places keep their room. */
+export const ROUTE_TIGHT_CW = 300
+
+/** The route drawing's width: 58 px at a 320 px content, in step with it, never under 40; 40 on a tight pane. */
 export function routeWidth(cw: number): number {
-  return Math.max(40, Math.round((58 * (Number.isFinite(cw) ? cw : 320)) / 320))
+  const c = Number.isFinite(cw) ? cw : 320
+  return c < ROUTE_TIGHT_CW ? 40 : Math.max(40, Math.round((58 * c) / 320))
 }
 
 let routeHeld: { key: string; out: { width: number; slices: string[] } } | undefined

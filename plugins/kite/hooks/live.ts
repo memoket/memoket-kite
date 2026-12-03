@@ -21,7 +21,7 @@
 // that ends the wordmark's red is known ahead and shared.
 
 import type { Call, ItemLevel, ItemSource, Judgement } from './model'
-import { destinationPayloads } from './carry'
+import { destinationPayloads, placeOf } from './carry'
 import { callReach, inputName } from './items'
 import type { ItemCtx } from './items'
 import type { Rules } from './rules'
@@ -69,10 +69,10 @@ export type Reach = {
 /** What a starting call names, judged from its input alone: the store it reaches, or the place it sends to. */
 export async function reachOfCall(call: Call, judgement: Judgement, ctx: ItemCtx, rules?: Rules): Promise<Reach | undefined> {
   if (judgement.flags.isOutbound) {
-    const place = (await destinationPayloads(call, judgement, ctx, rules))[0]?.name
-    if (place === undefined) return undefined
+    const first = (await destinationPayloads(call, judgement, ctx, rules))[0]
+    if (first === undefined) return undefined
     const name = inputName(call.input)
-    return { send: { place }, ...(name !== undefined ? { name } : {}) }
+    return { send: { place: placeOf(first) }, ...(name !== undefined ? { name } : {}) }
   }
   return callReach(call, judgement, ctx, rules)
 }

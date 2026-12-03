@@ -142,20 +142,29 @@ export const register: Register = on => {
     const ran = await next(e)
     noteCall($, e, ran, at, cwd, startOrder)
     return ran
-  }).catch(($, e, next) => next(e))
+  }).catch(($, e, next) => {
+    void countError($, 'tool.call')
+    return next(e)
+  })
 
   // The main loop's turn: the live line thinks while it runs and rests when it ends. Aside: the turn never waits.
   on('turn.start', async ($, e, next) => {
     const ran = await next(e)
     if (e.agentId === undefined) void noteTurn($, true)
     return ran
-  }).catch(($, e, next) => next(e))
+  }).catch(($, e, next) => {
+    void countError($, 'turn.start')
+    return next(e)
+  })
 
   on('turn.complete', async ($, e, next) => {
     const ran = await next(e)
     if (e.agentId === undefined) void noteTurn($, false, e.isAborted === true)
     return ran
-  }).catch(($, e, next) => next(e))
+  }).catch(($, e, next) => {
+    void countError($, 'turn.complete')
+    return next(e)
+  })
 
   // The person's own message, once it entered: its size, and the first one as the task's title (memory only).
   // The session's first one also opens the pane, aside: the prompt never waits on it.
@@ -168,7 +177,10 @@ export const register: Register = on => {
       void openOnFirstMessage($)
     }
     return ran
-  }).catch(($, e, next) => next(e))
+  }).catch(($, e, next) => {
+    void countError($, 'prompt.submit')
+    return next(e)
+  })
 
   // How full the context window is, after each turn: three numbers for the pane's last line.
   // And, at most every few minutes, the notes the engine itself put into the context (aside).
@@ -181,7 +193,10 @@ export const register: Register = on => {
     }
     void takeContextMemory($)
     return ran
-  }).catch(($, e, next) => next(e))
+  }).catch(($, e, next) => {
+    void countError($, 'session.measure')
+    return next(e)
+  })
 
   // The desktop attached after the person's first message was in: the open it could not make then, made now.
   // Only for a session whose message this load saw, so viewing an old session opens nothing.
@@ -194,7 +209,10 @@ export const register: Register = on => {
       if (id !== undefined && id === promptSeenIn) await openOnFirstMessage($)
     })()
     return ran
-  }).catch(($, e, next) => next(e))
+  }).catch(($, e, next) => {
+    void countError($, 'session.attach')
+    return next(e)
+  })
 
   on('session.start', async ($, e, next) => {
     try {
@@ -213,7 +231,10 @@ export const register: Register = on => {
       await countError($, 'close')
     }
     return next(e)
-  }).catch(($, e, next) => next(e))
+  }).catch(($, e, next) => {
+    void countError($, 'ui.close')
+    return next(e)
+  })
 
   on('command.run', { command: 'kite' }, async ($, e) => {
     // `/kite status`: what the pane holds for this session, in counts. Nothing is opened.

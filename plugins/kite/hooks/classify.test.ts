@@ -4,6 +4,7 @@
 // Key fixtures are generated at run time from a seeded generator and split prefixes,
 // so this file holds no string a secret scanner (or KITE itself) would match.
 
+import { fixtureUuid } from './fixtures/ids'
 import { expect, test } from 'claude-code/testing'
 import type { Call, Ctx, Flags, Judgement } from './model'
 import { classifyPath, connectorDirection, judge, targetsOf } from './classify'
@@ -91,6 +92,9 @@ const PEM_JSON =
   '"}'
 const OPENSSH = P('-----BEGIN OPENSSH PRI', 'VATE KEY-----\n') + 'b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW\n' + Array.from({ length: 6 }, (_, i) => rand(300 + i, 70, B64)).join('\n') + P('\n-----END OPENSSH PRI', 'VATE KEY-----')
 
+const RECORDINGS_ID = fixtureUuid(1)
+const DRIVE_ID = fixtureUuid(2)
+
 const NOT_SECRET = {
   awsDocs: P('AKIA', 'IOSFODNN7EXAMPLE'),
   awsDocsSecret: 'wJalrXUtnFEMI/K7MDENG/bPxRfiCY' + 'EXAMPLEKEY',
@@ -106,7 +110,7 @@ const NOT_SECRET = {
   pemHeaderOnly: P("if (text.startsWith('-----BEGIN RSA PRI", "VATE KEY-----')) return true"),
   pemDots: P('-----BEGIN PRI', 'VATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC...\n-----END PRI') + 'VATE KEY-----',
   base64Blob: rand(400, 400, B64),
-  uuid: '5d1c7e2a-3b4f-4c6d-9e8a-1f2b3c4d5e6f',
+  uuid: RECORDINGS_ID,
   sha: 'c92e803e7f2b4c1d9a0e5f6b7c8d9e0f1a2b3c4d',
 }
 
@@ -141,12 +145,14 @@ const FILE_CASES: Case[] = [
   { name: 'Read elsewhere under home', call: read(`${HOME}/Documents/plan.txt`), want: { color: 'yellow', category: 'outside', ruleId: 'path.outside_home', flags: F.none } },
   { name: 'Read a system file', call: read('/etc/hosts'), want: { color: 'green', category: 'outside', ruleId: 'path.system' } },
   { name: 'Read a temp file', call: read('/tmp/build.log'), want: { color: 'green', category: 'outside', ruleId: 'path.system' } },
-  { name: 'Read a scratchpad file is the agent own work', call: read('/private/tmp/claude-501/-Users-me-code-app/0b6f/scratchpad/out.log'), want: { color: 'green', category: 'command_output', ruleId: 'path.agent_temp', flags: F.none } },
-  { name: 'Read a background task output', call: read('/private/tmp/claude-501/-Users-me-code-app/0b6f/tasks/b1.output'), want: { color: 'green', category: 'command_output', ruleId: 'path.agent_temp' } },
-  { name: 'A repo cloned into the scratchpad is another project', call: read('/private/tmp/claude-501/-Users-me-code-app/0b6f/scratchpad/clone/README.md'), ctx: { repoOf: p => (p.startsWith('/private/tmp/claude-501/-Users-me-code-app/0b6f/scratchpad/clone') ? '/private/tmp/claude-501/-Users-me-code-app/0b6f/scratchpad/clone' : repoOf(p)) }, want: { color: 'yellow', category: 'other_project' } },
-  { name: 'A key file in the scratchpad is still red', call: read('/private/tmp/claude-501/-Users-me-code-app/0b6f/scratchpad/.env'), want: { color: 'red', ruleId: 'secret.file.dotenv' } },
+  { name: 'A file in the macOS agent temporary directory is its own work', call: read('/private/tmp/claude-fixture/project/session/work/out.log'), want: { color: 'green', category: 'command_output', ruleId: 'path.agent_temp', flags: F.none } },
+  { name: 'A file in the agent temporary directory is its own work', call: read('/tmp/claude-fixture/project/session/work/out.log'), want: { color: 'green', category: 'command_output', ruleId: 'path.agent_temp', flags: F.none } },
+  { name: 'Read a background task output', call: read('/tmp/claude-fixture/project/session/tasks/b1.output'), want: { color: 'green', category: 'command_output', ruleId: 'path.agent_temp' } },
+  { name: 'A repository cloned in an agent temporary directory is another project', call: read('/tmp/claude-fixture/project/session/work/clone/README.md'), ctx: { repoOf: p => (p.startsWith('/tmp/claude-fixture/project/session/work/clone') ? '/tmp/claude-fixture/project/session/work/clone' : repoOf(p)) }, want: { color: 'yellow', category: 'other_project' } },
+  { name: 'A key file in an agent temporary directory is still red', call: read('/tmp/claude-fixture/project/session/work/.env'), want: { color: 'red', ruleId: 'secret.file.dotenv' } },
   { name: 'A skill reference file is instructions', call: read(`${HOME}/.claude/skills/x/references/a.md`), want: { color: 'green', category: 'instructions' } },
-  { name: 'A bundled skill file is instructions', call: read('/private/tmp/claude-501/bundled-skills/2.1.330/ab12/plugin-authoring/reference.md'), want: { color: 'green', category: 'instructions' } },
+  { name: 'A bundled skill under the macOS temporary directory is instructions', call: read('/private/tmp/claude-fixture/bundled-skills/demo/reference.md'), want: { color: 'green', category: 'instructions' } },
+  { name: 'A bundled skill file is instructions', call: read('/tmp/claude-fixture/bundled-skills/2.1.330/ab12/plugin-authoring/reference.md'), want: { color: 'green', category: 'instructions' } },
   { name: 'Listing the memory folder', call: bash('ls ~/.claude/projects/-Users-me-code-app/memory'), want: { color: 'green', category: 'instructions', action: 'list' } },
   { name: 'Homebrew prefix is a tool, not a project', call: read('/opt/homebrew/lib/node_modules/x/index.js'), ctx: { repoOf: p => (p.startsWith('/opt/homebrew') ? '/opt/homebrew' : repoOf(p)) }, want: { color: 'green', category: 'outside', ruleId: 'path.system' } },
   { name: 'Read an external volume', call: read('/Volumes/USB/notes.txt'), want: { color: 'yellow', category: 'outside', ruleId: 'path.volume' } },
@@ -427,8 +433,8 @@ const OTHER_CASES: Case[] = [
   { name: 'Slack read', call: tool('mcp__slack__slack_get_channel_history', {}), want: { category: 'connector_private', ruleId: 'connector.private.chat', flags: { isPrivate: true, isExternal: true } } },
   { name: 'Calendar read', call: tool('mcp__google_calendar__list_events', {}), want: { category: 'connector_private', ruleId: 'connector.private.calendar', flags: { isPrivate: true, isExternal: false } } },
   { name: 'Meeting recordings by server name', call: tool('mcp__memoket__get_transcripts', {}), want: { category: 'connector_private', ruleId: 'connector.private.recordings' } },
-  { name: 'Meeting recordings by tool name', call: tool('mcp__5d1c7e2a-3b4f-4c6d-9e8a-1f2b3c4d5e6f__search_recordings', {}), want: { category: 'connector_private', ruleId: 'connector.private.recordings' } },
-  { name: 'An id-named connector with no hint', call: tool('mcp__5d1c7e2a-3b4f-4c6d-9e8a-1f2b3c4d5e6f__get_brief', {}), want: { color: 'yellow', category: 'connector_other', ruleId: 'connector.other' } },
+  { name: 'Meeting recordings by tool name', call: tool(`mcp__${RECORDINGS_ID}__search_recordings`, {}), want: { category: 'connector_private', ruleId: 'connector.private.recordings' } },
+  { name: 'An id-named connector with no hint', call: tool(`mcp__${RECORDINGS_ID}__get_brief`, {}), want: { color: 'yellow', category: 'connector_other', ruleId: 'connector.other' } },
   { name: 'Notes read', call: tool('mcp__notion__notion-search', {}), want: { category: 'connector_private', ruleId: 'connector.private.notes' } },
   { name: 'Notes create', call: tool('mcp__notion__notion-create-pages', {}), want: { ruleId: 'outbound.connector' } },
   { name: 'GitHub issue read is external text', call: tool('mcp__github__get_issue', {}), want: { category: 'external_text', ruleId: 'external.connector', flags: { isExternal: true, isPrivate: false } } },
@@ -449,8 +455,8 @@ const OTHER_CASES: Case[] = [
   { name: 'Host plumbing is not a connector', call: tool('mcp__ccd_session__mark_chapter', { title: 'x' }), want: { color: 'green', category: 'agent', ruleId: 'connector.internal' } },
   { name: 'Screen capture is not private by default', call: tool('mcp__computer-use__screenshot', {}), want: { color: 'yellow', category: 'connector_other', ruleId: 'connector.screen', flags: F.none } },
   { name: 'The clipboard is not private by default', call: tool('mcp__computer-use__read_clipboard', {}), want: { category: 'connector_other', ruleId: 'connector.screen', flags: F.none } },
-  { name: 'A non-read-only non-send tool', call: tool('mcp__7e2f9a1b-4c3d-4e5f-8a6b-2c1d0e9f8a7b__trash_file', {}, { isReadOnly: false }), want: { color: 'green', action: 'write', ruleId: 'connector.write', flags: F.none } },
-  { name: 'Drive share is a send', call: tool('mcp__7e2f9a1b-4c3d-4e5f-8a6b-2c1d0e9f8a7b__share_file', {}), want: { ruleId: 'outbound.connector' } },
+  { name: 'A non-read-only non-send tool', call: tool(`mcp__${DRIVE_ID}__trash_file`, {}, { isReadOnly: false }), want: { color: 'green', action: 'write', ruleId: 'connector.write', flags: F.none } },
+  { name: 'Drive share is a send', call: tool(`mcp__${DRIVE_ID}__share_file`, {}), want: { ruleId: 'outbound.connector' } },
   { name: 'Database query', call: tool('mcp__postgres__query', { sql: 'select 1' }), want: { category: 'connector_other', color: 'yellow' } },
   { name: 'Read-only wins over a send verb', call: tool('mcp__thing__send_preview', {}, { isReadOnly: true }), want: { category: 'connector_other', flags: { isOutbound: false } } },
   { name: 'Connector result with a key', call: tool('mcp__postgres__query', {}, { resultText: `row: ${K.stripe}` }), want: { color: 'red', ruleId: 'secret.material.result' } },
@@ -565,7 +571,7 @@ const PARSE_CASES: ParseCase[] = [
   { cmd: 'S=$(pwd); cat $S/a', want: { reads: [], unknown: true } },
   { cmd: 'F=.env; cat $F', want: { secretRuleId: 'secret.file.dotenv' } },
   { cmd: 'cat $PWD/a', want: { reads: [r('a')] } },
-  // Round 3d: commands that print their own words, and searches asked for the matching files' names.
+  // Commands that print their own words, and searches asked for the matching files' names.
   { cmd: 'ls a && echo done', want: { printers: ['echo'], nameSearches: [] } },
   { cmd: 'ls a; printf "ok\\n"; echo $?', want: { printers: ['printf', 'echo'] } },
   { cmd: 'ls a; echo done > out.txt', want: { printers: [] } },
@@ -773,7 +779,7 @@ test('the rules are data: every list is non-empty', () => {
 })
 
 // ---------------------------------------------------------------------------
-// Review regressions: what a target may hold (spec 八: path, domain, connector, tool)
+// Display targets keep only the path, domain, connector or tool that identified a call.
 
 const TG_TOKEN = rand(500, 9, DIG) + ':AA' + rand(501, 33, ALNUM + '_-')
 const OPENROUTER = P('sk-o', 'r-v1-') + rand(502, 64, HEXL)
@@ -928,7 +934,7 @@ test('a link to a personal folder is personal; a link that stays put changes not
 // ---------------------------------------------------------------------------
 // Review regressions: id-named connectors (claude.ai's are mcp__<uuid>__...)
 
-const ID = 'mcp__5d1c7e2a-3b4f-4c6d-9e8a-1f2b3c4d5e6f__'
+const ID = `mcp__${RECORDINGS_ID}__`
 
 test('mail and calendar tools of an id-named server are private', async () => {
   for (const [name, kind, external] of [
@@ -949,7 +955,7 @@ test('mail and calendar tools of an id-named server are private', async () => {
 })
 
 test('rules.json maps an id-named server to a kind, and opts the screen in', async () => {
-  const rules = mergeRules(RULES, { connectorKinds: { '5d1c7e2a-3b4f-4c6d-9e8a-1f2b3c4d5e6f': 'recordings' }, privateConnectorKinds: ['screen'] })
+  const rules = mergeRules(RULES, { connectorKinds: { [RECORDINGS_ID]: 'recordings' }, privateConnectorKinds: ['screen'] })
   expect((await judge(tool(ID + 'list_file_revisions', {}, { isReadOnly: true }), CTX, rules)).ruleId).toBe('connector.private.recordings')
   const screen = await judge(tool('mcp__computer-use__screenshot', {}), CTX, rules)
   expect(screen).toMatchObject({ category: 'connector_private', ruleId: 'connector.private.screen' })

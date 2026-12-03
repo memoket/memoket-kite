@@ -13,7 +13,7 @@ import type { ScanState } from '../types'
 import { CLASSIFIER, RealPaths, RepoResolver, realPaths, repoResolver, resolveAround } from './capture'
 import type { Classifier } from './capture'
 import { emptyTracker, oncePerSession, track } from './session'
-import { countError, homeOf, kiteDir, safeName, saltOf, storedRow, setHistory, setScan, userRulesOf } from './store'
+import { countError, homeOf, kiteDir, saltOf, storedRow, setHistory, setScan, userRulesOf } from './store'
 import { forEachLine, parseLine, readWhole } from './transcript'
 import type { ToolResultEvent, ToolUseEvent } from './transcript'
 import { accumulate, createHistoryAcc, snapshotHistory } from './view'
@@ -126,13 +126,11 @@ export async function listTranscripts($: Dollar, root: string, since: number): P
 
 type IndexEntry = { v: string; size: number; mtimeMs: number; rows: Access[] }
 
-async function sha256Hex(text: string): Promise<string> {
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text))
-  return [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, '0')).join('')
-}
-
-async function indexPath(home: string, transcript: string): Promise<string> {
-  return `${kiteDir(home)}/index/${safeName((await sha256Hex(transcript)).slice(0, 40))}.json`
+// Index keys can be guessed from common paths or rules. Keep them distinct across installations.
+async function cacheFingerprint(salt: string, field: 'path' | 'rules', text: string): Promise<string> {
+  const data = new TextEncoder().encode(`${salt}\n${field}\n${text}`)
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', data))
+  return [...digest.subarray(0, 20)].map(b => b.toString(16).padStart(2, '0')).join('')
 }
 
 async function readIndex($: Dollar, path: string, file: TranscriptFile, version: string, salt: string): Promise<Access[] | undefined> {
@@ -319,7 +317,8 @@ async function runBackfill($: Dollar, options: ScanOptions): Promise<void> {
     scan = { ...scan, filesTotal: files.length, bytesTotal: files.reduce((sum, file) => sum + file.size, 0) }
     await setScan($, scan)
 
-    const version = `${INDEX_FORMAT}:${env.rulesStamp}`
+    const rulesKey = env.rulesStamp === 'none' ? 'none' : await cacheFingerprint(env.salt, 'rules', env.rulesStamp)
+    const version = `${INDEX_FORMAT}:${rulesKey}`
     const repos = repoResolver($)
     const acc = createHistoryAcc(since, startedAt)
     const seenIds = new Set<string>()
@@ -342,8 +341,12 @@ async function runBackfill($: Dollar, options: ScanOptions): Promise<void> {
       for (const file of group.files) {
         const bytesBefore = scan.bytesDone
         try {
-          const cachePath = await indexPath(env.home, file.path)
-          const cached = await readIndex($, cachePath, file, version, env.salt).catch(() => undefined)
+          const key = await cacheFingerprint(env.salt, 'path', file.path)
+          const cachePath = `${kiteDir(env.home)}/index/${key}.json`
+          const cached = await readIndex($, cachePath, file, version, env.salt).catch(() => {
+            void countError($, 'backfill.index')
+            return undefined
+          })
           if (cached !== undefined) {
             groupRows.push(...cached)
             scan = { ...scan, filesCached: scan.filesCached + 1 }

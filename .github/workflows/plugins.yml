@@ -1,0 +1,63 @@
+name: Memory Console plugins
+
+on:
+  pull_request:
+    paths:
+      - 'plugins/**'
+      - '.agents/plugins/marketplace.json'
+      - '.claude-plugin/marketplace.json'
+      - '.github/ci/claude-plugin/**'
+      - '.github/workflows/plugins.yml'
+      - '.gitignore'
+
+permissions:
+  contents: read
+
+jobs:
+  codex:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: plugins/kite-codex
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24.16.0'
+      - name: Check that the marketplace installs the Codex plugin
+        working-directory: .
+        run: |
+          jq -e '.name == "memoket" and
+            ([.plugins[] | select(.name == "kite") | [.source.source, .source.path]]
+              == [["local", "./plugins/kite-codex"]])' \
+            .agents/plugins/marketplace.json
+      - run: npm ci --no-audit --no-fund
+      - name: Run tests and compare shipped files with a fresh build
+        env:
+          KITE_HEADLESS_CHROME: google-chrome
+        run: npm test
+
+  claude:
+    runs-on: macos-15
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: .github/ci/claude-plugin
+    env:
+      CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1'
+      DISABLE_AUTOUPDATER: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24.16.0'
+      - run: npm ci --no-audit --no-fund
+      - name: Run plugin tests and validate the manifest
+        run: npm test
+      - name: Validate the Claude marketplace listing
+        run: node_modules/.bin/claude plugin validate ../../../.claude-plugin/marketplace.json

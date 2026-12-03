@@ -13,6 +13,7 @@ import {
   RULES,
   secretDirRule,
   secretFileRule,
+  splitMcp,
 } from './rules'
 import type { ConnectorClass, ConnectorKind, PersonalKind, Rules } from './rules'
 import { assignedSecrets, findSecrets, fingerprint, keyBindings, knownInputFingerprints, knownSlowFingerprint, maskSecrets, slowFingerprint } from './secrets'
@@ -403,11 +404,9 @@ function decide(call: Call, ctx: Ctx, rules: Rules): Decision | undefined {
   const tool = String(call.tool)
   const input = inputOf(call)
 
-  if (tool.startsWith('mcp__')) {
-    const rest = tool.slice(5)
-    const sep = rest.indexOf('__')
-    const server = sep === -1 ? rest : rest.slice(0, sep)
-    const name = sep === -1 ? '' : rest.slice(sep + 2)
+  const mcp = splitMcp(tool)
+  if (mcp) {
+    const { server, name } = mcp
     return judgeConnector(server, name, call.isReadOnly, rules, `${server}/${name}`, input)
   }
 

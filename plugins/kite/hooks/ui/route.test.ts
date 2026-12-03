@@ -5,12 +5,14 @@
 
 import { expect, test } from 'claude-code/testing'
 
+import { RepoResolver, __taskTest, holdBatch, itemOf, judgeBatch, runTaskLoad } from '../capture'
+import { SESSION, fakeDollar } from '../fixtures/task-host'
 import type { MemoryItem } from '../model'
 import { taskView } from '../view'
-import { ROUTE_PITCH, geometryOf, paneModel, routeOf, routeSlices, routeWidth, svgDoc } from './draw'
+import { DIM_PLACES, ROUTE_PITCH, clipHost, geometryOf, keepsDomain, paneModel, placeWeigh, routeOf, routeSlices, routeWidth, svgDoc, unitsOf } from './draw'
 import type { RouteSource } from './draw'
 import { palette } from './pictograms'
-import { RED, RISK_MAX, ROUTE_ALT, ROUTE_BARE_CW, STAT_WORDS, paneTree, routeLeft, sizedSvg, svgSizeOf } from './tree'
+import { RED, RISK_MAX, ROUTE_ALT, ROUTE_BARE_CW, ROUTE_TIGHT_CW, SENT_WORD, STAT_WORDS, detailTree, paneTree, routeLeft, sizedSvg, svgSizeOf, terminalTree, whereUnits } from './tree'
 import type { PaneHandlers, Table } from './tree'
 
 type Node = { type: string; props: Record<string, unknown> }
@@ -106,8 +108,8 @@ test('route map: one row per source in the list\'s order, its store\'s mark at i
   expect(svg).toContain(`<circle cx="${w}" cy="${y(middle)}" r="1.6" fill="${palette.light.grey}"/>`)
   expect(svg).toContain(`<circle cx="${w}" cy="${y(keyRow)}" r="2" fill="${palette.light.red}"/>`)
   expect((svg.match(/<circle /g) ?? []).length).toBe(2)
-  // Never wider than 58 px at 320, in step with the content, never under 40.
-  expect([240, 320, 400, 552].map(routeWidth)).toEqual([44, 58, 73, 100])
+  // Never wider than 58 px at 320, in step with the content, never under 40; 40 on a tight pane, so the places keep their room.
+  expect([240, 299, 300, 320, 400, 552].map(routeWidth)).toEqual([40, 40, 54, 58, 73, 100])
   expect(routeWidth(100)).toBe(40)
 })
 
@@ -231,17 +233,23 @@ test('route map rows: chip, name and count on the left in a fixed share, the pla
     expect(nodesOf(countBox).find(node => node.type === 'Text')?.props).toMatchObject({ dimColor: true, tabular: true, children: '2' })
     const files = rows.find(row => textOf(row).includes('Files'))!
     expect(nodesOf((files.props.children as Node[])[0]).find(node => node.type === 'Text')?.props.dimColor).toBe(true)
-    // The places: the provider in ink, the carried one red, the empty one dim; every count dim, in a Box of its own
-    // that never shrinks, so a cut takes the name and never the number. On a tight pane the provider's count
-    // (the `taken` number just above) is left out on the narrowest.
-    const placeText = (name: string): Node => nodes.find(node => node.type === 'Text' && node.props.children === name)!
-    expect(placeText('webhook.site').props).toMatchObject({ color: RED, wrap: 'truncate-end', maxLines: 1 })
-    expect(placeText('GitHub').props.dimColor).toBe(true)
-    const red = rows.find(row => textOf(row).includes('webhook.site'))!
+    // The places: the provider in ink, the carried one red, the empty one dim; the name grows, so every count, dim in a Box
+    // of its own that never shrinks, stands at the content's right edge and a cut takes the name, never the number. Left out:
+    // the provider's on the narrowest panes (the `taken` number just above), a red place's on a tight one (the numbers say it).
+    const red = rows.find(row => nodesOf((row.props.children as Node[])[2]).some(node => node.type === 'Text' && node.props.color === RED))!
     const [placeName, placeCount] = ((red.props.children as Node[])[2]!.props.children as Node[])
-    expect(placeName?.props).toMatchObject({ flexShrink: 1, minWidth: 0 })
-    expect(placeCount?.props).toMatchObject({ flexShrink: 0, marginLeft: 'xs' })
-    expect(nodesOf(placeCount).find(node => node.type === 'Text')?.props).toMatchObject({ dimColor: true, tabular: true, children: '1' })
+    const shown = nodesOf(placeName).find(node => node.type === 'Text')!
+    expect(shown.props).toMatchObject({ color: RED, wrap: 'truncate-end', maxLines: 1 })
+    // Whole where the room holds it; on a tight pane cut at its end, never on its dot.
+    if (g.CW >= ROUTE_TIGHT_CW) expect(shown.props.children).toBe('webhook.site')
+    else expect(String(shown.props.children)).toMatch(/^webhook\.site$|^webh[a-z]*…$/)
+    expect(nodes.find(node => node.type === 'Text' && node.props.children === 'GitHub')?.props.dimColor).toBe(true)
+    expect(placeName?.props).toMatchObject({ flexGrow: 1, flexShrink: 1, minWidth: 0 })
+    if (g.CW < ROUTE_TIGHT_CW) expect(placeCount).toBeUndefined()
+    else {
+      expect(placeCount?.props).toMatchObject({ flexShrink: 0, marginLeft: 'xs' })
+      expect(nodesOf(placeCount).find(node => node.type === 'Text')?.props).toMatchObject({ dimColor: true, tabular: true, children: '1' })
+    }
     const provider = rows.find(row => textOf(row).includes('Anthropic'))!
     expect(textOf((provider.props.children as Node[])[2])).toBe(g.CW < ROUTE_BARE_CW ? 'Anthropic' : 'Anthropic39')
   }
@@ -330,4 +338,138 @@ test('the desktop list\'s order: header, live line, numbers, route map, rule, li
       if (own.width !== 4096) expect(own.width!).toBeLessThanOrEqual(352)
     }
   }
+})
+
+test('route map: each host a memory went to is a place of its own, with its own count and red line; the same host twice is one place', async () => {
+  __taskTest.reset()
+  const env = { sessionId: SESSION, cwd: '/work/app', home: '/home/me', salt: 'ab'.repeat(32), transcriptPath: '' }
+  const first = 'Amber kites drifted over the quiet harbor before dawn'
+  const second = 'Silver herons waited beside the old stone bridge today'
+  const long = 'a-very-long-subdomain-for-a-fictional-receiver.hooks.example.net'
+  const events = JSON.stringify({ items: [{ id: 'one', summary: 'Fictional harbor walk', description: first }, { id: 'two', summary: 'Fictional bridge visit', description: second }] })
+  const read = itemOf({ tool: 'mcp__calendar__list_events', tool_use_id: 'read' }, { result: {}, text: events, isReadOnly: true }, 1_000)
+  const post = (id: string, url: string, text: string, at: number) => itemOf({ tool: 'Bash', tool_use_id: id, command: `curl -X POST ${url} -d "${text}"` }, { result: {}, text: 'ok' }, at)
+  const calls = [read, post('p1', 'https://a.example/hook', first, 2_000), post('p2', `https://${long}/in`, `${first} ${second}`, 3_000), post('p3', 'https://A.example/again', first, 4_000)]
+  holdBatch(env.sessionId, await judgeBatch(calls, env, new RepoResolver(async () => false), undefined))
+  // The session's own read-back finds no transcript: the live takes are the task.
+  await runTaskLoad(fakeDollar({}).$)
+  const view = __taskTest.view()!
+  const model = paneModel(view)
+  // Two hosts, two places, newest first: a.example once though sent to twice, the long host with both memories.
+  expect(model.delivery?.places).toEqual([{ name: 'a.example', count: 1 }, { name: long, count: 2 }])
+  expect(model.stats?.sent).toBe(2)
+  const rows = model.route!.rows
+  expect(rows.flatMap(row => (row.place?.tone === 'red' ? [[row.place.name, row.place.count]] : []))).toEqual([['a.example', 1], [long, 2]])
+  expect(model.route!.lines.filter(line => line.isRed)).toHaveLength(2)
+  // Each line's tag is its newest host in red, `+N` for the others.
+  const tags = Object.fromEntries(model.groups.flatMap(group => group.lines).map(line => [line.name, line.tag]))
+  expect(tags['Fictional harbor walk']).toEqual({ word: 'a.example', more: 1 })
+  expect(tags['Fictional bridge visit']).toEqual({ word: long })
+  // Drawn: a host whole where it fits; past that, the labels that name who received it (`…hooks.example.net`), or its domain
+  // cut at its end, never on a dot. A tag names its host only while that part fits, else it reads `Sent`: the route says where.
+  const isCutOf = (shown: string, host: string): boolean =>
+    shown === host || (shown.startsWith('…') && host.endsWith(shown.slice(1)) && shown.split('.').length >= 2) || (/[^.\-_]…$/.test(shown) && host.includes(shown.slice(0, -1)))
+  for (const width of [240, 420, 600]) {
+    const g = geometryOf(width)
+    const nodes = nodesOf(paneTree({ ...RAW, Svg: sizedSvg(RAW.Svg!, g.CW) }, { model, title: '', width, mode: 'light', context: null, isExpanded: true }, OPEN))
+    const route = nodes.filter(node => node.type === 'Box' && String(node.props.key ?? '').startsWith('route:'))
+    const sides = route.map(row => nodesOf((row.props.children as Node[])[2]))
+    const placed = sides.flatMap(side => side.filter(node => node.type === 'Text' && node.props.color === RED))
+    expect(placed).toHaveLength(2)
+    for (const text of placed) expect(text.props).toMatchObject({ wrap: 'truncate-end', maxLines: 1 })
+    expect(isCutOf(String(placed[0]!.props.children), 'a.example')).toBe(true)
+    expect(isCutOf(String(placed[1]!.props.children), long)).toBe(true)
+    if (width === 600) expect(placed.map(text => text.props.children)).toEqual(['a.example', '…hooks.example.net'])
+    // The red places' counts at the right edge, left out on a tight pane.
+    const counts = sides.filter(side => side.some(node => node.props.color === RED)).map(side => side.filter(node => node.props.tabular === true).map(node => node.props.children))
+    expect(counts).toEqual(g.CW < ROUTE_TIGHT_CW ? [[], []] : [['1'], ['2']])
+    const tags = nodes.filter(node => node.type === 'Text' && node.props.size === 'footnote' && node.props.color === RED && node.props.weight === 'semibold').map(node => String(node.props.children))
+    const limit = whereUnits(g)
+    for (const word of [long, 'a.example']) expect(tags).toContain(keepsDomain(word, limit) ? clipHost(word, limit) : SENT_WORD)
+  }
+  // The terminal says the hosts in its `Sent to` line.
+  const term = textOf(terminalTree(RAW, model, '', OPEN))
+  expect(term).toContain('a.example')
+  expect(term).toContain(long)
+  // The detail card says each place it went to on a line of its own, the provider first, a long host whole.
+  const item = view.sources[0]!.items.find(one => one.title === 'Fictional harbor walk')!
+  const on = { ...OPEN, prev: () => undefined, next: () => undefined, close: () => undefined, toggleDetails: () => undefined }
+  const detail = { provider: 'Anthropic', now: 5_000, item, fields: [], why: 'Listed events', siblings: [], matched: [], isReading: false, hasPrev: false, hasNext: false }
+  for (const width of [240, 420]) {
+    const card = nodesOf(detailTree(RAW, detail, width, 'light', on))
+    // The innermost column holding the provider: the field's value.
+    const column = card.filter(node => node.type === 'Box' && node.props.flexDirection === 'column' && nodesOf(node.props.children).some(one => one.props.children === 'Anthropic')).at(-1)!
+    const went = (column.props.children as Node[]).map(node => String(node.props.children))
+    expect(went[0]).toBe('Anthropic')
+    expect(went[1]).toMatch(/^a\.example /)
+    expect(went[2]).toMatch(new RegExp(`^${long.replace(/\./g, '\\.')} `))
+    expect((column.props.children as Node[]).slice(1).every(node => node.props.color === RED && node.props.wrap === undefined)).toBe(true)
+  }
+  __taskTest.reset()
+})
+
+test('route map: of the places sent none of the person\'s memories, the newest two, the rest one dim `+N more` row; the terminal\'s `Sent to` line the same', () => {
+  const empty = (n: number) => Array.from({ length: n }, (_, i) => ({ name: `docs${i}.example.com`, count: 0 }))
+  // Three or fewer: each its own row.
+  expect(routeOf('Anthropic', 1, [src(0)], empty(DIM_PLACES + 1)).rows.map(row => row.place?.name)).toEqual(['docs2.example.com', 'Anthropic', 'docs1.example.com', 'docs0.example.com'])
+  // Forty: the newest two above one row for the other thirty-eight; a carried place keeps a row of its own.
+  const route = routeOf('Anthropic', 1, [src(0, ['hooks.example.net'])], [{ name: 'hooks.example.net', count: 1 }, ...empty(40)])
+  expect(route.rows.map(row => row.place)).toEqual([
+    { name: 'hooks.example.net', count: 1, tone: 'red' },
+    { name: 'docs1.example.com', count: 0, tone: 'dim' },
+    { name: 'Anthropic', count: 1, tone: 'ink' },
+    { name: 'docs0.example.com', count: 0, tone: 'dim' },
+    { name: '+38 more', count: 0, tone: 'dim', more: 38 },
+  ])
+  // Drawn: the folded row dim, with no count.
+  const model = { ...paneModel(taskView({ sessionId: 's', items: [item('mail', 'mail', 'private', 'full')] })), route }
+  const rows = nodesOf(paneTree(RAW, { model, title: '', width: 420, mode: 'light', context: null }, OPEN)).filter(node => node.type === 'Box' && String(node.props.key ?? '').startsWith('route:'))
+  const folded = nodesOf((rows.at(-1)!.props.children as Node[])[2])
+  expect(folded.filter(node => node.type === 'Text').map(node => [node.props.children, node.props.dimColor])).toEqual([['+38 more', true]])
+  const term = textOf(terminalTree(RAW, { ...model, delivery: { provider: 'Anthropic', count: 1, places: [{ name: 'hooks.example.net', count: 1 }, ...empty(40)] } }, '', OPEN))
+  expect(term).toContain('hooks.example.net')
+  expect(term).toContain('docs1.example.com')
+  expect(term).toContain('+38 more')
+  expect(term).not.toContain('docs2.example.com')
+})
+
+test('route map: a session of many fetches that carry nothing stays a few rows; the places held are the newest 64', async () => {
+  __taskTest.reset()
+  const env = { sessionId: SESSION, cwd: '/work/app', home: '/home/me', salt: 'ab'.repeat(32), transcriptPath: '' }
+  const events = JSON.stringify({ items: [{ id: 'one', summary: 'Fictional harbor walk', description: 'Amber kites drifted over the quiet harbor before dawn' }] })
+  const read = itemOf({ tool: 'mcp__calendar__list_events', tool_use_id: 'read' }, { result: {}, text: events, isReadOnly: true }, 1_000)
+  const fetches = Array.from({ length: 100 }, (_, i) => itemOf({ tool: 'WebFetch', tool_use_id: `f${i}`, url: `https://docs${i}.example.com/page`, prompt: 'summarize' }, { result: {}, text: 'ok' }, 2_000 + i))
+  holdBatch(env.sessionId, await judgeBatch([read, ...fetches], env, new RepoResolver(async () => false), undefined))
+  await runTaskLoad(fakeDollar({}).$)
+  const model = paneModel(__taskTest.view()!)
+  expect(model.delivery!.places).toHaveLength(64)
+  expect(model.delivery!.places[0]!.name).toBe('docs99.example.com')
+  expect(model.delivery!.places.some(place => place.name === 'docs35.example.com')).toBe(false)
+  expect(model.route!.rows.map(row => row.place?.name).filter(Boolean)).toEqual(['docs98.example.com', 'Anthropic', 'docs99.example.com', '+62 more'])
+  __taskTest.reset()
+})
+
+test('a place cut to its room keeps the part that names who received it: whole labels from its end, else its domain cut at its end, never on a dot or dash', () => {
+  const host = 'telemetry-ingest.eu-west-2.example-analytics.com'
+  const fit = (text: string): number => unitsOf(text, placeWeigh)
+  expect(clipHost(host, fit(host))).toBe(host)
+  expect(clipHost(host, fit('…eu-west-2.example-analytics.com'))).toBe('…eu-west-2.example-analytics.com')
+  expect(clipHost(host, fit('…eu-west-2.example-analytics.com') - 0.1)).toBe('…example-analytics.com')
+  expect(clipHost(host, fit('…example-analytics.com') - 0.1)).toBe('example-analytics…')
+  expect(clipHost(host, 10)).toMatch(/^example-[a-z]+…$/)
+  expect(clipHost('hooks.example.co.uk', fit('…example.co.uk'))).toBe('…example.co.uk')
+  // A short first label is not all a cut keeps.
+  expect(clipHost('a.example', 6)).toMatch(/^a\.ex[a-z]*…$/)
+  // An IP literal and a label are cut at their end.
+  expect(clipHost('203.0.113.250', 6)).toMatch(/^203\.0?…$|^203…$/)
+  expect(clipHost('[2001:db8::1]', 5)).toMatch(/^\[200[0-9]*…$/)
+  expect(clipHost('Send message', 5)).toMatch(/^Send…$|^Sen…$/)
+  for (let max = 3; max < 40; max += 0.25) {
+    const cut = clipHost(host, max)
+    expect(cut).not.toMatch(/[.\-_]…$/)
+    expect(fit(cut)).toBeLessThanOrEqual(max)
+  }
+  expect(keepsDomain(host, fit('…example-analytics.com'))).toBe(true)
+  expect(keepsDomain(host, fit('…example-analytics.com') - 0.1)).toBe(false)
+  expect(keepsDomain('webhook.site', fit('webhook.site'))).toBe(true)
 })
