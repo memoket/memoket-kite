@@ -1,0 +1,11 @@
+{
+  "name": "memoket",
+  "owner": { "name": "Memoket Inc.", "url": "https://github.com/memoket" },
+  "plugins": [
+    {
+      "name": "kite",
+      "source": "./plugins/kite",
+      "description": "See which of your memories your agent took, how sensitive each one is, and where it went."
+    }
+  ]
+}

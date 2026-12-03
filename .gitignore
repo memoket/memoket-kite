@@ -227,3 +227,7 @@ __marimo__/
 artifacts/*
 !artifacts/README.md
 .DS_Store
+
+# Claude Code plugin: the API types Claude Code writes on load, and the local dev marketplace
+plugins/kite/.claude-plugin/types/
+plugins/kite/.claude-plugin/marketplace.json
