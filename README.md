@@ -284,7 +284,7 @@ already share, MCP and Agent Skills, so any agent that speaks MCP can read the s
 memory, and that memory stays on your computer. The letter that calls for it lets each
 platform keep its memories private and does not cover consent or audit. KITE shares
 memory across your agents and adds both: your rules decide what each agent may store or read, every read
-and write leaves a receipt, and a forgotten note stays forgotten.
+and write leaves a receipt, and a forgotten note cannot be written back.
 
 <details>
 <summary><b>See the receipts</b></summary>
