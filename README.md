@@ -4,7 +4,7 @@
 
 ### The memory engine that governs itself.
 
-Today an AI agent takes whatever it wants from memory. KITE turns your conversations into **[interoperable context](https://interoperable-context.org/letter)**, one memory every agent can share, and wraps it in Memory governance, so **each agent gets only the context its task needs, and private notes stay private.**
+Today an AI agent takes whatever it wants from memory. KITE turns your conversations into **[interoperable context](https://interoperable-context.org/letter)**, one memory every agent can share, and wraps it in Memory governance, so each agent gets only the context its task needs, and **private notes stay private.**
 
 <a href="https://memoket.ai/"><img src="https://raw.githubusercontent.com/memoket/memoket-kite/kite-2.0-readme/assets/memoket-website-badge-navy.svg" alt="Memoket website"></a>
 <a href="https://discord.com/invite/tFh4nur4Vn"><img src="https://img.shields.io/badge/-Discord-232B3A?style=for-the-badge&logo=discord&logoColor=white" alt="Join Memoket on Discord"></a>
@@ -15,7 +15,7 @@ Today an AI agent takes whatever it wants from memory. KITE turns your conversat
 </div>
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/memoket/memoket-kite/kite-2.0-readme/assets/kite-governance-hero.png" width="100%" alt="Two panels. On the left, without KITE: the agent, Claude Code or Codex, reaches into the whole memory, and what it sends to the AI provider mixes private notes with notes that are fine to share. On the right, KITE: the kite string comes up from below and wraps the same memory in one loop, the Memory governance layer; the same notes that are fine to share go out, and the words of private notes never reach the AI provider.">
+  <img src="https://raw.githubusercontent.com/memoket/memoket-kite/kite-2.0-readme/assets/kite-governance-hero.png" width="100%" alt="Two panels. Today: your agents, Claude Code, Codex, Muse, Grok Bot, Antigravity and an open slot for one more, reach straight into memory, and what they send to AI providers mixes private notes, in red, with notes that are fine to share, in purple. With KITE: the kite string comes up from below and loops around the same memory; the loop is Memory governance, and the agents take only what it hands them, so only the notes that are fine to share go out.">
 </p>
 
 <a id="why"></a>
@@ -24,26 +24,26 @@ Today an AI agent takes whatever it wants from memory. KITE turns your conversat
 
 Memoket's [Gem](#memoket) records the most private kind of memory: **what people say
 out loud.** Agents already know the digital world of their own work and your files. The
-physical world of meetings and calls never passes through a chat, so no agent's memory
-holds it.
+physical world, from meetings and lectures to coffee chats and doctor visits, never
+passes through a chat, so no agent's memory holds it.
 
 KITE is the memory engine inside Memoket. Through MCP, an open standard that connects
-agents to other apps, it now brings the memory of those meetings and calls to
-Claude Code, Codex and whatever agent a person connects next.
+agents to other apps, it now brings the memory of those conversations to
+Claude Code, Codex, Muse, Grok Bot, Antigravity and every other agent that speaks MCP.
 
 A recording holds other people's words as well as yours. A memory that personal should
 not go out on trust alone. So before KITE governs any other memory, it governs its own,
 first for the people who use Memoket.
 
 Memoket captures the conversation. KITE turns it into memory and decides what each
-agent may take from it. The Memory Console, a panel beside the chat, shows where it
-went.
+agent may take from it. The Memory Console, a panel beside the chat in Claude Code and
+Codex, shows where it went.
 
 <a id="news"></a>
 
 ## 📢 News
 
-- **[2026-12-11]**: 🪁 For the first time, **KITE governs its own memory**, and it brings **[interoperable context](https://interoperable-context.org/letter)** to your agents: one [shared memory](#shared-memory) over MCP and Agent Skills for Claude Code, Codex, Cursor and 11 more agents, with [built-in rules](#memory-governance) for what each agent may take. [v0.2.0](https://github.com/memoket/memoket-kite/releases/tag/v0.2.0) also adds the [Memory Console](#memory-console) and [switching agents](#switch-agents) mid-conversation, all set up with [one command](#install).
+- **[2026-12-11]**: 🪁 For the first time, **KITE governs its own memory**, and it brings **[interoperable context](https://interoperable-context.org/letter)** to your agents: one [shared memory](#shared-memory) over MCP and Agent Skills for Claude Code, Codex, Cursor and 11 more agents, with [built-in rules](#memory-governance) for what each agent may take. [v0.2.0](https://github.com/memoket/memoket-kite/releases/tag/v0.2.0) also adds the [Memory Console](#memory-console) and [switching between Claude Code and Codex](#switch-agents) mid-conversation, all set up with [one command](#install).
 - **[2026-11-02]**: 📄 Our paper **[KITE: Retrieval as a Decision Procedure for Long-Term Conversational Memory](https://arxiv.org/abs/2610.41521)** is now on arXiv.
 - **[2026-10-26]**: 🎬 Released an **[explainer video](#video)** of how KITE works, from a message to a cited answer.
 - **[2026-08-13]**: 🎉 First public release: **[KITE v0.1.0](https://github.com/memoket/memoket-kite/releases/tag/v0.1.0)** is open source under Apache-2.0 and on **[PyPI](https://pypi.org/project/memoket-kite/)** as `memoket-kite`.
@@ -55,15 +55,16 @@ went.
 ## 📜 Memory governance
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/memoket/memoket-kite/kite-2.0-readme/assets/memory-protection.png" width="100%" alt="Two panels. Without memory protection, programs A, B and C are each wired into all of a computer's memory. With memory protection, each program reaches memory through the operating system and only its own block; program C reaching into the block of program B is stopped.">
+  <img src="https://raw.githubusercontent.com/memoket/memoket-kite/kite-2.0-readme/assets/memory-protection.png" width="100%" alt="Memory protection in an operating system: programs A, B and C each reach memory through the operating system, and each only its own block; program C reaching for the block of program B is stopped at the operating system.">
 </p>
 
 The idea comes from operating systems. With memory protection, each program sees only
 the memory it is given, and a reach past it is stopped. Memory governance applies the
-same idea to what agents remember.
+same idea to the one memory your agents share: each agent is given only what the rules
+allow.
 
 Whatever an agent reads from memory goes on to its AI provider. So Memory governance
-runs inside the memory, at the tools every agent uses to read and write it. No agent
+wraps the memory itself, at the tools every agent uses to read and write it. No agent
 has to remember to follow the rules, and no one has to approve every read. Four rules
 come built in:
 
@@ -74,12 +75,32 @@ come built in:
   learns that the note exists, what kind it is and when it was written, never what it says.
 - **Forgotten stays forgotten.** Once a note is forgotten, no agent can write the same
   words, or a close copy of them, back in.
-- **A receipt every time.** Every read, write and forget adds one line: which notes,
+- **A receipt every time.** Every read, write and forget adds one record: which notes,
   which action, which rule. Never the text. You can see what each agent was given and
-  what was held back.
+  what was sealed or withheld.
 
-Each project keeps its own notes. An agent searches the project it is working in, and
-a search across projects is marked on its receipt.
+<a id="receipts"></a>
+
+<details>
+<summary><b>See the receipts</b></summary>
+<br>
+
+Every call leaves a receipt, whichever agent made it. Each project keeps its own notes:
+an agent searches the project it is working in, and a search across projects is marked
+on its receipt, as in the last row.
+
+```text
+$ kite receipts --last 3
+TIME                  AGENT        CALL                   PROJECT       RESULT
+2026-12-05T08:12:03Z  codex        recall                 a1b2c3d4e5f6  1 shared, 1 withheld
+2026-12-05T08:14:40Z  cursor       remember               a1b2c3d4e5f6  1 stored, 1 already stored, 1 refused
+2026-12-05T08:15:02Z  claude-code  recall (all projects)  a1b2c3d4e5f6  2 shared, 1 held
+```
+
+In a receipt, held means a note was sealed, and withheld means the agent never saw it.
+`kite receipts --json` adds the note ids and the rule for each.
+
+</details>
 
 ### The rules are data
 
@@ -141,13 +162,14 @@ Console share one profile and one set of conformance cases (`kite policy test`).
 ## 🧠 Symbolic memory
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/memoket/memoket-kite/kite-2.0-readme/assets/symbolic-memory.png" width="100%" alt="Readable at every step, and every answer keeps a line back to what was said. Said: line L1, I moved to Tokyo on July 26. Filed as a fact: topic home, event move, time 2026-07-26, source L1. Asked: where does the user live now? Planned: select facts, where event is move, sort by time, newest first, take 1. The plan reads the facts, and the answer, Tokyo, comes back with its source, L1, on a line back to what was said.">
+  <img src="https://raw.githubusercontent.com/memoket/memoket-kite/kite-2.0-readme/assets/symbolic-memory.png" width="100%" alt="Memory as a tree in five levels, read top down under KITE. Topic: Home, beside Work and Travel. Series: Moving to a new apartment, beside Kitchen repair. Event: Call with the landlord, Sep 12, beside Apartment viewing and Lease signed. Memory Atom: Move-in date: October 1, beside Parking spot included. Line: You can move in on October first, said by the landlord on Sep 12. The question When can we move in? lands on the memory atom, and the answer, October 1, comes from the Line.">
 </p>
 
-KITE keeps memory as symbols you can read. **What people say settles into facts under
-topics, each fact keeps the line it came from, and a question becomes a plan you can
-read before it runs.** The same plan always takes the same steps over the same memory,
-and every answer comes back with its source. No embeddings and no vector database.
+KITE keeps memory as symbols you can read, in five levels: Topic, Series, Event, Memory
+Atom and Line, the words someone actually said. **Every answer comes back with the Line
+it rests on.** Behind each answer is a plan you can read before it runs, and the same
+plan always takes the same steps over the same memory. No embeddings and no vector
+database.
 
 The symbols are also what make the rules possible. Every note has a kind, a date and a
 source, so a rule can decide about it and a receipt can point to it without repeating
@@ -161,24 +183,25 @@ https://github.com/user-attachments/assets/a5c053fb-36de-4eeb-8d2d-d652792314f4
 <summary><b>One question, end to end</b></summary>
 <br>
 
-A user says **"I moved to Tokyo on July 26."** KITE files what happened under its topics
-and keeps the original line as evidence:
+On a call on Sep 12, the landlord says **"You can move in on October first."** KITE files
+what happened as a memory atom (a `fact`) under its topics and keeps the original Line as
+evidence:
 
 ```xml
-<fact t="2026-07-26" kind="event" who="user"
-      place="tokyo" event="move" src="chat1L1">
-  The user moved to Tokyo on 26 July 2026.
+<fact t="2026-10-01" kind="plan" who="user"
+      topics="home" event="move_in" src="call12L7">
+  The user can move into the new apartment on 1 October 2026.
 </fact>
-<line id="chat1L1" who="user">I moved to Tokyo on July 26.</line>
+<line id="call12L7" who="landlord">You can move in on October first.</line>
 ```
 
-Asked **"Where does the user live now?"**, KITE compiles the question into a plan you can
-read, validate and cache:
+Asked **"When can we move in?"**, KITE compiles the question into a plan you can read,
+validate and cache:
 
 ```json
 {
   "select": "facts",
-  "where": {"who": ["user"], "event": ["move"]},
+  "where": {"event": ["move_in"]},
   "pipe": [
     {"op": "sort", "key": "t", "desc": true},
     {"op": "head", "n": 1}
@@ -186,11 +209,11 @@ read, validate and cache:
 }
 ```
 
-The executor runs the plan over the topic index, and the answer comes back with its source:
+The executor runs the plan over the topic index, and the answer comes back with its Line:
 
 ```text
-Answer: Tokyo
-Source: chat1L1, "I moved to Tokyo on July 26."
+Answer: October 1
+Source: call12L7, "You can move in on October first."
 ```
 
 The same validated plan always walks the same steps over the same memory.
@@ -265,12 +288,13 @@ explain how to rebuild a run locally; the corpora keep their own licences, liste
 ### Shared memory for your agents
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/memoket/memoket-kite/kite-2.0-readme/assets/where-it-runs.png" width="100%" alt="Two panels. On the left, without KITE: you use Claude Code and Codex, each keeps its own memory, you copy and paste between them, and physical world memory, meetings and calls, is in no agent's memory. On the right, KITE: one memory under both holds the digital world, agent work and files, and the physical world, meetings and calls, and each agent reads it through Memory governance: the kite string, coming up from Memoket below, wraps that memory in one loop.">
+  <img src="https://raw.githubusercontent.com/memoket/memoket-kite/kite-2.0-readme/assets/where-it-runs.png" width="100%" alt="One memory for both worlds. On the left, the physical world Memoket records: coffee chats, calls in the car, family talks, meetings, lectures and doctor visits flow into one KITE memory. On the right, the digital world: Claude Code, Codex, Muse, Grok Bot, Antigravity and an open slot for your agent write to the memory and read from it through Memory governance, drawn as a shield on the two-way arrow.">
 </p>
 
-With KITE, one memory holds both worlds: the digital world of your agents' work and
-your files, and the physical world of the meetings and calls Memoket records. Every
-agent reads it through the same Memory governance, so the rules have one place to run.
+With KITE, one memory holds both worlds: the digital world your agents work in, and the
+physical world Memoket records, from meetings and lectures to coffee chats and doctor
+visits. Every agent writes to it and
+reads from it through the same Memory governance, so the rules have one place to run.
 
 `kite setup` connects that memory to every agent it finds on your computer: Claude
 Code, Codex, Cursor, GitHub Copilot, OpenCode, Gemini CLI, Antigravity, Zed, Kiro, Amp,
@@ -279,45 +303,27 @@ the same project in Cursor or Codex, and the decision is there, with nothing to 
 paste. Notes are stored and searched on your computer, with no model calls and no
 network. Any other MCP agent can connect the same way with `kite mcp --agent NAME`.
 
-This is [interoperable context](https://interoperable-context.org/letter) for memory. KITE uses open standards agents
-already share, MCP and Agent Skills, so any agent that speaks MCP can read the same
-memory, and that memory stays on your computer. The letter that calls for it lets each
-platform keep its memories private and does not cover consent or audit. KITE shares
-memory across your agents and adds both: your rules decide what each agent may store or read, every read
-and write leaves a receipt, and a forgotten note cannot be written back.
-
-<details>
-<summary><b>See the receipts</b></summary>
-<br>
-
-Every call leaves a receipt, whichever agent made it:
-
-```text
-$ kite receipts --last 3
-TIME                  AGENT        CALL                   PROJECT       RESULT
-2026-12-05T08:12:03Z  codex        recall                 a1b2c3d4e5f6  1 shared, 1 withheld
-2026-12-05T08:14:40Z  claude-code  remember               a1b2c3d4e5f6  1 stored, 1 already stored, 1 refused
-2026-12-05T08:15:02Z  claude-code  recall (all projects)  a1b2c3d4e5f6  2 shared, 1 held
-```
-
-In a receipt, held means a note was sealed, and withheld means the agent never saw it.
-
-</details>
+This is [interoperable context](https://interoperable-context.org/letter) for memory.
+KITE uses open standards agents already share, MCP and Agent Skills, and the memory
+stays on your computer. The letter that calls for it lets each platform keep its
+memories private and does not cover consent or audit. KITE shares memory across your
+agents and adds both: the [rules above](#memory-governance), and a
+[receipt](#receipts) for every read and write.
 
 <a id="memory-console"></a>
 
 ### Memory Console
 
-A panel beside the chat shows which of your memories a task took, how sensitive each
-one is, and where it went: to the AI provider or anywhere else. In KITE's memory,
-meetings and calls included, the rules above decide what an agent gets. For anything
-a task reads from elsewhere, such as mail or a calendar, the Console shows where it
-went and points out what looks sensitive. It never blocks a call, and it runs on your
-computer, with no network and no model calls.
+In Claude Code and Codex, a panel beside the chat shows which of your memories a task
+took, how sensitive each one is, and where it went: to the AI provider or anywhere else.
+In KITE's memory, recorded conversations included, the rules above decide what an
+agent gets. For anything a task reads from elsewhere, such as mail or a calendar, the Console
+shows where it went and points out what looks sensitive. It never blocks a call, and it
+runs on your computer, with no network and no model calls.
 
 <a id="switch-agents"></a>
 
-### Switch agents mid-conversation
+### Switch between Claude Code and Codex
 
 Start a conversation in Claude Code and carry it on in Codex. Press
 **Continue in Codex** in the Memory Console, or type `/kite codex`, and the
@@ -337,10 +343,10 @@ a receipt with counts, never text.
 
 | Part | What it is | Where |
 |---|---|---|
-| Memory engine | symbolic memory: facts under topics, each tied to its source, read by plans | [`src/memoket_kite`](https://github.com/memoket/memoket-kite/tree/main/src/memoket_kite) |
+| Memory engine | symbolic memory in five levels, from Topic down to the Line it came from, read by plans | [`src/memoket_kite`](https://github.com/memoket/memoket-kite/tree/main/src/memoket_kite) |
 | Memory Policy 0.1 | the rules as data, with a schema and conformance cases | [`governance/`](https://github.com/memoket/memoket-kite/tree/main/governance) |
 | Shared memory | `kite mcp`, a local MCP memory server for 14 agents, and the `kite-memory` Agent Skill | [docs/agent-memory.md](https://github.com/memoket/memoket-kite/blob/main/docs/agent-memory.md) |
-| Switch agents | continue a conversation in the other agent | [docs/handoff.md](https://github.com/memoket/memoket-kite/blob/main/docs/handoff.md) |
+| Switch agents | carry a conversation from Claude Code to Codex and back | [docs/handoff.md](https://github.com/memoket/memoket-kite/blob/main/docs/handoff.md) |
 | Memory Console | panels for Claude Code and Codex | [`plugins/kite`](https://github.com/memoket/memoket-kite/tree/main/plugins/kite), [`plugins/kite-codex`](https://github.com/memoket/memoket-kite/tree/main/plugins/kite-codex) |
 | Benchmarks | LoCoMo and LongMemEval runners and protocols | [`benchmarks/`](https://github.com/memoket/memoket-kite/tree/main/benchmarks) |
 
@@ -388,7 +394,8 @@ kite setup cursor zed
 
 The names are `claude`, `codex`, `cursor`, `copilot`, `opencode`, `gemini`,
 `antigravity`, `zed`, `kiro`, `amp`, `goose`, `devin`, `cline` and `claude-desktop`.
-They are also the values of `kite mcp --agent`.
+They are also the values of `kite mcp --agent`, except Claude Code, which is
+`claude-code`.
 
 `kite setup --print` prints the steps for each agent instead of running them, so you can
 install by hand; the full manual steps are in the
@@ -397,9 +404,10 @@ If an agent already has a different `kite_memory` entry, or you changed the skil
 `kite setup` keeps yours and tells you. Add `--force` to replace it.
 
 The skill goes to `~/.agents/skills/kite-memory`, which most agents read, and to an
-agent's own skills folder where it has one. In Claude Desktop, upload it under
-Customize > Skills. Most agents keep memory per project, by the folder they start in;
-Claude Desktop chats have no project folder, so they keep only memory that applies
+agent's own skills folder where it has one. In Claude Desktop, upload `kite-memory.zip`
+under Customize > Skills; `kite setup` writes it to `~/.local/share/kite/` (or your
+`KITE_HOME`) and prints the path. Most agents keep memory per project, by the folder they
+start in; Claude Desktop chats have no project folder, so they keep only memory that applies
 everywhere.
 
 To remove KITE, see
@@ -431,7 +439,7 @@ governance decides what any agent you connect may take from it. Ask *"didn't thi
 client say their fiscal year ends in March?"* months later, and it surfaces the exact
 moment: who said it, when, and in their words.
 
-https://github.com/user-attachments/assets/685ac90d-95ab-4114-a7d3-c22ec3db94a0
+https://github.com/user-attachments/assets/287022b6-2034-4239-aaae-1c1b835629d3
 
 <p align="center">
   <a href="https://memoket.ai/pages/use-cases"><strong>See more of Memoket in action</strong></a>
