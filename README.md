@@ -43,7 +43,7 @@ went.
 
 ## 📢 News
 
-- **[2026-12-11]**: 🪁 For the first time, **KITE governs its own memory**, and it brings **[interoperable context](https://interoperable-context.org/letter)** to your agents: one [shared memory](#shared-memory) over MCP and Agent Skills, with [built-in rules](#memory-governance) for what each agent may take. [v0.2.0](https://github.com/memoket/memoket-kite/releases/tag/v0.2.0) also adds the [Memory Console](#memory-console) and [switching agents](#switch-agents) mid-conversation, all set up with [one command](#install).
+- **[2026-12-11]**: 🪁 For the first time, **KITE governs its own memory**, and it brings **[interoperable context](https://interoperable-context.org/letter)** to your agents: one [shared memory](#shared-memory) over MCP and Agent Skills for Claude Code, Codex, Cursor and 11 more agents, with [built-in rules](#memory-governance) for what each agent may take. [v0.2.0](https://github.com/memoket/memoket-kite/releases/tag/v0.2.0) also adds the [Memory Console](#memory-console) and [switching agents](#switch-agents) mid-conversation, all set up with [one command](#install).
 - **[2026-11-02]**: 📄 Our paper **[KITE: Retrieval as a Decision Procedure for Long-Term Conversational Memory](https://arxiv.org/abs/2610.41521)** is now on arXiv.
 - **[2026-10-26]**: 🎬 Released an **[explainer video](#video)** of how KITE works, from a message to a cited answer.
 - **[2026-08-13]**: 🎉 First public release: **[KITE v0.1.0](https://github.com/memoket/memoket-kite/releases/tag/v0.1.0)** is open source under Apache-2.0 and on **[PyPI](https://pypi.org/project/memoket-kite/)** as `memoket-kite`.
@@ -262,7 +262,7 @@ explain how to rebuild a run locally; the corpora keep their own licences, liste
 
 <a id="shared-memory"></a>
 
-### Shared memory for Claude Code and Codex
+### Shared memory for your agents
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/memoket/memoket-kite/kite-2.0-readme/assets/where-it-runs.png" width="100%" alt="Two panels. On the left, without KITE: you use Claude Code and Codex, each keeps its own memory, you copy and paste between them, and physical world memory, meetings and calls, is in no agent's memory. On the right, KITE: one memory under both holds the digital world, agent work and files, and the physical world, meetings and calls, and each agent reads it through Memory governance: the kite string, coming up from Memoket below, wraps that memory in one loop.">
@@ -272,10 +272,12 @@ With KITE, one memory holds both worlds: the digital world of your agents' work 
 your files, and the physical world of the meetings and calls Memoket records. Every
 agent reads it through the same Memory governance, so the rules have one place to run.
 
-Claude Code, Codex and the `kite` command read and write that memory. Decide something
-in Claude Code, open the same project in Codex, and the decision is there, with nothing
-to copy and paste. Notes are stored and searched on your computer, with no model calls
-and no network. Any other MCP agent can connect the same way with `kite mcp --agent NAME`.
+`kite setup` connects that memory to every agent it finds on your computer: Claude
+Code, Codex, Cursor, GitHub Copilot, OpenCode, Gemini CLI, Antigravity, Zed, Kiro, Amp,
+Goose, Devin Desktop, Cline and Claude Desktop. Decide something in Claude Code, open
+the same project in Cursor or Codex, and the decision is there, with nothing to copy and
+paste. Notes are stored and searched on your computer, with no model calls and no
+network. Any other MCP agent can connect the same way with `kite mcp --agent NAME`.
 
 This is [interoperable context](https://interoperable-context.org/letter) for memory. KITE uses open standards agents
 already share, MCP and Agent Skills, so any agent that speaks MCP can read the same
@@ -337,7 +339,7 @@ a receipt with counts, never text.
 |---|---|---|
 | Memory engine | symbolic memory: facts under topics, each tied to its source, read by plans | [`src/memoket_kite`](https://github.com/memoket/memoket-kite/tree/main/src/memoket_kite) |
 | Memory Policy 0.1 | the rules as data, with a schema and conformance cases | [`governance/`](https://github.com/memoket/memoket-kite/tree/main/governance) |
-| Shared memory | `kite mcp`, a local MCP memory server, and the `kite-memory` Agent Skill | [docs/agent-memory.md](https://github.com/memoket/memoket-kite/blob/main/docs/agent-memory.md) |
+| Shared memory | `kite mcp`, a local MCP memory server for 14 agents, and the `kite-memory` Agent Skill | [docs/agent-memory.md](https://github.com/memoket/memoket-kite/blob/main/docs/agent-memory.md) |
 | Switch agents | continue a conversation in the other agent | [docs/handoff.md](https://github.com/memoket/memoket-kite/blob/main/docs/handoff.md) |
 | Memory Console | panels for Claude Code and Codex | [`plugins/kite`](https://github.com/memoket/memoket-kite/tree/main/plugins/kite), [`plugins/kite-codex`](https://github.com/memoket/memoket-kite/tree/main/plugins/kite-codex) |
 | Benchmarks | LoCoMo and LongMemEval runners and protocols | [`benchmarks/`](https://github.com/memoket/memoket-kite/tree/main/benchmarks) |
@@ -347,54 +349,60 @@ a receipt with counts, never text.
 
 ## 🚀 Install
 
-You need Python 3.10 or later with pipx, Claude Code 2.1.331 or later, and for the
-Codex panel a Codex desktop build with side panels and Node.js 20 or later.
+You need Python 3.10 or later. For the Memory Console you also need Claude Code 2.1.331
+or later, or a Codex desktop build with side panels and Node.js 20 or later.
 
 ```bash
-pipx install "memoket-kite[mcp]" && kite setup
+python -m pip install "memoket-kite[mcp]"
+kite setup
 ```
 
-`kite setup` finds Claude Code and Codex on this computer. For each one it connects the
-shared memory, adds the `kite-memory` skill and installs the Memory Console plugin,
-`kite@memoket`. Run it again at any time. It only adds what is missing.
+`kite setup` finds the agents installed on this computer and connects each one to the
+shared memory, with the `kite-memory` skill. It knows 14 agents: Claude Code, Codex,
+Cursor, GitHub Copilot, OpenCode, Gemini CLI, Antigravity, Zed, Kiro, Amp, Goose,
+Devin Desktop, Cline and Claude Desktop. Claude Code and Codex also get the Memory
+Console plugin, `kite@memoket`. Run it again at any time: it leaves what is already in
+place alone.
 
 When it finishes:
 
-1. Restart Claude Code and Codex.
-2. In Codex settings, find KITE's hooks and trust them. Codex asks again after each
-   plugin update.
+1. Restart the agents it connected.
+2. In Codex, trust KITE's hooks in the hook settings, so its reminders can show. Codex
+   asks again after each plugin update.
 3. In Claude Code, type `/kite` to open the Console. In Codex, open a thread's side
    panel and choose **KITE Memory Console**.
-4. Tell Claude Code a decision, then open the same project in Codex and ask about it.
+4. Tell one agent a decision, then open the same project in another and ask about it.
    `kite receipts` lists each call, with counts and never the text.
 
 Using the engine from Python instead? See [Use the engine from Python](#python).
 
 <details>
-<summary><b>Install step by step</b></summary>
+<summary><b>Choose agents, or install by hand</b></summary>
 <br>
 
-```bash
-python -m pip install "memoket-kite[mcp]"
-kite setup claude
-kite setup codex
-```
-
-In Claude Code:
-
-```text
-/plugin marketplace add memoket/memoket-kite
-/plugin install kite@memoket
-```
-
-In a terminal, for Codex:
+Connect only some agents by naming them:
 
 ```bash
-codex plugin marketplace add memoket/memoket-kite
-codex plugin add kite@memoket
+kite setup cursor zed
 ```
 
-Then trust KITE's hooks in Codex settings. To remove KITE, see
+The names are `claude`, `codex`, `cursor`, `copilot`, `opencode`, `gemini`,
+`antigravity`, `zed`, `kiro`, `amp`, `goose`, `devin`, `cline` and `claude-desktop`.
+They are also the values of `kite mcp --agent`.
+
+`kite setup --print` prints the steps for each agent instead of running them, so you can
+install by hand; the full manual steps are in the
+[Quick start](https://github.com/memoket/memoket-kite/blob/main/docs/agent-memory.md#quick-start).
+If an agent already has a different `kite_memory` entry, or you changed the skill file,
+`kite setup` keeps yours and tells you. Add `--force` to replace it.
+
+The skill goes to `~/.agents/skills/kite-memory`, which most agents read, and to an
+agent's own skills folder where it has one. In Claude Desktop, upload it under
+Customize > Skills. Most agents keep memory per project, by the folder they start in;
+Claude Desktop chats have no project folder, so they keep only memory that applies
+everywhere.
+
+To remove KITE, see
 [Remove it](https://github.com/memoket/memoket-kite/blob/main/docs/agent-memory.md#remove-it);
 your memory stays on disk until you delete it.
 
