@@ -2,9 +2,9 @@
 
 <a href="https://memoket.ai/"><img src="https://raw.githubusercontent.com/memoket/memoket-kite/main/assets/kite-banner.png" width="830" alt="Memoket × KITE: the memory inside Memoket"></a>
 
-### Follow the thread, not the nearest match.
+### The memory engine that governs itself.
 
-Open-source and vector-free, KITE achieves **🥇 93.51% on LoCoMo and 🥇 85.60% on LongMemEval-S**, with *gpt-4.1-mini* used across all benchmark stages and an average reader context of only **~1.6K tokens per question**.
+Today an AI agent takes whatever it wants from memory. KITE turns your conversations into **[interoperable context](https://interoperable-context.org/letter)**, one memory every agent can share, and wraps it in Memory governance, so **each agent gets only the context its task needs, and private notes stay private.**
 
 <a href="https://memoket.ai/"><img src="https://raw.githubusercontent.com/memoket/memoket-kite/main/assets/memoket-website-badge-navy.svg" alt="Memoket website"></a>
 <a href="https://discord.com/invite/tFh4nur4Vn"><img src="https://img.shields.io/badge/-Discord-232B3A?style=for-the-badge&logo=discord&logoColor=white" alt="Join Memoket on Discord"></a>
@@ -14,65 +14,155 @@ Open-source and vector-free, KITE achieves **🥇 93.51% on LoCoMo and 🥇 85.6
 
 </div>
 
-<br>
-
 <p align="center">
-  <img src="https://raw.githubusercontent.com/memoket/memoket-kite/main/assets/kite-architecture-flow.png" width="100%" alt="KITE at a glance: conversations become source-linked memory facts, memory settles under a governed topic map, a question compiles to an inspectable plan, and the answer arrives with receipts.">
+  <img src="https://raw.githubusercontent.com/memoket/memoket-kite/main/assets/kite-governance-hero.png" width="100%" alt="Two panels. On the left, without KITE: the agent, Claude Code or Codex, reaches into the whole memory, and what it sends to the AI provider mixes private notes with notes that are fine to share. On the right, KITE: the kite string comes up from below and wraps the same memory in one loop, the Memory governance layer; the same notes that are fine to share go out, and the words of private notes never reach the AI provider.">
 </p>
+
+<a id="why"></a>
+
+## 🎙️ Why KITE governs its own memory first
+
+Memoket's [Gem](#memoket) records the most private kind of memory: **what people say
+out loud.** Agents already know the digital world of their own work and your files. The
+physical world of meetings and calls never passes through a chat, so no agent's memory
+holds it.
+
+KITE is the memory engine inside Memoket. Through MCP, an open standard that connects
+agents to other apps, it now brings the memory of those meetings and calls to
+Claude Code, Codex and whatever agent a person connects next.
+
+A recording holds other people's words as well as yours. A memory that personal should
+not go out on trust alone. So before KITE governs any other memory, it governs its own,
+first for the people who use Memoket.
+
+Memoket captures the conversation. KITE turns it into memory and decides what each
+agent may take from it. The Memory Console, a panel beside the chat, shows where it
+went.
 
 <a id="news"></a>
 
 ## 📢 News
 
+- **[2026-12-11]**: 🪁 For the first time, **KITE governs its own memory**, and it brings **[interoperable context](https://interoperable-context.org/letter)** to your agents: one [shared memory](#shared-memory) over MCP and Agent Skills, with [built-in rules](#memory-governance) for what each agent may take. [v0.2.0](https://github.com/memoket/memoket-kite/releases/tag/v0.2.0) also adds the [Memory Console](#memory-console) and [switching agents](#switch-agents) mid-conversation, all set up with [one command](#install).
 - **[2026-11-02]**: 📄 Our paper **[KITE: Retrieval as a Decision Procedure for Long-Term Conversational Memory](https://arxiv.org/abs/2610.41521)** is now on arXiv.
 - **[2026-10-26]**: 🎬 Released an **[explainer video](#video)** of how KITE works, from a message to a cited answer.
 - **[2026-08-13]**: 🎉 First public release: **[KITE v0.1.0](https://github.com/memoket/memoket-kite/releases/tag/v0.1.0)** is open source under Apache-2.0 and on **[PyPI](https://pypi.org/project/memoket-kite/)** as `memoket-kite`.
 
-## 💡 Why KITE by Memoket
-
-Most AI memory turns every sentence into a cloud of numbers and hands back whatever
-lands closest to your question. It always returns *something*, even when the answer
-was never there, and it cannot show you *why*.
-
-KITE by Memoket reads what a question means, not how it sounds.
-
-> **"Who's the decision-maker on the Henderson account now?"**
->
-> Nothing in memory says *decision-maker*:
->
-> - *March.* Marcus: "I'll sign off on Henderson."
-> - *June.* The new VP of Ops: "Dana owns Henderson from here."
->
-> Both were filed under the same topic when they were written. Then *now* sorts them
-> by date. Similarity has no notion of *now*: nearest-match memory rates March just as
-> relevant and answers **"Marcus"**, with nothing to tell you it is wrong. KITE answers
-> **"Dana"**, with the June line attached.
-
-|  | Nearest-match memory | 🪁 KITE by Memoket |
-|---|---|---|
-| **Finds** | whatever *sounds* like the question | the facts that *answer* it |
-| **When it was never said** | returns something anyway | comes back empty, and says so |
-| **Why this answer?** | a similarity score | a readable plan, with who said it and when |
-| **Runtime stack** | embeddings · vector DB · rerankers | one portable, topic-indexed file |
-| **Ask again tomorrow** | depends on the index that day | the same plan walks the same steps |
-
 <img src="https://raw.githubusercontent.com/memoket/memoket-kite/main/assets/string-b.svg" width="100%" alt="">
 
+<a id="memory-governance"></a>
+
+## 📜 Memory governance
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/memoket/memoket-kite/main/assets/memory-protection.png" width="100%" alt="Two panels. Without memory protection, programs A, B and C are each wired into all of a computer's memory. With memory protection, each program reaches memory through the operating system and only its own block; program C reaching into the block of program B is stopped.">
+</p>
+
+The idea comes from operating systems. With memory protection, each program sees only
+the memory it is given, and a reach past it is stopped. Memory governance applies the
+same idea to what agents remember.
+
+Whatever an agent reads from memory goes on to its AI provider. So Memory governance
+runs inside the memory, at the tools every agent uses to read and write it. No agent
+has to remember to follow the rules, and no one has to approve every read. Four rules
+come built in:
+
+- **Keys stay out.** A note holding an API key, a token or a password is refused, and
+  the refusal never repeats the key.
+- **Private stays sealed.** Notes about health, salary, identity, money, legal matters
+  or family stay sealed, and so do notes that record someone else's words. The agent
+  learns that the note exists, what kind it is and when it was written, never what it says.
+- **Forgotten stays forgotten.** Once a note is forgotten, no agent can write the same
+  words, or a close copy of them, back in.
+- **A receipt every time.** Every read, write and forget adds one line: which notes,
+  which action, which rule. Never the text. You can see what each agent was given and
+  what was held back.
+
+Each project keeps its own notes. An agent searches the project it is working in, and
+a search across projects is marked on its receipt.
+
+### The rules are data
+
+What may go in and what may go out is one JSON profile, **KITE Memory Policy 0.1**.
+You can read it, change it with a file of your own, and ask KITE how it would decide
+any sentence. The full specification is in
+[governance/README.md](https://github.com/memoket/memoket-kite/blob/main/governance/README.md).
+
+<details>
+<summary><b>The four tiers and your own policy file</b></summary>
+<br>
+
+The profile sorts what it recognizes into four tiers:
+
+| Tier | Meaning | Read | Write |
+|---|---|---|---|
+| `never` | never enters or leaves the memory | `withhold` | `refuse` |
+| `ask` | a person would want to be asked | `summary`, sealed | `store` |
+| `task` | work notes of one project | `share` | `store` |
+| `open` | may go anywhere | `share` | `store` |
+
+Change it with a file of your own, `~/.local/share/kite/policy.json`:
+
+```json
+{
+  "extends": "kite-default@0.1",
+  "classes": { "codename": { "tier": "never", "words": ["bluebird"] } },
+  "rules": {
+    "read": [
+      { "id": "codex-no-health", "if": { "agent": "codex", "class": "health" }, "then": "withhold" }
+    ]
+  }
+}
+```
+
+Ask KITE how it would decide any sentence:
+
+```text
+$ echo "Salary review moved to Friday" | kite policy explain -
+classes: salary (salary)
+tier: ask
+written by an agent: store (kite.write.default)
+written by you: store (kite.write.default)
+read in its project: summary (kite.read.sensitive)
+read from another project: summary (kite.read.sensitive)
+```
+
+If your policy file has an error, recall and remember stop until you fix it, so nothing
+goes in or out under a broken policy. The Python memory server and the TypeScript
+Console share one profile and one set of conformance cases (`kite policy test`).
+
+</details>
+
+<img src="https://raw.githubusercontent.com/memoket/memoket-kite/main/assets/string-a.svg" width="100%" alt="">
+
+<a id="symbolic"></a>
 <a id="how-it-works"></a>
 
-## ⚙️ How It Works
+## 🧠 Symbolic memory
 
-The whole idea in one line: **conversations settle into facts under topics, and a
-question finds its topic and pulls that topic's memories, receipts included.**
+<p align="center">
+  <img src="https://raw.githubusercontent.com/memoket/memoket-kite/main/assets/symbolic-memory.png" width="100%" alt="Readable at every step, and every answer keeps a line back to what was said. Said: line L1, I moved to Tokyo on July 26. Filed as a fact: topic home, event move, time 2026-07-26, source L1. Asked: where does the user live now? Planned: select facts, where event is move, sort by time, newest first, take 1. The plan reads the facts, and the answer, Tokyo, comes back with its source, L1, on a line back to what was said.">
+</p>
+
+KITE keeps memory as symbols you can read. **What people say settles into facts under
+topics, each fact keeps the line it came from, and a question becomes a plan you can
+read before it runs.** The same plan always takes the same steps over the same memory,
+and every answer comes back with its source. No embeddings and no vector database.
+
+The symbols are also what make the rules possible. Every note has a kind, a date and a
+source, so a rule can decide about it and a receipt can point to it without repeating
+its words.
 
 <a id="video"></a>
 
 https://github.com/user-attachments/assets/a5c053fb-36de-4eeb-8d2d-d652792314f4
 
-#### 1 · Message → Fact
+<details>
+<summary><b>One question, end to end</b></summary>
+<br>
 
-A user says, **"I moved to Tokyo on July 26."** KITE by Memoket extracts what happened and
-files it under its topics, keeping the original message as evidence:
+A user says **"I moved to Tokyo on July 26."** KITE files what happened under its topics
+and keeps the original line as evidence:
 
 ```xml
 <fact t="2026-07-26" kind="event" who="user"
@@ -82,10 +172,8 @@ files it under its topics, keeping the original message as evidence:
 <line id="chat1L1" who="user">I moved to Tokyo on July 26.</line>
 ```
 
-#### 2 · Question → Plan
-
-When the agent asks **"Where does the user live now?"**, KITE by Memoket compiles the
-question into a plan you can read, validate, and cache:
+Asked **"Where does the user live now?"**, KITE compiles the question into a plan you can
+read, validate and cache:
 
 ```json
 {
@@ -98,56 +186,22 @@ question into a plan you can read, validate, and cache:
 }
 ```
 
-#### 3 · Plan → Execution
-
-The executor runs the plan over the topic index. Keywords and associations come
-first, then conditions filter down to the one moment that answers the question:
-
-```text
-SEARCH facts
-FILTER who = "user" AND event = "move"
-SORT BY event_time DESC
-TAKE 1
-```
-
-The same validated plan always follows the same steps over the same memory, with no
-embeddings and no vector database anywhere.
-
-#### 4 · Evidence → Answer
+The executor runs the plan over the topic index, and the answer comes back with its source:
 
 ```text
 Answer: Tokyo
 Source: chat1L1, "I moved to Tokyo on July 26."
 ```
 
-### Key Features
+The same validated plan always walks the same steps over the same memory.
 
-<table>
-<tr>
-<td width="33%" valign="top"><h4 align="center">🚫 No vector stack</h4>
-No embeddings, no vector database, no layers to embed, sort, and re-rank every result.</td>
-<td width="33%" valign="top"><h4 align="center">🗂️ Structured facts</h4>
-Conversations crystallize into typed, dated, topic-indexed memory you can open and read.</td>
-<td width="33%" valign="top"><h4 align="center">🔍 Inspectable queries</h4>
-Every question becomes a symbolic plan, revealing exactly how each answer was matched.</td>
-</tr>
-<tr>
-<td valign="top"><h4 align="center">🕐 Time-aware retrieval</h4>
-People, events, dates, and updates handled directly, so <em>"now"</em> means now.</td>
-<td valign="top"><h4 align="center">🧾 Shows its work</h4>
-Evidence links straight back to the moment it came from: who said it, when, and the actual words.</td>
-<td valign="top"><h4 align="center">🤷 Knows what it doesn't know</h4>
-When something was never said, the search comes back genuinely empty, and KITE says so.</td>
-</tr>
-</table>
+</details>
 
-<img src="https://raw.githubusercontent.com/memoket/memoket-kite/main/assets/string-a.svg" width="100%" alt="">
+<a id="python"></a>
 
-<a id="quick-start"></a>
-
-## 🚀 Quick Start
-
-### 1. Install and configure
+<details>
+<summary><b>Use the engine from Python</b></summary>
+<br>
 
 ```bash
 python -m pip install memoket-kite
@@ -158,12 +212,6 @@ curl -fsSL \
   -o artifacts/quickstart.xml
 ```
 
-Using another OpenAI-compatible provider? Set `OPENAI_BASE_URL` as well.
-
-### 2. Remember
-
-Turn a conversation into structured, source-backed facts:
-
 ```python
 from memoket_kite import Memory
 
@@ -172,115 +220,191 @@ memory.remember(
     [{"role": "user", "content": "I moved to Tokyo."}],
     session_id="session_1",
 )
-```
-
-### 3. Recall
-
-Compile a question into a plan and retrieve matching facts, each carrying its sources:
-
-```python
-from memoket_kite import Memory
-
-memory = Memory.load("artifacts/quickstart.xml")
-
-for fact in memory.recall("Where did the user move?"):
-    print(fact.content)
-    print(fact.sources)
-```
-
-### 4. Answer
-
-Generate an answer from the retrieved evidence and keep the receipts:
-
-```python
-from memoket_kite import Memory
-
-memory = Memory.load("artifacts/quickstart.xml")
 
 result = memory.answer_with_evidence("Where did the user move?")
 print(result.text)  # "The user moved to Tokyo."
 for fact in result.evidence:
-    print(fact.content, fact.sources)  # the moments the answer stands on
-
-print(memory.answer("Where did the user move?"))  # just the text
+    print(fact.content, fact.sources)
 ```
 
-Full reference in [docs/api.md](https://github.com/memoket/memoket-kite/blob/main/docs/api.md);
-more runnable examples in
-[`examples/`](https://github.com/memoket/memoket-kite/tree/main/examples).
-
-<img src="https://raw.githubusercontent.com/memoket/memoket-kite/main/assets/string-b.svg" width="100%" alt="">
-
-<a id="benchmarks"></a>
-
-## 📊 Benchmark Results
-
-KITE by Memoket posts the top overall score on both public long-conversation memory
-benchmarks. It is the only system up there that uses no vectors, and it reads less
-context than any capable rival.
-
-<div align="center">
-
-| Benchmark | Overall Accuracy | Avg. Reader Context |
-|---|---:|---:|
-| **LoCoMo** | 🥇 **93.51%** | 1.51k tokens |
-| **LongMemEval-S** | 🥇 **85.60%** | 1.65k tokens |
-
-</div>
-
-All systems are evaluated under one shared protocol, with `gpt-4.1-mini` as the
-common reader and judge; the exact rubrics are in the
-[LoCoMo protocol](https://github.com/memoket/memoket-kite/blob/main/benchmarks/locomo/protocol.py)
-and
-[LongMemEval protocol](https://github.com/memoket/memoket-kite/blob/main/benchmarks/longmemeval/protocol.py).
-Reader context is the mean per-question evidence budget: what the reader actually
-gets to see, measured by the same ledger on every question.
-
-Each figure comes from a reference run under the default configuration, with
-`gpt-4.1-mini` reading and judging and no ablation flags set. The reproduction
-contract pins the dataset revisions, protocols, model IDs, expected row counts,
-and reported scores. The provided scripts rebuild the evaluation locally from
-the official datasets with a configured compatible LLM endpoint.
-
-<details>
-<summary><b>How a local run is recorded</b></summary>
-<br>
-
-Every rebuilt run writes a local manifest naming the exact commit, corpus
-digest, tokenizer, and plan-cache digest it used. Judging records the answers,
-verdicts, and score in a second manifest keyed to the first. A completed run can
-validate that seal and recompute its metrics offline; the reference verifier
-also checks the manifest-declared paths, counts, and reported aggregate. Details
-are in the
-[benchmark guide](https://github.com/memoket/memoket-kite/blob/main/benchmarks/README.md)
-and
-[reproducibility notes](https://github.com/memoket/memoket-kite/blob/main/docs/reproducibility.md);
-the benchmark corpora keep their own licences, spelled out in
-[`LICENSE-DATA.md`](https://github.com/memoket/memoket-kite/blob/main/LICENSE-DATA.md).
+Using another OpenAI-compatible provider? Set `OPENAI_BASE_URL` as well. Full reference
+in [docs/api.md](https://github.com/memoket/memoket-kite/blob/main/docs/api.md); more
+runnable examples in [`examples/`](https://github.com/memoket/memoket-kite/tree/main/examples).
 
 </details>
 
+<a id="benchmarks"></a>
+
+### Benchmarks
+
+<div align="center">
+
+| Benchmark | Overall accuracy |
+|---|---:|
+| **LoCoMo** | **93.51%** |
+| **LongMemEval-S** | **85.60%** |
+
+</div>
+
+Both runs use `gpt-4.1-mini` in every stage, from building the memory to judging the
+answer, under the [LoCoMo protocol](https://github.com/memoket/memoket-kite/blob/main/benchmarks/locomo/protocol.py)
+and the [LongMemEval protocol](https://github.com/memoket/memoket-kite/blob/main/benchmarks/longmemeval/protocol.py).
+The [benchmark guide](https://github.com/memoket/memoket-kite/blob/main/benchmarks/README.md)
+and [reproducibility notes](https://github.com/memoket/memoket-kite/blob/main/docs/reproducibility.md)
+explain how to rebuild a run locally; the corpora keep their own licences, listed in
+[`LICENSE-DATA.md`](https://github.com/memoket/memoket-kite/blob/main/LICENSE-DATA.md).
+
+<img src="https://raw.githubusercontent.com/memoket/memoket-kite/main/assets/string-b.svg" width="100%" alt="">
+
+<a id="where-it-runs"></a>
+
+## 🔗 Where it runs today
+
+<a id="shared-memory"></a>
+
+### Shared memory for Claude Code and Codex
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/memoket/memoket-kite/main/assets/where-it-runs.png" width="100%" alt="Two panels. On the left, without KITE: you use Claude Code and Codex, each keeps its own memory, you copy and paste between them, and physical world memory, meetings and calls, is in no agent's memory. On the right, KITE: one memory under both holds the digital world, agent work and files, and the physical world, meetings and calls, and each agent reads it through Memory governance: the kite string, coming up from Memoket below, wraps that memory in one loop.">
+</p>
+
+With KITE, one memory holds both worlds: the digital world of your agents' work and
+your files, and the physical world of the meetings and calls Memoket records. Every
+agent reads it through the same Memory governance, so the rules have one place to run.
+
+Claude Code, Codex and the `kite` command read and write that memory. Decide something
+in Claude Code, open the same project in Codex, and the decision is there, with nothing
+to copy and paste. Notes are stored and searched on your computer, with no model calls
+and no network. Any other MCP agent can connect the same way with `kite mcp --agent NAME`.
+
+This is [interoperable context](https://interoperable-context.org/letter) for memory. KITE uses open standards agents
+already share, MCP and Agent Skills, so any agent that speaks MCP can read the same
+memory, and that memory stays on your computer. The letter that calls for it lets each
+platform keep its memories private and does not cover consent or audit. KITE shares
+memory across your agents and adds both: your rules decide what each agent may store or read, every read
+and write leaves a receipt, and a forgotten note stays forgotten.
+
+<details>
+<summary><b>See the receipts</b></summary>
+<br>
+
+Every call leaves a receipt, whichever agent made it:
+
+```text
+$ kite receipts --last 3
+TIME                  AGENT        CALL                   PROJECT       RESULT
+2026-12-05T08:12:03Z  codex        recall                 a1b2c3d4e5f6  1 shared, 1 withheld
+2026-12-05T08:14:40Z  claude-code  remember               a1b2c3d4e5f6  1 stored, 1 already stored, 1 refused
+2026-12-05T08:15:02Z  claude-code  recall (all projects)  a1b2c3d4e5f6  2 shared, 1 held
+```
+
+In a receipt, held means a note was sealed, and withheld means the agent never saw it.
+
+</details>
+
+<a id="memory-console"></a>
+
+### Memory Console
+
+A panel beside the chat shows which of your memories a task took, how sensitive each
+one is, and where it went: to the AI provider or anywhere else. In KITE's memory,
+meetings and calls included, the rules above decide what an agent gets. For anything
+a task reads from elsewhere, such as mail or a calendar, the Console shows where it
+went and points out what looks sensitive. It never blocks a call, and it runs on your
+computer, with no network and no model calls.
+
+<a id="switch-agents"></a>
+
+### Switch agents mid-conversation
+
+Start a conversation in Claude Code and carry it on in Codex. Press
+**Continue in Codex** in the Memory Console, or type `/kite codex`, and the
+conversation opens in Codex with its history. Before it goes to the other AI provider,
+KITE checks what it carries. If that includes a key or something private, a card lists
+them and you choose **Continue** or **Cancel**.
+
+Coming back works too: **In Codex** lists this project's Codex conversations, and
+**Continue here** brings one into Claude Code with its keys masked. Every move leaves
+a receipt with counts, never text.
+
 <img src="https://raw.githubusercontent.com/memoket/memoket-kite/main/assets/string-a.svg" width="100%" alt="">
 
-## 🔗 Integrations
+<a id="whats-inside"></a>
 
-KITE by Memoket is a plain Python library: three calls take you from a raw conversation
-to a cited answer. The optional [local MCP server](docs/mcp.md) exposes those calls
-to Claude Code over stdio, with source IDs and dates attached to evidence:
+## 🧩 What's inside
+
+| Part | What it is | Where |
+|---|---|---|
+| Memory engine | symbolic memory: facts under topics, each tied to its source, read by plans | [`src/memoket_kite`](https://github.com/memoket/memoket-kite/tree/main/src/memoket_kite) |
+| Memory Policy 0.1 | the rules as data, with a schema and conformance cases | [`governance/`](https://github.com/memoket/memoket-kite/tree/main/governance) |
+| Shared memory | `kite mcp`, a local MCP memory server, and the `kite-memory` Agent Skill | [docs/agent-memory.md](https://github.com/memoket/memoket-kite/blob/main/docs/agent-memory.md) |
+| Switch agents | continue a conversation in the other agent | [docs/handoff.md](https://github.com/memoket/memoket-kite/blob/main/docs/handoff.md) |
+| Memory Console | panels for Claude Code and Codex | [`plugins/kite`](https://github.com/memoket/memoket-kite/tree/main/plugins/kite), [`plugins/kite-codex`](https://github.com/memoket/memoket-kite/tree/main/plugins/kite-codex) |
+| Benchmarks | LoCoMo and LongMemEval runners and protocols | [`benchmarks/`](https://github.com/memoket/memoket-kite/tree/main/benchmarks) |
+
+<a id="install"></a>
+<a id="quick-start"></a>
+
+## 🚀 Install
+
+You need Python 3.10 or later with pipx, Claude Code 2.1.331 or later, and for the
+Codex panel a Codex desktop build with side panels and Node.js 20 or later.
+
+```bash
+pipx install "memoket-kite[mcp]" && kite setup
+```
+
+`kite setup` finds Claude Code and Codex on this computer. For each one it connects the
+shared memory, adds the `kite-memory` skill and installs the Memory Console plugin,
+`kite@memoket`. Run it again at any time. It only adds what is missing.
+
+When it finishes:
+
+1. Restart Claude Code and Codex.
+2. In Codex settings, find KITE's hooks and trust them. Codex asks again after each
+   plugin update.
+3. In Claude Code, type `/kite` to open the Console. In Codex, open a thread's side
+   panel and choose **KITE Memory Console**.
+4. Tell Claude Code a decision, then open the same project in Codex and ask about it.
+   `kite receipts` lists each call, with counts and never the text.
+
+Using the engine from Python instead? See [Use the engine from Python](#python).
+
+<details>
+<summary><b>Install step by step</b></summary>
+<br>
 
 ```bash
 python -m pip install "memoket-kite[mcp]"
-kite-mcp --memory ./artifacts/memory.xml
+kite setup claude
+kite setup codex
 ```
 
-Use an existing writable KITE XML file. Follow the [Claude Code example](docs/mcp.md)
-for setup and a two-conversation temporal update from Tokyo to Berlin.
-Normal library installation remains dependency-free.
+In Claude Code:
 
-Want yours first? [Tell us on Discord](https://discord.com/invite/tFh4nur4Vn).
+```text
+/plugin marketplace add memoket/memoket-kite
+/plugin install kite@memoket
+```
+
+In a terminal, for Codex:
+
+```bash
+codex plugin marketplace add memoket/memoket-kite
+codex plugin add kite@memoket
+```
+
+Then trust KITE's hooks in Codex settings. To remove KITE, see
+[Remove it](https://github.com/memoket/memoket-kite/blob/main/docs/agent-memory.md#remove-it);
+your memory stays on disk until you delete it.
+
+</details>
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/memoket/memoket-kite/main/assets/memoket-anchor.png" width="100%" alt="the string ties into Memoket">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/memoket/memoket-kite/main/assets/memoket-anchor.png">
+    <img src="https://raw.githubusercontent.com/memoket/memoket-kite/main/assets/memoket-anchor-light.png" width="100%" alt="the string ties into Memoket">
+  </picture>
 </p>
 
 <p align="center">
@@ -289,32 +413,33 @@ Want yours first? [Tell us on Discord](https://discord.com/invite/tFh4nur4Vn).
   <a href="https://play.google.com/store/apps/details?id=com.ssheng.memoket"><img src="https://raw.githubusercontent.com/memoket/memoket-kite/main/assets/badge-googleplay.png" height="50" alt="Get it on Google Play"></a>
 </p>
 
+<a id="memoket"></a>
+
 ## ✨ Experience KITE with Memoket
 
-**The memory you just read about ships today.** KITE is the algorithm inside
-every Memoket: the same topic-filed facts, the same line back to the source,
-running on your own device. Ask it *"didn't this client say their fiscal year ends
-in March?"* months later, and it surfaces the exact moment: who said it, when, and
-in their words.
-
-Memoket captures memories; KITE is the memory itself.
+**The engine you just read about runs inside Memoket.** Gem records the conversation,
+KITE keeps it as memory with a line back to the moment it was said, and Memory
+governance decides what any agent you connect may take from it. Ask *"didn't this
+client say their fiscal year ends in March?"* months later, and it surfaces the exact
+moment: who said it, when, and in their words.
 
 https://github.com/user-attachments/assets/685ac90d-95ab-4114-a7d3-c22ec3db94a0
 
 <p align="center">
-  <a href="https://memoket.ai/pages/use-cases"><strong>See more of Memoket in action →</strong></a>
+  <a href="https://memoket.ai/pages/use-cases"><strong>See more of Memoket in action</strong></a>
 </p>
 
 ## 🤝 Community
 
 - 💬 [Discord](https://discord.com/invite/tFh4nur4Vn) for questions, ideas, and integration requests
 - 🐛 [Issues](https://github.com/memoket/memoket-kite/issues) for bugs and feature requests
-- 🔧 [Contributing guide](https://github.com/memoket/memoket-kite/blob/main/CONTRIBUTING.md) · 🔒 [Security policy](https://github.com/memoket/memoket-kite/blob/main/SECURITY.md)
+- 🔧 [Contributing guide](https://github.com/memoket/memoket-kite/blob/main/CONTRIBUTING.md) for pull requests
+- 🔒 [Security policy](https://github.com/memoket/memoket-kite/blob/main/SECURITY.md) for reporting a vulnerability
 
 ## 📖 Citation
 
-A technical report is in preparation; BibTeX will land here with the arXiv
-release. Until then, please cite this repository.
+If KITE helps your research, please cite our paper,
+[KITE: Retrieval as a Decision Procedure for Long-Term Conversational Memory](https://arxiv.org/abs/2610.41521).
 
 ## 📄 License
 
