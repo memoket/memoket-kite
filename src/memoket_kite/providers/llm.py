@@ -17,18 +17,28 @@ def ensure_configured(model: str = "gpt-4.1-mini") -> None:
     """
     if not str(model or "").strip():
         raise ProviderError("model cannot be empty")
-    if not os.environ.get("OPENAI_API_KEY", "").strip():
+    key = os.environ.get("OPENAI_API_KEY", "").strip()
+    if not key:
         raise ProviderError("OPENAI_API_KEY is required for this operation")
+    if "\r" in key or "\n" in key:
+        raise ProviderError("OPENAI_API_KEY must be a single line")
+
+
+DEFAULT_BASE_URL = "https://api.openai.com/v1"
+
+
+def base_url() -> str:
+    """`$OPENAI_BASE_URL` without surrounding whitespace or trailing slashes; blank means OpenAI.
+
+    Requests and cache identities both use it, so a run names the endpoint it actually called.
+    """
+    return (os.environ.get("OPENAI_BASE_URL", "").strip() or DEFAULT_BASE_URL).rstrip("/")
 
 
 def _resolve_provider(model: str) -> tuple[str, str, str]:
     """Resolve the standard OpenAI-compatible endpoint and model ID."""
     ensure_configured(model)
-    return (
-        os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1").rstrip("/"),
-        os.environ["OPENAI_API_KEY"],
-        model,
-    )
+    return base_url(), os.environ["OPENAI_API_KEY"].strip(), model
 
 
 def _http_llm(
@@ -136,7 +146,7 @@ def llm_json(
                 continue
             if isinstance(parsed, dict):
                 return parsed
-        # repair fallback: truncated JSON — salvage the "answer" field so one
+        # repair fallback: truncated JSON; salvage the "answer" field so one
         # long generation doesn't void the whole question
         m = re.search(r'"answer"\s*:\s*"((?:[^"\\]|\\.)*)', text)
         if m:

@@ -1,80 +1,36 @@
 # Changelog
 
-## Unreleased
+## 0.2.0
 
-### Local MCP integration
+### Shared agent memory
 
-- Add the optional `mcp` extra and `kite-mcp --memory PATH` stdio server for
-  one local writable XML memory, using the existing public Memory API.
-- Expose `kite_remember`, `kite_recall`, and `kite_answer` with source IDs,
-  dates, roles, and original source content in returned facts/evidence.
-- Document Claude Code setup and a Tokyo-to-Berlin temporal correction example,
-  covered by deterministic offline tests without changing retrieval behavior.
+- Claude Code, Codex and the new `kite` command can share local project notes without a model or API key. Install the `mcp` extra and run `kite setup claude` or `kite setup codex` to register `kite_memory` and install its skill. Use `--print` for manual setup. [Quick start](docs/agent-memory.md#quick-start)
+- Use `overview`, `recall`, `remember` and `forget` from the terminal, MCP or Python. Each connection uses its launch project. Search all projects on request, or save an everywhere preference. Results identify the writer and source project. Retries by the same agent reuse an existing note id. Read replies fit in 16,384 bytes.
+- KITE Memory Policy 0.1 screens text, sources and topics. The default profile refuses secrets and holds sensitive text on reads, along with the text of notes marked `speaker: other` (`kite remember --speaker other`) as someone else's words. Customize classes, rules and alerts in `$KITE_HOME/policy.json`. Use `kite policy show`, `check`, `explain` and `test` to inspect the rules and run the shipped cases. An invalid policy stops recall and remember. Overview reports the errors and forget remains available. [Policy specification](governance/README.md)
+- `kite receipts` shows completed calls, note ids and deciding rules without storing note text. Use `--project` to filter by project or `--json` for JSON lines. Forget removes a note and blocks exact and close agent rewrites using salted fingerprints. Replacing a note allows a correction to reuse its wording.
+- The shared memory XML is plaintext. The legacy `kite-mcp` server and `Memory.remember` refuse governed files. Python applications can use `memoket_kite.agent` for policy-checked reads and writes and `memoket_kite.governance` for policy evaluation. [Python API](docs/api.md#shared-agent-memory)
 
-### A single answer exit, and two declared refusal rules
+### Memory Console
 
-- The post-processing stage provides two rules, `premise` and `hedge`; the
-  count repair and zero-answer disclosure are withdrawn. LongMemEval declares
-  both; LoCoMo declares none.
-- Neither rule acts where the caller says the question has an answer: a refusal
-  there is a certain miss. `PostprocInput` carries that as a plain boolean, not
-  as the workload concept behind it.
-- An empty `KITE_POSTPROC` turns every declared rule off, rather than reading as
-  an absent override.
-- Where `SPEAKER_LABEL` is enabled, a dialogue line and a quoted source name
-  their speaker, so a suggestion the assistant made is not read as something
-  the user did. Rendering and pricing share one helper, and a label is a
-  bounded, single-line display name. LongMemEval enables it; LoCoMo, whose two
-  parties are symmetric, leaves it off and renders exactly what it did before.
-- The helpers a binding switch reaches take that switch as a required keyword,
-  so a caller cannot price a row one way and render it another.
-- A rule receives a `PostprocInput`: the question, the answer, the recorded
-  verdicts, the advice predicate the deployment runs, and whether a refusal is
-  permitted at all.
-- Post-processing runs in one place, `answer.finalize()`, which applies the
-  caller's declared policy and then snapshots the ledger, so a recorded cost
-  describes the answer that was returned.
-- A binding runs the library's advice predicate composed with its own question
-  families, and every stage that needs the predicate reads the one the binding
-  declared.
-- The answerability verdict is computed once per question and travels on the
-  result, so what a harness records is what the rules were judged under.
-- Post-processing rule names, their order, and their implementations come from
-  one registry; a policy is validated against it however it was built.
-- The corpus-leak gate scans every string a binding exports and the library
-  modules whose text reaches a reader. It reports missing corpora, and release
-  runs pass `--require-corpus` to make a missing one an error. CI has no
-  licensed corpus, so it asserts only that the gate reports one as unread; the
-  audit itself runs locally under `--require-corpus`.
-- Run manifests fingerprint the library's own prompts alongside the binding's.
-- A run refuses to start in a tree holding untracked files. The patch stored
-  beside a score covers tracked files only, so such a tree would record
-  `dirty: true` with nothing to rebuild it from.
+- Both Consoles apply the same policy profile and support custom classes, trusted hosts and send-alert levels. Trusted and model-provider destinations remain visible on the route map. An invalid policy file leaves the default profile and existing Console word lists in effect. Claude Code reports errors in `/kite status`, and Codex reports them in the pane.
+- Both Consoles show notes from the local `kite_memory` server under **Shared memory**. Held notes show metadata and the deciding rule. Only newly stored notes appear as sends to Shared memory. Held reads and local memory writes raise no alerts.
 
-### Deterministic post-processing and evidence-budget work
+### Continue across agents
 
-- Added a channel ledger (`memoket_kite.pipeline.ledger`) that records, per
-  question, the token cost of every contributor to the answer prompt and every
-  reader call. Observation-only: pack contents and call topology are unchanged
-  with it active, and benchmark records now carry the accounting.
-- Added a deterministic, zero-LLM post-processing stage
-  (`memoket_kite.pipeline.postproc`). Rules read only the question, the answer
-  text, and the verdicts recorded by the answer stage. The stage's current rule
-  set and per-binding declarations are above.
-- Added `ANSWERABLE_BY_CONSTRUCTION` to the benchmark bindings. Where a
-  workload declares a question class answerable, the support check no longer
-  downgrades an unsupported answer to a refusal and the premise-refusal rule
-  does not fire — a refusal there is a guaranteed miss.
-- Bounded evidence admission by both a row count and a token budget, whichever
-  binds first, and restored the chronological ordering the answer prompt
-  asserts after the retry chain appends rows.
-- Added the dual-date annotation to the shared evidence renderer: a row whose
-  event date differs from its session date and whose text carries a relative
-  phrase is annotated so the reader does not resolve the phrase a second time.
-  The LongMemEval binding enables it; LoCoMo leaves it off (`DUAL_DATE`).
-- Removed mechanisms that measurement rejected: soft grep matching, span
-  widening, render dedup, the support gate, relative-date resolution, and the
-  build-stage coverage repair pass.
+- `kite handoff to-codex --transcript PATH` continues a Claude Code session in Codex with Codex's own importer. `kite handoff codex-threads` lists this folder's Codex threads, and `kite handoff from-codex THREAD` prints one as a text packet for Claude Code. Before a conversation goes to the other provider, KITE shows its keys and the policy classes it touches, and you can stop. [Handoff guide](docs/handoff.md)
+- The packet masks every secret, keeps each tool call as one line, leaves tool output out and keeps the newest turns within 40,000 characters. Each handoff appends ids, counts and an outcome, never text, to `$KITE_HOME/handoffs.jsonl`; `kite handoff receipts` prints them.
+- `--check` on `to-codex` and `from-codex` prints only what would cross and keeps nothing. The provider for `to-codex` comes from your Codex config. `kite handoff open THREAD` opens a Codex thread again.
+- `kite setup claude` and `kite setup codex` record the `kite` path in `$KITE_HOME/kite.json` so the plugins can run it. Running setup again with the same registration refreshes the skill and `kite.json`.
+- The Claude Code Console adds `Continue in Codex` (pane header, transcript menu, `/kite codex`) and an `In Codex` list with `Continue here`. Each press checks the whole conversation first, what you typed included. A card lists what would cross only after a press, and only when the conversation carries a key or a high or private memory, other people's words included. Policy words such as health are listed on the card but never bring it up by themselves.
+- You can cancel a handoff before import. If you continue, Codex imports the original transcript in full.
+
+### Conversation memory and benchmarks
+
+- The optional `kite-mcp --memory PATH` server exposes `kite_remember`, `kite_recall` and `kite_answer` for a single conversation XML file, with source ids and supporting text. [MCP guide](docs/mcp.md)
+- Benchmark records include per-question token costs for the answer prompt and reader calls. Evidence selection respects row and token limits and presents admitted rows in chronological order. LongMemEval can label speakers and distinguish event dates from session dates.
+- The LongMemEval profile enables the deterministic `premise` and `hedge` rules. Post-processing is off by default in the LoCoMo profile. Questions declared answerable skip refusal rules. Set `KITE_POSTPROC` to an empty value to disable post-processing.
+- The benchmark bindings support `ANSWERABLE_BY_CONSTRUCTION`, `SPEAKER_LABEL` and `DUAL_DATE`. The retrieval and build paths drop soft grep matching, span widening, render deduplication, the support gate, relative-date resolution and build-time coverage repair.
+- Reproduction manifests fingerprint library and benchmark prompts. Runs reject untracked files, and the corpus-leak check supports `--require-corpus` for release verification.
 
 ## 0.1.0
 

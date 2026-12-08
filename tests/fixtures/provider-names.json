@@ -1,0 +1,463 @@
+{
+  "cases": [
+    {
+      "id": "a-chatgpt-login-goes-to-openai",
+      "config": {
+        "forced_login_method": "chatgpt"
+      },
+      "expect": "OpenAI"
+    },
+    {
+      "id": "no-config-goes-to-openai",
+      "config": {},
+      "expect": "OpenAI"
+    },
+    {
+      "id": "a-provider-endpoint-is-named-by-its-host",
+      "config": {
+        "model_provider": "demo",
+        "openai_base_url": "https://gateway.example/edge/v1",
+        "model_providers": {
+          "demo": {
+            "base_url": "https://user:pass@model.example:8080/private/path?q=x"
+          }
+        }
+      },
+      "expect": "model.example"
+    },
+    {
+      "id": "the-thread-provider-wins-over-the-config",
+      "config": {
+        "model_provider": "demo",
+        "openai_base_url": "https://gateway.example/edge/v1",
+        "model_providers": {
+          "demo": {
+            "base_url": "https://model.example/v1"
+          }
+        }
+      },
+      "modelProvider": "openai",
+      "expect": "gateway.example"
+    },
+    {
+      "id": "ollama-runs-on-this-machine",
+      "config": {},
+      "modelProvider": "ollama",
+      "expect": "On this machine"
+    },
+    {
+      "id": "lmstudio-follows-the-oss-base-url",
+      "config": {},
+      "modelProvider": "lmstudio",
+      "ossBase": "https://lab.example/v1",
+      "expect": "lab.example"
+    },
+    {
+      "id": "the-selected-profile-chooses-the-provider",
+      "config": {
+        "profile": "demo",
+        "profiles": {
+          "demo": {
+            "model_provider": "lmstudio"
+          }
+        }
+      },
+      "expect": "On this machine"
+    },
+    {
+      "id": "a-bedrock-profile-goes-to-amazon-bedrock",
+      "config": {
+        "model_provider": "openai",
+        "profile": "work",
+        "profiles": {
+          "work": {
+            "model_provider": "amazon-bedrock"
+          }
+        }
+      },
+      "expect": "Amazon Bedrock"
+    },
+    {
+      "id": "bedrock-runtime-goes-to-amazon-bedrock",
+      "config": {
+        "model_provider": "amazon-bedrock-runtime"
+      },
+      "expect": "Amazon Bedrock"
+    },
+    {
+      "id": "gcp-goes-to-google-cloud",
+      "config": {
+        "model_provider": "gcp"
+      },
+      "expect": "Google Cloud"
+    },
+    {
+      "id": "a-registered-provider-without-an-endpoint-goes-to-openai",
+      "config": {
+        "model_provider": "quilt",
+        "model_providers": {
+          "quilt": {
+            "name": "Quilt"
+          }
+        }
+      },
+      "expect": "OpenAI"
+    },
+    {
+      "id": "an-unregistered-provider-is-a-model-provider",
+      "config": {
+        "model_provider": "quilt",
+        "model_providers": {
+          "quilt": {
+            "name": "Quilt"
+          }
+        }
+      },
+      "modelProvider": "unknown",
+      "expect": "Model provider"
+    },
+    {
+      "id": "an-ftp-endpoint-is-a-model-provider",
+      "config": {
+        "openai_base_url": "ftp://files.example"
+      },
+      "expect": "Model provider"
+    },
+    {
+      "id": "an-unclosed-ipv6-endpoint-is-a-model-provider",
+      "config": {
+        "openai_base_url": "http://[broken"
+      },
+      "expect": "Model provider"
+    },
+    {
+      "id": "a-bracketed-word-is-a-model-provider",
+      "config": {
+        "openai_base_url": "http://[broken]/v1"
+      },
+      "expect": "Model provider"
+    },
+    {
+      "id": "an-empty-host-is-a-model-provider",
+      "config": {
+        "openai_base_url": "https://user@:8080/v1"
+      },
+      "expect": "Model provider"
+    },
+    {
+      "id": "a-non-numeric-port-is-a-model-provider",
+      "config": {
+        "openai_base_url": "https://gw.example:badport/v1"
+      },
+      "expect": "Model provider"
+    },
+    {
+      "id": "a-port-out-of-range-is-a-model-provider",
+      "config": {
+        "openai_base_url": "https://gw.example:99999/v1"
+      },
+      "expect": "Model provider"
+    },
+    {
+      "id": "a-signed-port-is-a-model-provider",
+      "config": {
+        "openai_base_url": "https://gw.example:+80/v1"
+      },
+      "expect": "Model provider"
+    },
+    {
+      "id": "an-empty-port-keeps-the-host",
+      "config": {
+        "openai_base_url": "https://gw.example:/v1"
+      },
+      "expect": "gw.example"
+    },
+    {
+      "id": "a-space-in-the-host-is-a-model-provider",
+      "config": {
+        "openai_base_url": "https://gw example/v1"
+      },
+      "expect": "Model provider"
+    },
+    {
+      "id": "a-forbidden-character-in-the-host-is-a-model-provider",
+      "config": {
+        "openai_base_url": "https://gw|example/v1"
+      },
+      "expect": "Model provider"
+    },
+    {
+      "id": "a-backslash-ends-the-host",
+      "config": {
+        "openai_base_url": "https://gw.example\\@other.example/v1"
+      },
+      "expect": "gw.example"
+    },
+    {
+      "id": "missing-slashes-still-name-the-host",
+      "config": {
+        "openai_base_url": "https:gw.example/v1"
+      },
+      "expect": "gw.example"
+    },
+    {
+      "id": "surrounding-spaces-are-ignored",
+      "config": {
+        "openai_base_url": "  https://gw.example/v1  "
+      },
+      "expect": "gw.example"
+    },
+    {
+      "id": "a-tab-inside-the-url-is-ignored",
+      "config": {
+        "openai_base_url": "https://gw.exa\tmple/v1"
+      },
+      "expect": "gw.example"
+    },
+    {
+      "id": "an-uppercase-host-is-lowercased",
+      "config": {
+        "openai_base_url": "HTTPS://GW.Example/v1"
+      },
+      "expect": "gw.example"
+    },
+    {
+      "id": "a-trailing-dot-is-dropped",
+      "config": {
+        "openai_base_url": "https://gw.example./v1"
+      },
+      "expect": "gw.example"
+    },
+    {
+      "id": "a-percent-encoded-host-is-decoded",
+      "config": {
+        "openai_base_url": "https://gw%2Eexample/v1"
+      },
+      "expect": "gw.example"
+    },
+    {
+      "id": "a-stray-percent-is-a-model-provider",
+      "config": {
+        "openai_base_url": "https://gw%zz.example/v1"
+      },
+      "expect": "Model provider"
+    },
+    {
+      "id": "an-international-host-is-shown-as-punycode",
+      "config": {
+        "openai_base_url": "https://bücher.example/v1"
+      },
+      "expect": "Model provider"
+    },
+    {
+      "id": "a-sharp-s-stays-in-an-international-host",
+      "config": {
+        "openai_base_url": "https://straße.example/v1"
+      },
+      "expect": "Model provider"
+    },
+    {
+      "id": "a-final-sigma-stays-in-an-international-host",
+      "config": {
+        "openai_base_url": "https://βόλος.example/v1"
+      },
+      "expect": "Model provider"
+    },
+    {
+      "id": "a-capital-sharp-s-becomes-a-sharp-s",
+      "config": {
+        "openai_base_url": "https://GROẞ.example/v1"
+      },
+      "expect": "Model provider"
+    },
+    {
+      "id": "an-international-host-is-lowercased-throughout",
+      "config": {
+        "openai_base_url": "https://MÜNCHEN.Example/v1"
+      },
+      "expect": "Model provider"
+    },
+    {
+      "id": "a-plain-label-beside-an-international-one-is-lowercased",
+      "config": {
+        "openai_base_url": "https://Café.Example/v1"
+      },
+      "expect": "Model provider"
+    },
+    {
+      "id": "an-international-label-is-lowercased-before-encoding",
+      "config": {
+        "openai_base_url": "https://xbücher.Example/v1"
+      },
+      "expect": "Model provider"
+    },
+    {
+      "id": "full-width-letters-are-a-model-provider",
+      "config": {
+        "openai_base_url": "https://ｇｗ.example/v1"
+      },
+      "expect": "Model provider"
+    },
+    {
+      "id": "a-soft-hyphen-in-the-host-is-a-model-provider",
+      "config": {
+        "openai_base_url": "https://gw­.example/v1"
+      },
+      "expect": "Model provider"
+    },
+    {
+      "id": "an-ideographic-full-stop-separates-labels",
+      "config": {
+        "openai_base_url": "https://bücher。example/v1"
+      },
+      "expect": "Model provider"
+    },
+    {
+      "id": "a-numbered-full-stop-is-a-model-provider",
+      "config": {
+        "openai_base_url": "https://gw⒈example/v1"
+      },
+      "expect": "Model provider"
+    },
+    {
+      "id": "a-right-to-left-label-with-latin-letters-is-a-model-provider",
+      "config": {
+        "openai_base_url": "https://אa.example/v1"
+      },
+      "expect": "Model provider"
+    },
+    {
+      "id": "a-broken-punycode-label-beside-an-international-one-is-a-model-provider",
+      "config": {
+        "openai_base_url": "https://xn--a.bücher.example/v1"
+      },
+      "expect": "Model provider"
+    },
+    {
+      "id": "localhost-runs-on-this-machine",
+      "config": {
+        "openai_base_url": "http://localhost:11434/v1"
+      },
+      "expect": "On this machine"
+    },
+    {
+      "id": "a-localhost-subdomain-runs-on-this-machine",
+      "config": {
+        "openai_base_url": "http://models.localhost:8080/v1"
+      },
+      "expect": "On this machine"
+    },
+    {
+      "id": "the-loopback-address-runs-on-this-machine",
+      "config": {
+        "openai_base_url": "http://127.0.0.1:8080/v1"
+      },
+      "expect": "On this machine"
+    },
+    {
+      "id": "a-shorthand-loopback-runs-on-this-machine",
+      "config": {
+        "openai_base_url": "http://127.1:8080/v1"
+      },
+      "expect": "On this machine"
+    },
+    {
+      "id": "a-hex-loopback-runs-on-this-machine",
+      "config": {
+        "openai_base_url": "http://0x7f.0.0.1/v1"
+      },
+      "expect": "On this machine"
+    },
+    {
+      "id": "a-decimal-loopback-runs-on-this-machine",
+      "config": {
+        "openai_base_url": "http://2130706433/v1"
+      },
+      "expect": "On this machine"
+    },
+    {
+      "id": "the-any-address-runs-on-this-machine",
+      "config": {
+        "openai_base_url": "http://0.0.0.0:8080/v1"
+      },
+      "expect": "On this machine"
+    },
+    {
+      "id": "a-shorthand-address-is-shown-in-full",
+      "config": {
+        "openai_base_url": "http://10.1/v1"
+      },
+      "expect": "10.0.0.1"
+    },
+    {
+      "id": "an-octal-address-is-shown-in-decimal",
+      "config": {
+        "openai_base_url": "http://012.0.0.1/v1"
+      },
+      "expect": "10.0.0.1"
+    },
+    {
+      "id": "an-address-part-over-255-is-a-model-provider",
+      "config": {
+        "openai_base_url": "http://10.256.0.1/v1"
+      },
+      "expect": "Model provider"
+    },
+    {
+      "id": "a-host-ending-in-a-number-must-be-an-address",
+      "config": {
+        "openai_base_url": "http://gw.123/v1"
+      },
+      "expect": "Model provider"
+    },
+    {
+      "id": "the-ipv6-loopback-runs-on-this-machine",
+      "config": {
+        "openai_base_url": "http://[::1]:9000"
+      },
+      "expect": "On this machine"
+    },
+    {
+      "id": "a-long-ipv6-loopback-runs-on-this-machine",
+      "config": {
+        "openai_base_url": "http://[0:0:0:0:0:0:0:1]/v1"
+      },
+      "expect": "On this machine"
+    },
+    {
+      "id": "an-ipv6-address-is-shown-compressed-in-brackets",
+      "config": {
+        "openai_base_url": "http://[2001:DB8:0:0:0:0:0:1]:8080/v1"
+      },
+      "expect": "[2001:db8::1]"
+    },
+    {
+      "id": "an-embedded-ipv4-address-is-shown-in-hex",
+      "config": {
+        "openai_base_url": "http://[::ffff:127.0.0.1]/v1"
+      },
+      "expect": "[::ffff:7f00:1]"
+    },
+    {
+      "id": "an-ipv6-zone-is-a-model-provider",
+      "config": {
+        "openai_base_url": "http://[fe80::1%25eth0]/v1"
+      },
+      "expect": "Model provider"
+    },
+    {
+      "id": "a-percent-encoded-full-width-host-is-a-model-provider",
+      "config": {
+        "openai_base_url": "https://%EF%BD%87%EF%BD%97.example/v1"
+      },
+      "expect": "Model provider"
+    },
+    {
+      "id": "a-percent-encoded-international-host-is-a-model-provider",
+      "config": {
+        "openai_base_url": "https://stra%C3%9Fe.example/v1"
+      },
+      "expect": "Model provider"
+    }
+  ]
+}

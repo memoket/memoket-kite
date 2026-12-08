@@ -20,7 +20,7 @@ import json
 import os
 import tempfile
 
-from memoket_kite.providers.llm import llm_json
+from memoket_kite.providers.llm import base_url, llm_json
 
 _CACHE_SCHEMA = "3"
 
@@ -32,7 +32,7 @@ def _hash_record(digest, *values) -> None:
 
 def _provider_cache_identity() -> str:
     """Identify the OpenAI-compatible endpoint without exposing credentials."""
-    return os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1").rstrip("/")
+    return base_url()
 
 
 def _validated_compiled_plan(value: object) -> dict:
@@ -80,7 +80,7 @@ def _write_cached_plan(path: str, plan: dict) -> None:
 def _scoring_context_fingerprint(store, vocab) -> str:
     """Hash the symbolic state that can change deterministic plan scoring.
 
-    The full hash walks every fact, line, unit, and df token — O(corpus) — so
+    The full hash walks every fact, line, unit, and df token, O(corpus), so
     it is memoized on the Store. Codebooks are read-only after load; the memo
     key still tracks cheap mutation counters so post-load writes invalidate."""
     memo_key = (
@@ -185,7 +185,7 @@ def compile_plan(
     scorer_cache_key: str | None = None,
 ) -> dict:
     """NL -> plan. With a deterministic plan-quality scorer, samples
-    up to n_candidates plans and caches the WINNER — converting compile
+    up to n_candidates plans and caches the WINNER, converting compile
     variance into quality instead of freezing a random draw. The cache key
     fingerprints the exact model prompt and compilation settings. Scored-mode
     caching additionally requires ``scorer_cache_key`` and fingerprints the
@@ -241,7 +241,7 @@ def compile_plan(
             # No candidate scored: retrieval can still recover through its
             # lexical channel, but the plan crosses the public Research API
             # boundary on the way there, and an empty query list is not a
-            # valid QueryPlan — returning one fails schema normalization
+            # valid QueryPlan; returning one fails schema normalization
             # before the lexical channel is ever reached.  ``(?!)`` is a valid
             # regular expression that can never match, so this plan is
             # schema-valid and inspectable, selects nothing symbolically, and

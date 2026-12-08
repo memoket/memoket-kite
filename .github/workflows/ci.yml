@@ -11,14 +11,27 @@ permissions:
   contents: read
 
 jobs:
+  governance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.16.0'
+      - name: Check that the shipped policy copies match governance/
+        run: node governance/sync.mjs --check
+
   test:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        python-version: ["3.10", "3.11", "3.12"]
+        python-version: ["3.10", "3.11", "3.12", "3.13", "3.14"]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: ${{ matrix.python-version }}
           cache: pip
@@ -37,6 +50,9 @@ jobs:
           modules = [
               "memoket_kite",
               "memoket_kite.mcp.server",
+              "memoket_kite.cli",
+              "memoket_kite.agent.mcp",
+              "memoket_kite.governance",
               "benchmarks.locomo.build",
               "benchmarks.locomo.evaluate",
               "benchmarks.locomo.score",
@@ -88,32 +104,7 @@ jobs:
           PY
       - name: Install the wheel where the source tree cannot shadow it
         run: |
-          # Everything above ran against the editable install. A wheel that
-          # ships without a subpackage would still pass all of it, so the
-          # built artifact is installed into a clean venv, away from the
-          # repo, and every subpackage is imported for real.
-          python -m venv /tmp/wheelsmoke
-          /tmp/wheelsmoke/bin/pip install --quiet dist/*.whl
-          cd /tmp
-          /tmp/wheelsmoke/bin/python - <<'PY'
-          import importlib
-          import pkgutil
-          from importlib.metadata import version
-
-          import memoket_kite
-
-          assert memoket_kite.__version__ == version("memoket-kite")
-          discovered = [
-              module.name
-              for module in pkgutil.walk_packages(
-                  memoket_kite.__path__, prefix="memoket_kite."
-              )
-          ]
-          assert len(discovered) >= 20, discovered
-          for name in discovered:
-              importlib.import_module(name)
-          assert memoket_kite.Memory
-          assert memoket_kite.Answer
-          assert memoket_kite.KiteError
-          PY
-          /tmp/wheelsmoke/bin/pip check
+          python -m venv "$RUNNER_TEMP/wheelsmoke"
+          . "$RUNNER_TEMP/wheelsmoke/bin/activate"
+          python -m pip install --quiet dist/*.whl
+          sh .github/ci/wheel-smoke.sh

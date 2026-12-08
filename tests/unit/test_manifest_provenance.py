@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import subprocess
 
@@ -60,6 +61,14 @@ def test_a_tracked_edit_is_stored_as_the_patch_that_rebuilds_it(tree, tmp_path):
     assert recorded["diff_sha"]
     stored = (result_dir / "working.diff").read_text()
     assert "tracked.txt" in stored and stored.endswith("\n")
+
+
+def test_the_recorded_diff_digest_covers_the_stored_diff_file(tree, tmp_path):
+    (tree / "tracked.txt").write_text("changed\n")
+    result_dir, recorded = _write(tmp_path)
+    stored = (result_dir / "working.diff").read_bytes()
+    assert stored.endswith(b"\n")
+    assert recorded["diff_sha"] == hashlib.sha256(stored).hexdigest()[:16]
 
 
 def test_an_untracked_file_stops_the_run_before_a_question_is_paid_for(tree, tmp_path):

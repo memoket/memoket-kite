@@ -31,6 +31,16 @@ def _tokens(text: str) -> list[str]:
     return out
 
 
+def tokenize(text: str) -> list[str]:
+    """KITE's lexical tokens: lowered word stems (first 6 letters) and CJK bigrams.
+
+    The tokenizer the Store indexes facts with, public so that a caller ranking
+    its own subset of text (the shared agent memory ranks only what a reader may
+    see) tokenizes exactly as KITE does.
+    """
+    return _tokens(text)
+
+
 @dataclass
 class FactRecord:
     """Mutable storage record used by the symbolic index."""

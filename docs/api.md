@@ -1,7 +1,8 @@
 # Memory API
 
-The v0.1 application API has one active object, `Memory`, and two returned
-values: `Fact` and `Answer`.
+Use `Memory` to extract, recall and answer from conversation XML. It returns
+`Fact` and `Answer` objects. For local notes shared with coding agents, use
+the [shared agent memory API](#shared-agent-memory).
 
 ```python
 from memoket_kite import Memory
@@ -64,7 +65,7 @@ utterances. Sources are read-only mappings with `id`, `role`, `content`, and
 `date`.
 
 Only facts are returned. Retrieval may also surface raw conversation lines and
-session records; those are not facts and are never dressed up as one — they
+session records; those are not facts and are never dressed up as one; they
 stay visible as each fact's `sources`. Query plans and execution traces remain
 available only through the research API.
 
@@ -78,11 +79,81 @@ text, plus `evidence` (the recalled `Fact`s the reader was shown) and
 conversation line, or a deduplicated instance that was rendered in the bounded
 evidence pack. Raw lines and instances do not appear in the Fact-only
 `evidence` tuple. Evidence is the retrieved basis for the answer, not a proof
-of it — the reader chose its words; the evidence shows what it saw.
+of it: the reader chose its words, and the evidence shows what it saw.
 
 ## Errors
 
-Every public failure derives from `KiteError`. Specific configuration,
-storage, provider, and query subclasses exist for callers that need to
-distinguish them. The library never raises Python's built-in `MemoryError`,
-and deliberately defines no name that shadows it.
+Catch `KiteError` to handle any library error. To distinguish failures, catch
+`ConfigurationError`, `StorageError`, `ProviderError` or `QueryError`.
+
+## Shared agent memory
+
+`memoket_kite.agent` is the model-free memory that the `kite` command and
+`kite mcp` serve to coding agents. It does not use `Memory` or a model
+provider. See [Shared agent memory](agent-memory.md) for what it stores and
+hands out.
+
+```python
+from memoket_kite.agent import Caller, NoteInput, open_memory
+
+memory = open_memory(Caller.agent("my-agent"))
+memory.remember([NoteInput("Releases are cut from main on Thursdays.", kind="decision")])
+memory.recall("release day")
+```
+
+`open_memory(caller, *, memory=None, home=None, project=None, project_env=None,
+no_project=False)` returns an `AgentMemory` for one caller. It selects the project
+folder from `project`, then the variable named by `project_env`, then the current
+working directory; an empty or unexpanded `${...}` value is skipped. With
+`no_project=True` nothing is bound, and only preferences saved for every project apply. The XML location defaults to `$KITE_MEMORY` or
+`$KITE_HOME/memory/agents.xml`. A relative `$KITE_HOME` raises `ConfigurationError`.
+Use `path` and `receipts_path` on the returned memory to find both files.
+
+- `Caller.agent(name)` uses an agent identity. `PERSON` uses the identity of the terminal user.
+- Pass a sequence of 1 to 20 `NoteInput` objects to `remember(notes)`. Each stores one idea.
+  Optional fields are `kind`, `topics`, `source`, `scope`, `speaker` and `replaces`.
+- `overview()`, `recall(query, *, all_projects=False, limit=8)`, `remember(notes)` and
+  `forget(ids, *, reason="unspecified")` return the dictionaries in the
+  [tool guide](agent-memory.md#the-four-tools). A note that exceeds its limits receives an
+  individual refusal with code `invalid`.
+- `review(*, all_projects=False)` lists notes due for review, `projects()` lists the
+  projects that have notes, and `move_project(project_id)` moves a project's notes to the
+  bound project. See [Keep the memory healthy](agent-memory.md#keep-the-memory-healthy).
+  `memoket_kite.agent.health.check_memory(memory=None, home=None)` returns the report
+  of `kite memory check` without changing anything.
+- `NoteError` reports invalid call arguments or a missing project for a project write.
+  `PolicyFileError` reports a policy that prevents recall or remember. Both derive from `KiteError`.
+
+
+`Memory.load` can read the shared memory file too. `Memory.governed` is then
+true, and `Memory.remember` raises `StorageError` before it calls a provider,
+because writes must pass through the shared memory API.
+
+## Memory policy
+
+Use `memoket_kite.governance` to evaluate a policy without opening the shared memory.
+The module uses the Python standard library.
+
+```python
+from memoket_kite.governance import NoteFacts, Request, load_policy, recognize
+
+policy, errors = load_policy()
+if errors:
+    raise ValueError("\n".join(map(str, errors)))
+found = recognize("Salary review moved to Friday", policy, mode="note")
+note = NoteFacts(
+    found.classes, place="same-project", speaker="agent", origin="agent", trust="external"
+)
+decision = policy.decide_read(note, Request("codex"))
+```
+
+- `load_policy(home=None)` returns a `Policy` and a tuple of `PolicyError` objects.
+  Each error has a JSON `path` and a `message`. A missing override selects the shipped
+  profile. An invalid override returns that profile with errors. Check them before using it.
+- `recognize(text, policy, mode="content", talk=False)` returns a `Recognition` with
+  `classes` and `matched` terms. Use `mode="note"` for note text, `"label"` for
+  titles and `"content"` for longer text. Set `talk=True` for dialogue.
+- `Policy.decide_read(note, request)` and `Policy.decide_write(note, request)` take
+  `NoteFacts` and a `Request`. Use `Request(agent, crossing=True)` for a read across
+  all projects. The returned `Decision` names the `action` and `rule`. A held note
+  has action `summary`. Its `asked` flag is true if an `ask` rule produced that action.

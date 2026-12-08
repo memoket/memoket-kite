@@ -1270,26 +1270,6 @@ def test_a_stored_working_diff_can_actually_be_applied(tmp_path):
     assert manifest.working_diff() in ("", manifest.working_diff().rstrip("\n") + "\n")
 
 
-def test_the_recorded_diff_digest_covers_the_stored_diff_file(tmp_path):
-    """`diff_sha` must identify the bytes `working.diff` actually holds.
-
-    The stored diff carries a trailing newline so that `git apply` accepts it.
-    A digest taken over the stripped text therefore describes a string that is
-    on no disk, and the manifest's fingerprint would not match its own
-    attachment.
-    """
-    import hashlib
-
-    from benchmarks.common import manifest
-
-    diff = manifest.working_diff()
-    if not diff:
-        pytest.skip("clean tree: no working diff to bind")
-    assert diff.endswith("\n")
-    recorded = manifest.describe(_profile_stub())["diff_sha"]
-    assert recorded == hashlib.sha256(diff.encode("utf-8")).hexdigest()[:16]
-
-
 def _profile_stub():
     class _P:
         __name__ = "stub"
@@ -1626,9 +1606,9 @@ def test_a_release_refuses_a_distribution_built_from_another_tree(tmp_path, monk
             )
         return payload
 
-    root = "memoket_kite-0.1.0"
+    root = f"{package._PACKAGE}-{package._VERSION}"
     egg = f"{root}/src/memoket_kite.egg-info"
-    dist_info = "memoket_kite-0.1.0.dist-info"
+    dist_info = f"{root}.dist-info"
     egg_names = {
         "src/memoket_kite.egg-info/PKG-INFO",
         "src/memoket_kite.egg-info/SOURCES.txt",
@@ -1670,7 +1650,7 @@ def test_a_release_refuses_a_distribution_built_from_another_tree(tmp_path, monk
             f"{egg}/top_level.txt": b"memoket_kite\n",
             **(sdist_extra or {}),
         }
-        sdist = tmp_path / "memoket_kite-0.1.0.tar.gz"
+        sdist = tmp_path / f"{root}.tar.gz"
         with tarfile.open(sdist, "w:gz") as bundle:
             for name, payload in sdist_payloads.items():
                 member = tarfile.TarInfo(name)
@@ -1704,7 +1684,7 @@ def test_a_release_refuses_a_distribution_built_from_another_tree(tmp_path, monk
         wheel_payloads[record_name] = "".join(
             f"{name},{digest},{size}\n" for name, (digest, size) in sorted(record_rows.items())
         ).encode()
-        wheel = tmp_path / "memoket_kite-0.1.0-py3-none-any.whl"
+        wheel = tmp_path / f"{root}-py3-none-any.whl"
         with zipfile.ZipFile(wheel, "w") as bundle:
             for name, payload in wheel_payloads.items():
                 bundle.writestr(name, payload)
@@ -1719,11 +1699,11 @@ def test_a_release_refuses_a_distribution_built_from_another_tree(tmp_path, monk
     pair = build()
     with pytest.raises(RuntimeError, match="exactly one wheel and one source"):
         package._require_fresh_distributions(pair[:1])
-    extra_wheel = tmp_path / "memoket_kite-0.1.0-py3-none-other.whl"
+    extra_wheel = tmp_path / f"{root}-py3-none-other.whl"
     extra_wheel.write_bytes(b"not selected")
     with pytest.raises(RuntimeError, match="exactly one wheel and one source"):
         package._require_fresh_distributions([*pair, extra_wheel])
-    extra_glob_match = tmp_path / "memoket_kite-0.1.0-private.bak"
+    extra_glob_match = tmp_path / f"{root}-private.bak"
     extra_glob_match.write_bytes(b"not a distribution")
     with pytest.raises(RuntimeError, match="exactly one wheel and one source"):
         package._require_fresh_distributions([*pair, extra_glob_match])
@@ -1916,7 +1896,7 @@ def test_a_solicited_judgement_is_never_rewritten_into_a_refusal():
         assert not ADVICE_QUESTION.search(question), question
 
 
-def test_the_advice_predicate_covers_the_frozen_preference_set():
+def test_the_advice_predicate_covers_the_preference_and_abstention_sets():
     """The exemption is all-or-nothing per class, in both directions.
 
     Every preference question solicits an opinion, so any one the predicate
@@ -1925,16 +1905,16 @@ def test_the_advice_predicate_covers_the_frozen_preference_set():
     longer produce. Pinning both totals against the corpus makes a narrowing
     or a widening edit fail rather than merely shift a proportion.
     """
-    import json
+    from pathlib import Path
 
     from benchmarks.common.policies import PROTOCOL_ADVICE_QUESTION as ADVICE_QUESTION
     from benchmarks.longmemeval.evaluate import DATASET
 
-    if not DATASET.exists():
-        pytest.skip("frozen corpus not present")
-    data = json.loads(DATASET.read_text())
+    fixture = Path(__file__).parents[1] / "fixtures/corpus/datasets/longmemeval" / DATASET.name
+    data = json.loads((DATASET if DATASET.is_file() else fixture).read_text())
     preference = [q for q in data if q["question_type"] == "single-session-preference"]
     abstention = [q for q in data if str(q["question_id"]).endswith("_abs")]
+    assert preference and abstention
     assert sum(bool(ADVICE_QUESTION.search(q["question"])) for q in preference) == len(preference)
     assert sum(bool(ADVICE_QUESTION.search(q["question"])) for q in abstention) == 0
 

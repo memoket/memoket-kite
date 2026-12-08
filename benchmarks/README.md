@@ -15,7 +15,7 @@ has the same readable stage layout:
 ## Benchmark policy layer
 
 A benchmark binding may enable deterministic answer policies that belong to the
-evaluation protocol rather than to the library — the premise and hedge refusals
+evaluation protocol rather than to the library: the premise and hedge refusals
 in `memoket_kite.pipeline.postproc`. LongMemEval declares both, because it
 contains questions with no answer; LoCoMo declares none, because every question
 there has one and a refusal would be a certain miss. Three rules keep the layer
@@ -29,7 +29,7 @@ honest:
    every run manifest. The policy is applied once, inside the answer stage.
 3. **Reported as what they are.** These are protocol-specific policies,
    isolated from the library's own defaults and fingerprinted in every run
-   manifest — not universal semantic repairs, and not claimed as such.
+   manifest, not universal semantic repairs, and not claimed as such.
 
 ### Question predicates
 

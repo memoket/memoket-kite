@@ -1,0 +1,271 @@
+"""Validate the policy schema and its cross-references, reporting every error by JSON path."""
+
+from __future__ import annotations
+
+import json
+import re
+from collections.abc import Callable, Collection, Mapping
+from dataclasses import dataclass
+from typing import Any
+
+from memoket_kite.governance._jstext import SPACE_CHARS
+
+TIERS = ("never", "ask", "task", "open")
+READ_ACTIONS = ("share", "summary", "ask", "withhold")
+WRITE_ACTIONS = ("store", "refuse")
+PLACES = ("same-project", "other-project", "everywhere")
+SPEAKERS = ("user", "agent", "other")
+ORIGINS = ("user", "agent")
+TRUSTS = ("user", "external")
+SEND_LEVELS = ("any", "private", "high")
+EXTENDS = "kite-default@0.1"
+
+_PROFILE_NAME = re.compile(r"[a-z][a-z0-9-]{0,63}")
+_CLASS_NAME = re.compile(r"[a-z][a-z0-9_-]{0,31}")
+_RULE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+_TERM = re.compile(rf"(?!!)[{SPACE_CHARS}]*[^{SPACE_CHARS}]")
+_TERM_EDIT = re.compile(rf"!?[{SPACE_CHARS}]*[^{SPACE_CHARS}!]")
+_LABEL = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+_HOST = re.compile(rf"{_LABEL}(?:\.{_LABEL})*|\*\.{_LABEL}(?:\.{_LABEL})+")
+
+Check = Callable[[Any, str], None]
+
+
+@dataclass(frozen=True)
+class PolicyError:
+    """One problem in a policy file: where it is, as a JSON path from `$`, and what is wrong."""
+
+    path: str
+    message: str
+
+    def __str__(self) -> str:
+        return f"{self.path}: {self.message}"
+
+
+def check_override(data: Any, base_classes: Collection[str]) -> list[PolicyError]:
+    return _Checker(base_classes, user=True).document(data)
+
+
+def check_profile(data: Any) -> list[PolicyError]:
+    return _Checker((), user=False).document(data)
+
+
+class _Checker:
+    """Collects the errors of one file as its parts are checked."""
+
+    def __init__(self, base_classes: Collection[str], *, user: bool) -> None:
+        self.errors: list[PolicyError] = []
+        self.base_classes = frozenset(base_classes)
+        self.known_classes = set(base_classes)
+        self.user = user
+        self.rule_ids: set[str] = set()
+
+    def document(self, data: Any) -> list[PolicyError]:
+        # Rules may reference a class declared anywhere in this document.
+        if isinstance(data, dict) and isinstance(data.get("classes"), dict):
+            self.known_classes.update(data["classes"])
+        fields = {
+            "$schema": self.string,
+            "classes": self.classes,
+            "rules": self.rule_lists,
+            "places": self.members({"trusted": self.hosts}),
+            "alerts": self.members({"send": self.choice(SEND_LEVELS)}),
+        }
+        if self.user:
+            fields["extends"] = self.exactly(EXTENDS)
+            self.object(data, "$", fields)
+        else:
+            fields["profile"] = self.text(_PROFILE_NAME.fullmatch, "must be a profile name")
+            fields["version"] = self.exactly("0.1")
+            self.object(
+                data, "$", fields, ("profile", "version", "classes", "rules", "places", "alerts")
+            )
+        return self.errors
+
+    def fail(self, path: str, message: str) -> None:
+        self.errors.append(PolicyError(path, message))
+
+    def object(
+        self,
+        value: Any,
+        path: str,
+        members: Mapping[str, Check],
+        required: tuple[str, ...] = (),
+        non_empty: bool = False,
+    ) -> None:
+        if not isinstance(value, dict):
+            self.fail(path, "must be an object")
+            return
+        for key, item in value.items():
+            check = members.get(key)
+            if check is None:
+                self.fail(f"{path}.{key}", "is not allowed here")
+            else:
+                check(item, f"{path}.{key}")
+        missing = [key for key in required if key not in value]
+        if missing:
+            self.fail(path, "needs " + " and ".join(missing))
+        if non_empty and not value:
+            self.fail(path, "must not be empty")
+
+    def members(self, members: Mapping[str, Check]) -> Check:
+        required = () if self.user else tuple(members)
+        return lambda value, path: self.object(value, path, members, required)
+
+    def array(
+        self, value: Any, path: str, item: Check, *, non_empty: bool = False, unique: bool = True
+    ) -> None:
+        if not isinstance(value, list):
+            self.fail(path, "must be a list")
+            return
+        if non_empty and not value:
+            self.fail(path, "must not be empty")
+        if unique and len({json.dumps(entry, sort_keys=True) for entry in value}) != len(value):
+            self.fail(path, "must not repeat an entry")
+        for index, element in enumerate(value):
+            item(element, f"{path}[{index}]")
+
+    def one_or_more(self, item: Check) -> Check:
+        """A condition value: one value, or a non-empty list of different values."""
+
+        def check(value: Any, path: str) -> None:
+            if isinstance(value, list):
+                self.array(value, path, item, non_empty=True)
+            else:
+                item(value, path)
+
+        return check
+
+    def string(self, value: Any, path: str) -> None:
+        if not isinstance(value, str):
+            self.fail(path, "must be a string")
+
+    def boolean(self, value: Any, path: str) -> None:
+        if not isinstance(value, bool):
+            self.fail(path, "must be true or false")
+
+    def exactly(self, expected: str) -> Check:
+        return self.text(lambda text: text == expected, f"must be {expected}")
+
+    def choice(self, allowed: tuple[str, ...]) -> Check:
+        return self.text(lambda text: text in allowed, "must be one of " + ", ".join(allowed))
+
+    def text(self, accepts: Callable[[str], object], message: str) -> Check:
+        def check(value: Any, path: str) -> None:
+            if not isinstance(value, str) or not accepts(value):
+                self.fail(path, message)
+
+        return check
+
+    def terms(self, *, edits: bool, non_empty: bool = False) -> Check:
+        """A word list; with `edits`, an entry may also be `!` and a word to remove."""
+        regex = _TERM_EDIT if edits else _TERM
+        message = (
+            "must be a word, or ! and a word to remove"
+            if edits
+            else "must be a word that does not start with !"
+        )
+
+        item = self.text(regex.match, message)
+        return lambda value, path: self.array(value, path, item, non_empty=non_empty)
+
+    def hosts(self, value: Any, path: str) -> None:
+        host = self.text(
+            _HOST.fullmatch, "must be a host name, or *. and a domain of two labels or more"
+        )
+        self.array(value, path, host)
+
+    def classes(self, value: Any, path: str) -> None:
+        if not isinstance(value, dict):
+            self.fail(path, "must be an object")
+            return
+        for name, entry in value.items():
+            at = f"{path}.{name}"
+            if not _CLASS_NAME.fullmatch(name):
+                self.fail(
+                    at,
+                    "a class name starts with a lowercase letter and holds at most 32 lowercase"
+                    " letters, digits, _ and -",
+                )
+            existing = self.user and name in self.base_classes
+            if name == "secret":
+                fields = {"tier": self.exactly("never"), "alert": self.boolean}
+                required = () if self.user else ("tier", "alert")
+            else:
+                fields = {
+                    "tier": self.choice(TIERS),
+                    "alert": self.boolean,
+                    "talkOnly": self.boolean,
+                    "words": self.terms(edits=existing, non_empty=not existing),
+                    "except": self.terms(edits=existing),
+                }
+                required = ("tier", "words") if self.user else ("tier", "alert", "words")
+                if existing:
+                    required = ()
+            self.object(entry, at, fields, required, non_empty=not required)
+        if not self.user and "secret" not in value:
+            self.fail(path, "needs secret")
+
+    def rule_lists(self, value: Any, path: str) -> None:
+        def rules(op: str) -> Check:
+            return lambda value, path: self.array(
+                value,
+                path,
+                lambda rule, at: self.rule(rule, at, op),
+                non_empty=not self.user,
+                unique=False,
+            )
+
+        required = () if self.user else ("read", "write")
+        self.object(value, path, {"read": rules("read"), "write": rules("write")}, required)
+
+    def rule(self, value: Any, path: str, op: str) -> None:
+        reading = op == "read"
+        conditions = {
+            "tier": self.one_or_more(self.choice(TIERS)),
+            "class": self.one_or_more(self.known_class),
+            "place": self.one_or_more(self.choice(PLACES)),
+            ("crossing" if reading else "forgotten"): self.boolean,
+            "speaker": self.one_or_more(self.choice(SPEAKERS)),
+            "origin": self.one_or_more(self.choice(ORIGINS)),
+            "trust": self.one_or_more(self.choice(TRUSTS)),
+            "agent": self.one_or_more(self.text(_RULE_ID.fullmatch, "must be an agent name")),
+        }
+        actions = READ_ACTIONS if reading else WRITE_ACTIONS
+        fields = {
+            "id": self.rule_id,
+            "if": lambda value, path: self.object(value, path, conditions, non_empty=True),
+            "then": self.choice(actions),
+        }
+        self.object(value, path, fields, required=("id", "then"))
+        closed = "withhold" if reading else "refuse"
+        when = value.get("if") if isinstance(value, dict) else None
+        if isinstance(when, dict) and "then" in value and value["then"] != closed:
+            for name, forbidden in (("tier", "never"), ("class", "secret")):
+                condition = when.get(name)
+                if condition == forbidden or isinstance(condition, list) and forbidden in condition:
+                    self.fail(
+                        f"{path}.then", f"a rule that names never or secret may only {closed}"
+                    )
+                    break
+
+    def rule_id(self, value: Any, path: str) -> None:
+        if not isinstance(value, str):
+            self.fail(path, "must be a string")
+            return
+        if not _RULE_ID.fullmatch(value):
+            self.fail(
+                path,
+                "must start with a letter or digit and hold at most 64 letters, digits, ., _ and -",
+            )
+        if self.user and value.startswith("kite."):
+            self.fail(path, "ids starting with kite. belong to the profile")
+        if value in self.rule_ids:
+            self.fail(path, "is the id of an earlier rule")
+        self.rule_ids.add(value)
+
+    def known_class(self, value: Any, path: str) -> None:
+        if not isinstance(value, str) or not _CLASS_NAME.fullmatch(value):
+            self.fail(path, "must be a class name")
+        elif value not in self.known_classes:
+            self.fail(path, "names a class that does not exist")

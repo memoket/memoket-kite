@@ -1,6 +1,7 @@
 # Local MCP memory with Claude Code
 
-`kite-mcp` serves one existing writable KITE XML artifact over stdio:
+`kite-mcp` serves one existing KITE XML artifact over stdio. Use `--read-only` to
+expose recall and answer without granting write access.
 
 ```text
 Claude Code → stdio MCP → local KITE server → Memory public API → local XML
@@ -26,17 +27,21 @@ export OPENAI_API_KEY="your-provider-key"
 # export OPENAI_BASE_URL="https://your-provider.example/v1"
 ```
 
-For a published version containing this integration, the package install is
-`python -m pip install "memoket-kite[mcp]"`. Normal `pip install memoket-kite`
-still has no mandatory runtime dependencies. The optional extra uses the
+For releases that include MCP support, install `python -m pip install "memoket-kite[mcp]"`.
+The base package has no mandatory runtime dependencies. The optional extra uses the
 [official Python MCP SDK](https://github.com/modelcontextprotocol/python-sdk),
 `mcp>=2.3,<3`, which supports Python 3.10+, without its CLI extra.
 
 The synthetic seed has an empty timeline and root topics to support extraction.
 Copy it once into `artifacts/`; existing memory must not be overwritten when
-restarting the server. You can also use any existing writable KITE XML file.
-The server rejects missing paths, directories, malformed XML, and paths it
-cannot read/write. Atomic updates also require a writable parent directory.
+restarting the server. You can also use an existing KITE XML file. Both modes
+require a readable, valid XML file. The default read-write mode also requires
+write access to the file and its parent directory for atomic updates.
+
+It also refuses the shared agent memory, a file whose root carries
+`governed="kite-policy/0.1"`, because it would hand out those notes without
+applying their policy. That memory is served by `kite mcp`; see
+[Shared agent memory](agent-memory.md).
 
 Start directly with:
 
@@ -48,30 +53,6 @@ python -m memoket_kite.mcp.server --memory ./artifacts/claude-memory.xml
 
 It waits for MCP input on stdin. Use Ctrl-C to stop a directly started process.
 Configuration errors go to stderr; stdout carries MCP messages.
-
-## Read-only memory
-
-To expose an existing memory for retrieval and evidence-backed answers:
-
-```bash
-kite-mcp --memory ./artifacts/claude-memory.xml --read-only
-# Offline configuration check:
-kite-mcp --memory ./artifacts/claude-memory.xml --read-only --check
-```
-
-The server registers only `kite_recall` and `kite_answer`; `kite_remember` is
-not registered or listed in `tools/list`. Only read access to the XML file is
-required, so a file made read-only with `chmod a-w` works as-is. Recall and
-answer leave the XML unchanged and still use the configured LLM provider.
-Without `--read-only`, the existing read/write requirements and all three tools
-remain the default. `--check` reports `Mode: read-only` or `Mode: read-write`.
-
-To register this mode in Claude Code:
-
-```bash
-claude mcp add --transport stdio --scope local kite-readonly \
-  -- "$PWD/.venv/bin/kite-mcp" --memory "$PWD/artifacts/claude-memory.xml" --read-only
-```
 
 ## Register in Claude Code
 
@@ -95,6 +76,33 @@ Inside Claude Code, run `/mcp` and confirm `kite` is connected with
 `kite_remember`, `kite_recall`, and `kite_answer` available. Approve tool use
 when Claude Code requests it. The registration and status commands follow the
 [Claude Code MCP documentation](https://code.claude.com/docs/en/mcp).
+
+## Read-only memory
+
+To expose an existing memory for retrieval and evidence-backed answers:
+
+```bash
+kite-mcp --memory ./artifacts/claude-memory.xml --read-only
+# Offline configuration check:
+kite-mcp --memory ./artifacts/claude-memory.xml --read-only --check
+```
+
+In read-only mode, `tools/list` shows `kite_recall` and `kite_answer`. Both
+use the configured LLM provider and need only read access to the XML file.
+The default mode also registers `kite_remember`. The offline `--check` reports
+the mode, the selected models, whether the provider key is present and whether
+the installed MCP SDK is a supported version. It judges the SDK by its version
+number without importing it, and checks that the XML file parses, not the
+memory inside it. Startup imports the SDK and loads the memory. Spaces around
+the base URL are ignored, and a blank base URL uses the default provider
+endpoint.
+
+To register this mode in Claude Code:
+
+```bash
+claude mcp add --transport stdio --scope local kite-readonly \
+  -- "$PWD/.venv/bin/kite-mcp" --memory "$PWD/artifacts/claude-memory.xml" --read-only
+```
 
 ## Two conversations: Tokyo, then Berlin
 
@@ -144,14 +152,13 @@ the returned source IDs and dates rather than answering from chat history.
    ```
 
 4. **Repeat both calls from step 2.** The answer should now be Berlin, with
-   the newer source `move-2L1`, dated `2026-10-20`. Check the returned evidence;
-   an answer supported only by the July source has failed the demonstration.
+   the newer source `move-2L1`, dated `2026-10-20`. Look for that ID and date
+   in the returned evidence.
 
 `limit: 1` makes the selected fact easy to inspect. The adapter forwards the
 limit; it never sorts facts or applies city-specific logic. Both conversations
 remain in the XML. With larger limits KITE may return historical context too.
-Model extraction, plan generation, and wording can vary in a live run; inspect
-the actual receipts rather than treating the expected answer as a guarantee.
+Model extraction, plan generation, and wording can vary in a live run.
 
 The deterministic regression runs this same flow through MCP with scripted
 model responses and real KITE extraction, persistence, query execution, and
@@ -181,9 +188,9 @@ After move-2: answer = Berlin; citation = move-2L1; source date = 2026-10-20
 Roles are nonblank speaker names, not a fixed chat-role enum. Content must be
 nonblank. A supplied session ID must start with a letter or digit and contain
 only letters, digits, dots, underscores, or hyphens. Dates are valid ISO dates
-(`YYYY-MM-DD`). Omitted session IDs and dates use KITE's own defaults; the
-response's `session_id` echoes the input (null when omitted), while fact/source
-IDs are always those returned by KITE. Reusing a session ID is an error.
+(`YYYY-MM-DD`). An omitted date uses the current date. The response includes the
+supplied or generated `session_id`, even when extraction returns no facts. Reuse
+that ID on a retry so KITE can detect an already stored session.
 
 Each fact has `id`, `content`, `kind`, `subject`, `topics`, `entities`,
 `event_time`, `source_time`, `confidence`, and `sources`. Both recall's `facts`
@@ -206,22 +213,17 @@ and answer's `evidence` use this shape. For example, the newer source appears as
 ```
 
 This is an excerpt of the scripted regression output; live fact wording and
-topics may vary. No IDs or dates are synthesized by the adapter. Unknown dates
+topics may vary. Fact IDs, source IDs, and dates come from KITE. Unknown dates
 remain null. Empty recall returns `{"query": "...", "facts": []}`. Public
 KITE failures become MCP tool errors retaining the exception class name and
 message, including provider, query, configuration, and storage errors.
 
 `kite_answer` exposes `Answer.text` as `answer`, preserves `citations`, and
-serializes `Answer.evidence`. Evidence records what the reader saw, not a proof
-that its answer is correct. As in the public API, a citation may name a raw
-line or instance absent from the Fact-only evidence; the adapter does not
-invent a matching fact. See [the public API](api.md).
+serializes `Answer.evidence`. Evidence lists the facts the reader saw. Citations
+can also refer to raw lines or instances outside that list. See [the public API](api.md).
 
-## First-version limits
+## Concurrent access
 
-Use one server process and one writable memory artifact. Calls within that
-instance are serialized; other writers and external edits require stopping
-and reloading the server. There is no cross-process locking or synchronization.
-Remote transport, authentication, authorization, multi-user access, multiple
-writable memories, hosted Memoket integration, a broader CLI, and client-specific
-examples beyond Claude Code are deferred.
+Each server process loads one memory file at startup and handles tool calls
+one at a time. Use a single writer per file. Stop the server before editing
+the file externally, then restart it to load the changes.
