@@ -32,7 +32,7 @@ bash benchmarks/reproduce/longmemeval.sh
 Each script prints the dataset path, model IDs, worker count, output directory,
 and stage before doing work. Build and evaluation commands support `--resume`;
 any failed ID is written to `failed.txt` and the process exits nonzero. A retry
-must be explicit—scripts do not hide errors or retry indefinitely.
+must be explicit: scripts do not hide errors or retry indefinitely.
 
 The complete LongMemEval Codebook build is:
 

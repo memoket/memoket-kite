@@ -19,6 +19,7 @@ from memoket_kite import (
     ProviderError,
     QueryError,
     StorageError,
+    __version__,
 )
 from memoket_kite.mcp.server import create_server, main
 
@@ -65,7 +66,7 @@ def fact():
 
 @pytest.fixture
 def configured(monkeypatch, memory_path, fact):
-    memory = Mock(spec=Memory)
+    memory = Mock(spec=Memory, governed=False)
     memory.remember.return_value = [fact]
     memory.recall.return_value = [fact]
     memory.answer_with_evidence.return_value = Answer(
@@ -96,6 +97,20 @@ async def test_registered_tools_and_schemas(configured):
         assert schema["properties"]["limit"]["minimum"] == 1
         assert tools[name].annotations.read_only_hint is True
     assert tools["kite_remember"].annotations.read_only_hint is False
+
+
+async def test_remember_is_annotated_as_append_only(configured):
+    server, _ = configured
+    async with Client(server, raise_exceptions=True) as client:
+        tools = {tool.name: tool for tool in (await client.list_tools()).tools}
+    assert tools["kite_remember"].annotations.destructive_hint is False
+
+
+async def test_answer_describes_the_evidence_seen_by_the_reader(configured):
+    server, _ = configured
+    async with Client(server, raise_exceptions=True) as client:
+        tools = {tool.name: tool for tool in (await client.list_tools()).tools}
+    assert "lists the facts the reader saw" in tools["kite_answer"].description
 
 
 async def test_read_only_tools_and_unknown_write_tool(configured, memory_path):
@@ -143,14 +158,24 @@ async def test_remember_forwards_public_arguments_and_serializes(configured, fac
     assert json.loads(result.content[0].text) == data
 
 
-async def test_remember_optional_values_use_memory_defaults(configured):
-    server, memory = configured
-    memory.remember.return_value = []
+async def test_remember_returns_the_generated_session_id_even_without_facts(
+    memory_path, monkeypatch
+):
+    monkeypatch.setenv("OPENAI_API_KEY", "test-value")
+    extract = Mock(return_value=[])
+    monkeypatch.setattr("memoket_kite.memory.extract_facts", extract)
     messages = [{"role": "alice", "content": "Hello"}]
-    async with Client(server, raise_exceptions=True) as client:
+    async with Client(create_server(memory_path), raise_exceptions=True) as client:
         result = await client.call_tool("kite_remember", {"messages": messages})
-    memory.remember.assert_called_once_with(messages, session_id=None, date=None, title=None)
-    assert result.structured_content == {"status": "remembered", "session_id": None, "facts": []}
+        assert not result.is_error
+        session_id = result.structured_content["session_id"]
+        assert isinstance(session_id, str) and session_id
+        assert result.structured_content["facts"] == []
+        retry = await client.call_tool(
+            "kite_remember", {"messages": messages, "session_id": session_id}
+        )
+    assert retry.is_error and f"session_id already exists: {session_id}" in retry.content[0].text
+    extract.assert_called_once()
 
 
 async def test_recall_preserves_public_fact_and_sources(configured, fact):
@@ -364,7 +389,7 @@ def test_cli_runs_only_stdio(memory_path, monkeypatch, read_only):
 def test_cli_forwards_only_supplied_models_to_memory_load(
     memory_path, monkeypatch, capsys, models, read_only
 ):
-    load = Mock(return_value=Mock(spec=Memory))
+    load = Mock(return_value=Mock(spec=Memory, governed=False))
     run = Mock()
     monkeypatch.setattr(Memory, "load", load)
     monkeypatch.setattr("mcp.server.MCPServer.run", run)
@@ -372,7 +397,7 @@ def test_cli_forwards_only_supplied_models_to_memory_load(
     if read_only:
         arguments.append("--read-only")
     for key, value in models.items():
-        arguments.extend(["--" + key.replace("_", "-"), value])
+        arguments.extend(["--" + key.replace("_", "-"), f"  {value}  "])
 
     main(arguments)
 
@@ -382,16 +407,21 @@ def test_cli_forwards_only_supplied_models_to_memory_load(
     assert output.out == output.err == ""
 
 
-def test_missing_optional_sdk_has_an_actionable_error(memory_path, monkeypatch):
+@pytest.mark.parametrize("missing", [False, True])
+def test_missing_or_incompatible_sdk_has_an_actionable_error(memory_path, monkeypatch, missing):
     real_import = builtins.__import__
 
     def without_sdk(name, *args, **kwargs):
-        if name.startswith("mcp"):
-            raise ModuleNotFoundError("No module named 'mcp'", name="mcp")
+        if name == "mcp.server":
+            if missing:
+                raise ModuleNotFoundError("No module named 'mcp'", name="mcp")
+            raise ImportError("cannot import name 'MCPServer' from 'mcp.server'", name=name)
         return real_import(name, *args, **kwargs)
 
     monkeypatch.setattr(builtins, "__import__", without_sdk)
-    with pytest.raises(ConfigurationError, match=r"pip install.*memoket-kite\[mcp\]"):
+    with pytest.raises(
+        ConfigurationError, match=r'mcp>=2\.3,<3.*pip install "memoket-kite\[mcp\]"'
+    ):
         create_server(memory_path)
 
 
@@ -435,6 +465,7 @@ async def test_stdio_client_connects_and_lists_tools_without_provider(
         ],
     )
     async with Client(params, mode="legacy") as client:
+        assert client.server_info.version == __version__
         tools = (await client.list_tools()).tools
     expected = {"kite_recall", "kite_answer"}
     if not read_only:

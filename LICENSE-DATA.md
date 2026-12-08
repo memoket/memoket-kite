@@ -1,7 +1,7 @@
 # Data licensing
 
-The Apache-2.0 licence in [`LICENSE`](LICENSE) covers the source code in this
-repository. It does **not** cover benchmark data or anything derived from it.
+The Apache-2.0 licence in [`LICENSE`](LICENSE) covers the source code, KITE policy profile, schema
+and fictional conformance cases, including the copies shipped with KITE. It does **not** cover benchmark data or anything derived from it.
 Benchmark datasets and locally derived artifacts remain outside KITE's source
 and package distributions; the terms below apply when users build them locally.
 
@@ -34,12 +34,12 @@ A codebook is the XML store KITE extracts from a conversation. Its content is
 derived from the conversation it was built from, so **a codebook carries the
 licence of the dataset it came from, not Apache-2.0**:
 
-- `artifacts/codebooks/locomo/**` — derived from LoCoMo, therefore
+- `artifacts/codebooks/locomo/**`: derived from LoCoMo, therefore
   **CC BY-NC 4.0**: attribution required, and no commercial use.
-- `artifacts/codebooks/longmemeval/**` — derived from LongMemEval-S, therefore
+- `artifacts/codebooks/longmemeval/**`: derived from LongMemEval-S, therefore
   MIT.
 
-The same applies to run outputs that quote the source text — `results_*.jsonl`,
+The same applies to run outputs that quote the source text: `results_*.jsonl`,
 `judged.jsonl` and the evidence packs recorded in them.
 
 If you need KITE for commercial work, the code is Apache-2.0 and free to use;

@@ -6,18 +6,28 @@ module imports remain usable without the optional ``mcp`` extra.
 
 import argparse
 import os
+import re
+import shlex
+import xml.etree.ElementTree as ET
 from contextlib import contextmanager
+from importlib import metadata
 from importlib.util import find_spec
 from pathlib import Path
 from threading import Lock
 from typing import TYPE_CHECKING, Annotated, Sequence
+from uuid import uuid4
 
-from memoket_kite import ConfigurationError, Fact, KiteError, Memory
+from memoket_kite import ConfigurationError, Fact, KiteError, Memory, ProviderError, __version__
+from memoket_kite.providers.llm import ensure_configured
+from memoket_kite.storage import is_governed
 
 if TYPE_CHECKING:
     from mcp.server import MCPServer
 
-_MCP_INSTALL_HINT = 'MCP support is not installed; run: python -m pip install "memoket-kite[mcp]"'
+_MCP_INSTALL_HINT = (
+    'KITE requires mcp>=2.3,<3, available with python -m pip install "memoket-kite[mcp]".'
+)
+_DEFAULT_MODEL = "gpt-4.1-mini"
 
 
 def _serialize_fact(fact: Fact) -> dict[str, object]:
@@ -35,6 +45,14 @@ def _serialize_fact(fact: Fact) -> dict[str, object]:
     }
 
 
+def _governed_error(path: str | Path) -> ConfigurationError:
+    # This server hands out text without the policy's read rules.
+    return ConfigurationError(
+        f"memory {path} is a shared agent memory governed by a KITE policy; "
+        f"serve it with: kite mcp --agent NAME --memory {shlex.quote(str(path))}"
+    )
+
+
 def _validate_memory_path(memory_path: str | Path, *, read_only: bool = False) -> Path:
     try:
         path = Path(memory_path).expanduser().resolve(strict=True)
@@ -47,6 +65,8 @@ def _validate_memory_path(memory_path: str | Path, *, read_only: bool = False) -
         # Memory.remember() atomically replaces the XML in its parent directory.
         if not read_only and not os.access(path.parent, os.W_OK | os.X_OK):
             raise ConfigurationError(f"memory directory must be writable: {path.parent}")
+        if is_governed(path):
+            raise _governed_error(path)
         return path
     except ConfigurationError:
         raise
@@ -56,11 +76,42 @@ def _validate_memory_path(memory_path: str | Path, *, read_only: bool = False) -
 
 def _load_memory(memory_path: str | Path, *, read_only: bool = False, **models: str) -> Memory:
     try:
-        return Memory.load(_validate_memory_path(memory_path, read_only=read_only), **models)
+        memory = Memory.load(_validate_memory_path(memory_path, read_only=read_only), **models)
     except ConfigurationError:
         raise
     except (OSError, RuntimeError, KiteError) as exc:
         raise ConfigurationError(f"could not configure memory {memory_path!s}: {exc}") from exc
+    # The memory as loaded decides, not the file as it was when validated.
+    if memory.governed:
+        raise _governed_error(memory_path)
+    return memory
+
+
+def _check_xml(memory_path: str | Path, path: Path) -> None:
+    """Catch a truncated or malformed file without loading the memory.
+
+    Startup also checks the memory's structure, which this does not.
+    """
+    try:
+        for _, element in ET.iterparse(path):
+            element.clear()
+    except (ET.ParseError, LookupError, ValueError, OSError) as exc:
+        raise ConfigurationError(
+            f"could not configure memory {memory_path!s}: the file is not well-formed XML: {exc}"
+        ) from exc
+
+
+def _mcp_version() -> str | None:
+    try:
+        return metadata.version("mcp")
+    except metadata.PackageNotFoundError:
+        return None
+
+
+def _mcp_supported(found: str) -> bool:
+    """Whether `found` meets mcp>=2.3,<3, judged by its major and minor numbers."""
+    release = re.match(r"(\d+)\.(\d+)", found)
+    return release is not None and (2, 3) <= (int(release[1]), int(release[2])) < (3, 0)
 
 
 def _check_configuration(
@@ -70,31 +121,48 @@ def _check_configuration(
     answer_model: str | None = None,
     read_only: bool = False,
 ) -> None:
-    """Inspect local setup without loading memory, providers, or the MCP SDK."""
+    """Check local settings without calling the provider or importing the MCP SDK."""
     print("KITE MCP configuration\n")
     print(f"Memory: {memory_path}")
     print(f"Mode: {'read-only' if read_only else 'read-write'}")
     errors = []
     try:
-        _validate_memory_path(memory_path, read_only=read_only)
+        _check_xml(memory_path, _validate_memory_path(memory_path, read_only=read_only))
     except ConfigurationError as exc:
         print("Memory status: unusable")
         errors.append(str(exc))
     else:
         status = "exists, readable" if read_only else "exists, readable, writable (parent writable)"
         print(f"Memory status: {status}")
-    print(f"Model: {model if model is not None else 'default'}")
-    print(f"Answer model: {answer_model if answer_model is not None else 'default'}")
-    for name in ("OPENAI_BASE_URL", "OPENAI_API_KEY"):
-        print(f"{name}: {'set' if os.environ.get(name, '').strip() else 'not set'}")
+    model = model or _DEFAULT_MODEL
+    print(f"Model: {model}")
+    print(f"Answer model: {answer_model or model}")
+    base_url = os.environ.get("OPENAI_BASE_URL")
+    base_status = "not set"
+    if base_url is not None:
+        base_status = "set" if base_url.strip() else "empty (ignored)"
+    print(f"OPENAI_BASE_URL: {base_status}")
+    print(f"OPENAI_API_KEY: {'set' if os.environ.get('OPENAI_API_KEY', '').strip() else 'not set'}")
+    try:
+        ensure_configured(model)
+    except ProviderError as exc:
+        errors.append(str(exc))
+    found = _mcp_version()
     if find_spec("mcp") is None:
         print("MCP SDK: not installed")
+        errors.append(_MCP_INSTALL_HINT)
+    elif found is None or not _mcp_supported(found):
+        print(f"MCP SDK: incompatible ({f'found {found}' if found else 'version unknown'})")
         errors.append(_MCP_INSTALL_HINT)
     else:
         print("MCP SDK: installed")
     if errors:
         raise ConfigurationError("; ".join(errors))
-    print("\nConfiguration looks valid.")
+    # An install whose version is supported can still fail to import; only startup imports it.
+    print(
+        "\nConfiguration looks valid. "
+        "The MCP SDK was checked by version only, without importing it."
+    )
 
 
 def create_server(
@@ -107,13 +175,14 @@ def create_server(
     """Load one artifact once and register the selected public Memory operations."""
     try:
         from mcp.server import MCPServer
-        from mcp.server.mcpserver.exceptions import ToolError
-        from mcp.types import ToolAnnotations
-        from pydantic import BaseModel, ConfigDict, Field, StringConstraints
-    except ModuleNotFoundError as exc:
-        if exc.name != "mcp":
+    except ImportError as exc:
+        if exc.name not in ("mcp", "mcp.server"):
             raise
         raise ConfigurationError(_MCP_INSTALL_HINT) from exc
+
+    from mcp.server.mcpserver.exceptions import ToolError
+    from mcp.types import ToolAnnotations
+    from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
     models = {
         key: value
@@ -121,7 +190,7 @@ def create_server(
         if value is not None
     }
     memory = _load_memory(memory_path, read_only=read_only, **models)
-    server = MCPServer("KITE Memory")
+    server = MCPServer("KITE Memory", version=__version__)
     # SDK sync handlers run in worker threads. Serialize this instance's calls;
     # separate processes/writers against the same artifact are still unsupported.
     lock = Lock()
@@ -157,10 +226,12 @@ def create_server(
         """Store a conversation in the configured XML memory using KITE's provider.
 
         Roles may be speaker names. Date is YYYY-MM-DD; omitted dates use KITE's
-        current date. Supply a unique session_id to identify the conversation.
+        current date. The response includes the supplied or generated session_id.
         Returned facts include original source IDs, dates, roles, and content.
         """
         with memory_call():
+            if session_id is None:
+                session_id = f"session-{uuid4().hex}"
             facts = memory.remember(
                 [message.model_dump() for message in messages],
                 session_id=session_id,
@@ -174,9 +245,11 @@ def create_server(
             }
 
     if not read_only:
-        server.tool(annotations=ToolAnnotations(read_only_hint=False, open_world_hint=True))(
-            kite_remember
-        )
+        server.tool(
+            annotations=ToolAnnotations(
+                read_only_hint=False, destructive_hint=False, open_world_hint=True
+            )
+        )(kite_remember)
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=True))
     def kite_recall(query: nonempty_text, limit: positive_limit = 10) -> dict[str, object]:
@@ -195,7 +268,7 @@ def create_server(
 
         Evidence facts retain source IDs, dates, roles, and original content.
         Citations may also name raw lines or instances absent from Fact evidence.
-        Evidence records what KITE's reader saw; it is not a proof of the answer.
+        Evidence lists the facts the reader saw.
         """
         with memory_call():
             result = memory.answer_with_evidence(question, limit=limit)
@@ -211,7 +284,7 @@ def create_server(
 def _model_name(value: str) -> str:
     if not value.strip():
         raise argparse.ArgumentTypeError("model cannot be empty")
-    return value
+    return value.strip()
 
 
 def main(argv: Sequence[str] | None = None) -> None:

@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>KITE Memory Console</title>
+<style>
+:root { color-scheme: light dark; font-family: Inter, -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif; font-size: 15px; line-height: 1.45; }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--ground, Canvas); color: var(--ink, CanvasText); overflow-wrap: anywhere; }
+main { max-width: 600px; margin-inline: auto; padding-block: 24px; }
+.box { display: flex; flex-direction: row; min-width: 0; }
+.dim { color: var(--dim); }
+.truncate, button { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+button { background: none; border: 0; color: inherit; cursor: pointer; font: inherit; line-height: 24px; padding: 0 6px; max-width: 100%; text-align: left; }
+button:hover { text-decoration: underline; } button:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
+button:disabled { opacity: .45; cursor: default; text-decoration: none; }
+svg { display: block; max-width: 100%; flex-shrink: 0; }
+.caption { font-size: 12px; } .footnote { font-size: 13px; } .heading { font-size: 18px; } .title { font-size: 28px; line-height: 1.15; }
+.body { white-space: pre-wrap; }
+.status { color: var(--dim); font-size: 13px; margin: 12px 0 0; overflow-wrap: anywhere; }
+#startup, .waiting { margin-inline: 24px; }
+</style></head><body><main aria-label="KITE Memory Console"><p id="startup" class="status" role="status">Connecting to this thread…</p></main>
+<script>/* KITE_PANE_SCRIPT */</script></body></html>

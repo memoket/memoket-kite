@@ -24,7 +24,7 @@ KITE persists symbolic memory as XML. XML is the serialization format;
 </codebook>
 ```
 
-`<topic>` and `<entity>` entries sit directly under `<vocab>` — the parser
+`<topic>` and `<entity>` entries sit directly under `<vocab>`; the parser
 reads them as flat children, so a wrapper element would be silently ignored. A
 complete worked example lives at
 [`examples/data/demo_codebook.xml`](../examples/data/demo_codebook.xml).

@@ -20,7 +20,13 @@ from memoket_kite.fact import Answer, Fact, fact_from_stored
 from memoket_kite.providers.llm import ensure_configured
 from memoket_kite.remember import build_session, extract_facts
 from memoket_kite.research.codebook import Codebook, Reasoner
-from memoket_kite.storage import PathInput, append_session, source_paths
+from memoket_kite.storage import (
+    PathInput,
+    append_session,
+    governed_write_error,
+    is_governed,
+    source_paths,
+)
 
 
 def _reference_date(value: str | date | datetime | None) -> str:
@@ -72,12 +78,14 @@ class Memory:
         model: str,
         answer_model: str,
         reference_date: str,
+        governed: bool = False,
     ):
         self._paths = paths
         self._book = book
         self._model = model
         self._answer_model = answer_model
         self._reference_date = reference_date
+        self._governed = governed
 
     @classmethod
     def load(
@@ -93,6 +101,8 @@ class Memory:
         try:
             paths = source_paths(source)
             book = Codebook.load(paths)
+            # The legacy loader checks the marker after parsing the codebook.
+            governed = any(is_governed(path) for path in paths)
         except KiteError:
             raise
         except Exception as exc:
@@ -103,7 +113,17 @@ class Memory:
             model=selected_model,
             answer_model=str(answer_model or selected_model),
             reference_date=_reference_date(reference_date),
+            governed=governed,
         )
+
+    @property
+    def governed(self) -> bool:
+        """Whether this is a shared agent memory governed by a KITE policy.
+
+        Such a memory can be read here, but only `kite` and `kite mcp` write
+        it, because they enforce the policy; `remember` refuses it.
+        """
+        return self._governed
 
     def remember(
         self,
@@ -125,6 +145,9 @@ class Memory:
         """
         if len(self._paths) != 1:
             raise KiteError("remember requires Memory.load() with exactly one XML file")
+        if self._governed:
+            # Before any provider is set up: extraction would send its vocabulary.
+            raise governed_write_error(self._paths[0])
         if not isinstance(include_facets, bool):
             raise KiteError("include_facets must be a bool")
         try:

@@ -1,0 +1,348 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "KITE Memory Policy 0.1",
+  "description": "A policy profile (a file with \"profile\", such as default-policy.json) or a person's override file ($KITE_HOME/policy.json). See README.md in this folder for what each field means.",
+  "type": "object",
+  "if": { "required": ["profile"] },
+  "then": { "$ref": "#/$defs/profile" },
+  "else": { "$ref": "#/$defs/override" },
+  "$defs": {
+    "profile": {
+      "description": "A complete profile. Every implementation ships kite-default@0.1.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["profile", "version", "classes", "rules", "places", "alerts"],
+      "properties": {
+        "$schema": { "type": "string" },
+        "profile": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,63}$" },
+        "version": { "const": "0.1" },
+        "classes": {
+          "type": "object",
+          "required": ["secret"],
+          "propertyNames": { "$ref": "#/$defs/className" },
+          "properties": { "secret": { "$ref": "#/$defs/secretClass" } },
+          "additionalProperties": { "$ref": "#/$defs/profileClass" }
+        },
+        "rules": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["read", "write"],
+          "properties": {
+            "read": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/readRule" } },
+            "write": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/writeRule" } }
+          }
+        },
+        "places": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["trusted"],
+          "properties": { "trusted": { "$ref": "#/$defs/hosts" } }
+        },
+        "alerts": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["send"],
+          "properties": { "send": { "$ref": "#/$defs/sendLevel" } }
+        }
+      }
+    },
+    "override": {
+      "description": "A person's changes to kite-default@0.1. Every field is optional; an empty object changes nothing.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "$schema": { "type": "string" },
+        "extends": { "const": "kite-default@0.1" },
+        "classes": {
+          "type": "object",
+          "propertyNames": { "$ref": "#/$defs/className" },
+          "properties": {
+            "secret": { "$ref": "#/$defs/secretOverride" },
+            "identity": { "$ref": "#/$defs/classOverride" },
+            "health": { "$ref": "#/$defs/classOverride" },
+            "salary": { "$ref": "#/$defs/classOverride" },
+            "money": { "$ref": "#/$defs/classOverride" },
+            "legal": { "$ref": "#/$defs/classOverride" },
+            "family": { "$ref": "#/$defs/classOverride" },
+            "personal": { "$ref": "#/$defs/classOverride" }
+          },
+          "additionalProperties": { "$ref": "#/$defs/customClass" }
+        },
+        "rules": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "read": { "type": "array", "items": { "$ref": "#/$defs/userReadRule" } },
+            "write": { "type": "array", "items": { "$ref": "#/$defs/userWriteRule" } }
+          }
+        },
+        "places": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": { "trusted": { "$ref": "#/$defs/hosts" } }
+        },
+        "alerts": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": { "send": { "$ref": "#/$defs/sendLevel" } }
+        }
+      }
+    },
+
+    "secretClass": {
+      "description": "Key material, found by format rather than by words. Its tier is always never.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tier", "alert"],
+      "properties": {
+        "tier": { "const": "never" },
+        "alert": { "type": "boolean" }
+      }
+    },
+    "profileClass": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tier", "alert", "words"],
+      "properties": {
+        "tier": { "$ref": "#/$defs/tier" },
+        "alert": { "type": "boolean" },
+        "talkOnly": { "type": "boolean" },
+        "words": { "$ref": "#/$defs/terms", "minItems": 1 },
+        "except": { "$ref": "#/$defs/terms" }
+      }
+    },
+    "secretOverride": {
+      "description": "Only the alert can change. The tier may be restated, never changed.",
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "tier": { "const": "never" },
+        "alert": { "type": "boolean" }
+      }
+    },
+    "classOverride": {
+      "description": "Changes to a built-in class: tier, alert and talkOnly replace; words and except are edited.",
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "tier": { "$ref": "#/$defs/tier" },
+        "alert": { "type": "boolean" },
+        "talkOnly": { "type": "boolean" },
+        "words": { "$ref": "#/$defs/termEdits" },
+        "except": { "$ref": "#/$defs/termEdits" }
+      }
+    },
+    "customClass": {
+      "description": "A class of the person's own. alert and talkOnly default to false.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tier", "words"],
+      "properties": {
+        "tier": { "$ref": "#/$defs/tier" },
+        "alert": { "type": "boolean" },
+        "talkOnly": { "type": "boolean" },
+        "words": { "$ref": "#/$defs/terms", "minItems": 1 },
+        "except": { "$ref": "#/$defs/terms" }
+      }
+    },
+
+    "terms": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "description": "A word or phrase. It may not start with \"!\" and must hold a character other than white space.",
+        "type": "string",
+        "pattern": "^(?!!)\\s*\\S"
+      }
+    },
+    "termEdits": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "description": "A word or phrase to add, or \"!\" followed by an entry to remove.",
+        "type": "string",
+        "pattern": "^!?\\s*[^\\s!]"
+      }
+    },
+
+    "readRule": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "then"],
+      "properties": {
+        "id": { "$ref": "#/$defs/ruleId" },
+        "if": { "$ref": "#/$defs/readConditions" },
+        "then": { "$ref": "#/$defs/readAction" }
+      },
+      "if": { "$ref": "#/$defs/namesNever" },
+      "then": {
+        "description": "A rule that names the never tier or the secret class may only withhold.",
+        "properties": { "then": { "const": "withhold" } }
+      }
+    },
+    "writeRule": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "then"],
+      "properties": {
+        "id": { "$ref": "#/$defs/ruleId" },
+        "if": { "$ref": "#/$defs/writeConditions" },
+        "then": { "$ref": "#/$defs/writeAction" }
+      },
+      "if": { "$ref": "#/$defs/namesNever" },
+      "then": {
+        "description": "A rule that names the never tier or the secret class may only refuse.",
+        "properties": { "then": { "const": "refuse" } }
+      }
+    },
+    "userReadRule": {
+      "$ref": "#/$defs/readRule",
+      "properties": { "id": { "$ref": "#/$defs/userRuleId" } }
+    },
+    "userWriteRule": {
+      "$ref": "#/$defs/writeRule",
+      "properties": { "id": { "$ref": "#/$defs/userRuleId" } }
+    },
+    "namesNever": {
+      "description": "True for a rule whose conditions name the never tier or the secret class.",
+      "required": ["if"],
+      "properties": {
+        "if": {
+          "anyOf": [
+            {
+              "required": ["tier"],
+              "properties": {
+                "tier": { "anyOf": [{ "const": "never" }, { "type": "array", "contains": { "const": "never" } }] }
+              }
+            },
+            {
+              "required": ["class"],
+              "properties": {
+                "class": { "anyOf": [{ "const": "secret" }, { "type": "array", "contains": { "const": "secret" } }] }
+              }
+            }
+          ]
+        }
+      }
+    },
+    "ruleId": {
+      "description": "Recorded in receipts, so it is a short name, not text.",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
+    },
+    "userRuleId": {
+      "description": "Ids starting with \"kite.\" belong to the profile.",
+      "type": "string",
+      "not": { "pattern": "^kite\\." }
+    },
+
+    "readConditions": {
+      "description": "Every condition must hold. A list means any of its values. Leave out \"if\" to match every note.",
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "tier": { "$ref": "#/$defs/tierCondition" },
+        "class": { "$ref": "#/$defs/classCondition" },
+        "place": { "$ref": "#/$defs/placeCondition" },
+        "crossing": { "type": "boolean" },
+        "speaker": { "$ref": "#/$defs/speakerCondition" },
+        "origin": { "$ref": "#/$defs/originCondition" },
+        "trust": { "$ref": "#/$defs/trustCondition" },
+        "agent": { "$ref": "#/$defs/agentCondition" }
+      }
+    },
+    "writeConditions": {
+      "description": "Every condition must hold. A list means any of its values. Leave out \"if\" to match every note.",
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "tier": { "$ref": "#/$defs/tierCondition" },
+        "class": { "$ref": "#/$defs/classCondition" },
+        "place": { "$ref": "#/$defs/placeCondition" },
+        "forgotten": { "type": "boolean" },
+        "speaker": { "$ref": "#/$defs/speakerCondition" },
+        "origin": { "$ref": "#/$defs/originCondition" },
+        "trust": { "$ref": "#/$defs/trustCondition" },
+        "agent": { "$ref": "#/$defs/agentCondition" }
+      }
+    },
+    "tierCondition": {
+      "anyOf": [
+        { "$ref": "#/$defs/tier" },
+        { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/tier" } }
+      ]
+    },
+    "classCondition": {
+      "anyOf": [
+        { "$ref": "#/$defs/className" },
+        { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/className" } }
+      ]
+    },
+    "placeCondition": {
+      "anyOf": [
+        { "$ref": "#/$defs/place" },
+        { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/place" } }
+      ]
+    },
+    "speakerCondition": {
+      "anyOf": [
+        { "$ref": "#/$defs/speaker" },
+        { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/speaker" } }
+      ]
+    },
+    "originCondition": {
+      "anyOf": [
+        { "$ref": "#/$defs/origin" },
+        { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/origin" } }
+      ]
+    },
+    "trustCondition": {
+      "anyOf": [
+        { "$ref": "#/$defs/trust" },
+        { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/trust" } }
+      ]
+    },
+    "agentCondition": {
+      "anyOf": [
+        { "$ref": "#/$defs/agentName" },
+        { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/agentName" } }
+      ]
+    },
+
+    "tier": {
+      "description": "Strict to loose: never, ask, task, open.",
+      "enum": ["never", "ask", "task", "open"]
+    },
+    "readAction": { "enum": ["share", "summary", "ask", "withhold"] },
+    "writeAction": { "enum": ["store", "refuse"] },
+    "place": { "enum": ["same-project", "other-project", "everywhere"] },
+    "speaker": { "enum": ["user", "agent", "other"] },
+    "origin": { "enum": ["user", "agent"] },
+    "trust": { "enum": ["user", "external"] },
+    "sendLevel": {
+      "description": "The least emphasis a memory carried to another place needs to raise a send alert in the Console.",
+      "enum": ["any", "private", "high"]
+    },
+    "className": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_-]{0,31}$"
+    },
+    "agentName": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
+    },
+    "hosts": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "description": "An exact host name, or \"*.\" and a domain of two labels or more for every host under it.",
+        "type": "string",
+        "pattern": "^(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*|\\*\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+)$"
+      }
+    }
+  }
+}

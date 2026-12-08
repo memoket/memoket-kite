@@ -104,6 +104,7 @@ def test_remember_appends_a_session_and_refreshes_memory(tmp_path, monkeypatch):
     path = tmp_path / "memory.xml"
     path.write_bytes(DEMO.read_bytes())
     memory = Memory.load(path, model="test:model")
+    assert not memory.governed
     monkeypatch.setattr("memoket_kite.memory.ensure_configured", lambda model: None)
 
     extraction_modes = []

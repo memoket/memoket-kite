@@ -84,21 +84,10 @@ jobs:
         env:
           EXPECTED_VERSION: ${{ inputs.version }}
         run: |
-          python -m venv /tmp/memoket-kite-wheel
-          /tmp/memoket-kite-wheel/bin/pip install --quiet dist/*.whl
-          cd /tmp
-          /tmp/memoket-kite-wheel/bin/python - <<'PY'
-          import os
-          from importlib.metadata import version
-
-          import memoket_kite
-
-          expected = os.environ["EXPECTED_VERSION"]
-          assert version("memoket-kite") == expected
-          assert memoket_kite.__version__ == expected
-          assert memoket_kite.Memory
-          PY
-          /tmp/memoket-kite-wheel/bin/pip check
+          python -m venv "$RUNNER_TEMP/wheelsmoke"
+          . "$RUNNER_TEMP/wheelsmoke/bin/activate"
+          python -m pip install --quiet dist/*.whl
+          sh .github/ci/wheel-smoke.sh
       - name: Store distributions
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:

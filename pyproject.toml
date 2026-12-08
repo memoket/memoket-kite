@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "memoket-kite"
-version = "0.1.0"
+version = "0.2.0"
 description = "Symbolic episodic memory for long-term conversational agents"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -20,6 +20,8 @@ classifiers = [
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
 dependencies = []
@@ -41,6 +43,7 @@ dev = [
 ]
 
 [project.scripts]
+kite = "memoket_kite.cli:main"
 kite-mcp = "memoket_kite.mcp.server:main"
 
 [tool.setuptools]
@@ -48,6 +51,11 @@ package-dir = {"" = "src"}
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+"memoket_kite" = ["py.typed"]
+"memoket_kite.governance" = ["data/*.json", "data/cases/*.json"]
+"memoket_kite.agent" = ["skill/*.md"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

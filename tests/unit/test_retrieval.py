@@ -445,3 +445,22 @@ def test_a_single_endpoint_time_window_is_tolerated():
     queries = [{"select": "facts", "where": {"time": ["2023-05"]}}]
     _normalize_time_filters(queries, "What happened in May?", QuestionAnchors(month="2023-05"))
     assert queries[0]["where"]["time"] == ["2023-05", "2023-05"]
+
+
+def test_a_day_anchor_is_a_real_calendar_date():
+    """The day anchor becomes a plan time filter, so a date that does not exist gives none."""
+    from memoket_kite.pipeline.retrieve import _extract_question_anchors
+
+    def day(question):
+        return _extract_question_anchors(question, []).day
+
+    assert day("What did Alice plan on October 18, 2026?") == "2026-10-18"
+    assert day("What did Alice plan on September 31, 2026?") == ""
+    assert day("What did Alice plan on 2026-02-30?") == ""
+    assert day("What happened with order 4521-33-90?") == ""
+
+
+def test_an_invalid_day_first_date_does_not_become_a_month_anchor():
+    from memoket_kite.pipeline.retrieve import QuestionAnchors, _extract_question_anchors
+
+    assert _extract_question_anchors("What happened on 31 September 2026?", []) == QuestionAnchors()

@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass
+from datetime import date
 
 from memoket_kite.core.algebra import execute_plan, fact_row, line_row
 from memoket_kite.pipeline import ledger
@@ -306,11 +307,17 @@ def _extract_question_anchors(question: str, speakers) -> QuestionAnchors:
                 f"{month_first.group(3)}-{_MONTHS[month_first.group(1).lower()]:02d}-"
                 f"{int(month_first.group(2)):02d}"
             )
-
     month = ""
-    month_match = re.search(r"\b([A-Za-z]+)\s+(\d{4})", question)
-    if not day and month_match and month_match.group(1).lower() in _MONTHS:
-        month = f"{month_match.group(2)}-{_MONTHS[month_match.group(1).lower()]:02d}"
+    if day:
+        # An invalid full date supplies neither a day nor a month anchor.
+        try:
+            date.fromisoformat(day)
+        except ValueError:
+            day = ""
+    else:
+        month_match = re.search(r"\b([A-Za-z]+)\s+(\d{4})", question)
+        if month_match and month_match.group(1).lower() in _MONTHS:
+            month = f"{month_match.group(2)}-{_MONTHS[month_match.group(1).lower()]:02d}"
 
     named_speakers = tuple(
         speaker

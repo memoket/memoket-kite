@@ -1,0 +1,13 @@
+{
+  "name": "kite-claude-ci",
+  "private": true,
+  "license": "Apache-2.0",
+  "scripts": {
+    "test": "claude plugin test ../../../plugins/kite && claude plugin validate ../../../plugins/kite",
+    "typecheck": "tsc -p ../../../plugins/kite"
+  },
+  "devDependencies": {
+    "@anthropic-ai/claude-code": "2.1.331",
+    "typescript": "5.9.3"
+  }
+}

@@ -9,8 +9,16 @@ import pytest
 
 from memoket_kite import Memory
 from memoket_kite.mcp import server
+from memoket_kite.providers.llm import _resolve_provider
 
 SEED = Path(__file__).resolve().parents[2] / "examples" / "data" / "mcp_memory.xml"
+
+
+def test_registration_examples_show_the_default_mode_before_read_only():
+    guide = Path(__file__).resolve().parents[2] / "docs" / "mcp.md"
+    lines = guide.read_text(encoding="utf-8").replace("\\\n", " ").splitlines()
+    examples = [line for line in lines if line.startswith("claude mcp add ")]
+    assert ["--read-only" in command.split() for command in examples] == [False, True]
 
 
 @pytest.fixture
@@ -38,7 +46,7 @@ def diagnostics_only(monkeypatch):
 
     monkeypatch.setattr(builtins, "__import__", without_sdk)
     monkeypatch.setattr(server, "find_spec", lambda name: object())
-    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.setenv("OPENAI_API_KEY", "test-value")
     monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
     # conftest also blocks provider completion and outbound sockets.
     yield
@@ -49,10 +57,10 @@ def diagnostics_only(monkeypatch):
 @pytest.mark.parametrize(
     "arguments,model,answer_model",
     [
-        ([], "default", "default"),
-        (["--model", "gpt-4.1-mini"], "gpt-4.1-mini", "default"),
-        (["--answer-model", "gpt-4.1"], "default", "gpt-4.1"),
-        (["--model", "gpt-4.1-mini", "--answer-model", "gpt-4.1"], "gpt-4.1-mini", "gpt-4.1"),
+        ([], "gpt-4.1-mini", "gpt-4.1-mini"),
+        (["--model", "  planner  "], "planner", "planner"),
+        (["--answer-model", "  reader  "], "gpt-4.1-mini", "reader"),
+        (["--model", "planner", "--answer-model", "reader"], "planner", "reader"),
     ],
 )
 @pytest.mark.parametrize("read_only", [False, True])
@@ -78,7 +86,7 @@ def test_check_reports_path_and_models(
     assert f"\nModel: {model}\n" in output.out
     assert f"\nAnswer model: {answer_model}\n" in output.out
     assert "OPENAI_BASE_URL: not set" in output.out
-    assert "OPENAI_API_KEY: not set" in output.out
+    assert "OPENAI_API_KEY: set" in output.out
     assert "MCP SDK: installed" in output.out
     assert "Configuration looks valid." in output.out
     assert output.err == ""
@@ -95,29 +103,54 @@ def test_check_reports_environment_presence_without_secrets(
     base_url = "https://user:password@example.com/v1?api_key=secret-query-token"
     if key_set:
         monkeypatch.setenv("OPENAI_API_KEY", key)
+    else:
+        monkeypatch.delenv("OPENAI_API_KEY")
     if base_url_set:
         monkeypatch.setenv("OPENAI_BASE_URL", base_url)
 
-    server.main(["--memory", str(memory_path), *(["--read-only"] if read_only else []), "--check"])
+    args = ["--memory", str(memory_path), *(["--read-only"] if read_only else []), "--check"]
+    if key_set:
+        server.main(args)
+    else:
+        with pytest.raises(SystemExit) as error:
+            server.main(args)
+        assert error.value.code == 2
 
     output = capsys.readouterr()
     assert f"OPENAI_API_KEY: {'set' if key_set else 'not set'}" in output.out
     assert f"OPENAI_BASE_URL: {'set' if base_url_set else 'not set'}" in output.out
     for secret in (key, base_url, "user:password", "password", "secret-query-token"):
         assert secret not in output.out + output.err
-    assert output.err == ""
+    if key_set:
+        assert output.err == ""
+    else:
+        assert "OPENAI_API_KEY is required" in output.err
+        assert "Configuration looks valid." not in output.out
 
 
 @pytest.mark.parametrize("value", ["", " \t"])
-def test_check_reports_empty_environment_as_not_set(
+def test_check_and_provider_ignore_an_empty_base_url(
     memory_path, monkeypatch, capsys, diagnostics_only, value
 ):
-    monkeypatch.setenv("OPENAI_API_KEY", value)
     monkeypatch.setenv("OPENAI_BASE_URL", value)
     server.main(["--memory", str(memory_path), "--check"])
     output = capsys.readouterr()
-    assert "OPENAI_API_KEY: not set" in output.out
-    assert "OPENAI_BASE_URL: not set" in output.out
+    assert "OPENAI_BASE_URL: empty (ignored)" in output.out
+    assert _resolve_provider("model")[0] == "https://api.openai.com/v1"
+
+
+@pytest.mark.parametrize("value", [" \t", "first\nsecond"])
+def test_check_rejects_invalid_keys_without_echoing_them(
+    memory_path, monkeypatch, capsys, diagnostics_only, value
+):
+    monkeypatch.setenv("OPENAI_API_KEY", value)
+    with pytest.raises(SystemExit) as error:
+        server.main(["--memory", str(memory_path), "--check"])
+    assert error.value.code == 2
+    output = capsys.readouterr()
+    assert "OPENAI_API_KEY" in output.err
+    assert all(part not in output.out + output.err for part in ("first", "second"))
+    assert "Configuration looks valid." not in output.out
 
 
 def test_check_missing_sdk_reports_install_hint(memory_path, monkeypatch, capsys, diagnostics_only):

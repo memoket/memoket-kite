@@ -1,0 +1,9 @@
+{
+  "name": "memoket",
+  "plugins": [
+    {
+      "name": "kite",
+      "source": { "source": "local", "path": "./plugins/kite-codex" }
+    }
+  ]
+}

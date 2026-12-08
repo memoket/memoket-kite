@@ -19,7 +19,7 @@ reproducible evaluation take priority over expanding the API surface.
 ## Development setup
 
 ```bash
-python -m pip install -e ".[dev,benchmark]"
+python -m pip install -e ".[dev,benchmark,mcp]"
 ruff check src tests benchmarks examples
 ruff format --check src tests benchmarks examples
 pytest
@@ -36,8 +36,7 @@ pytest
   calls, or output.
 - Keep all generated datasets, Codebooks, caches, results, and reports under
   `artifacts/`; never commit credentials or private absolute paths.
-- Use the existing public `Memory.load/remember/recall/answer` contract unless
-  an API proposal has been discussed first.
+- Follow the [Python API](docs/api.md) and [shared memory tool contracts](docs/agent-memory.md#the-four-tools). Discuss changes to either interface before implementing them.
 
 ## Benchmark and data changes
 
@@ -49,6 +48,17 @@ scores from different dataset revisions as if they were the same experiment.
 Before adding any corpus or fixture, confirm that its license permits
 redistribution. Official benchmark datasets and generated benchmark outputs
 remain local under `artifacts/`; do not commit or upload them.
+
+## Policy and conformance cases
+
+The KITE Memory Policy lives in [`governance/`](governance/README.md): the
+default profile, its schema and the conformance cases. The Python package and
+the Memory Console ship generated copies of them. Edit only the files in
+`governance/`, then run `node governance/sync.mjs` and `kite policy test`. CI
+checks the generated files with `node governance/sync.mjs --check`. Rebuild the Codex
+bundle and run both host suites using the [plugin contributor guide](plugins/README.md). The
+[cases guide](governance/cases/README.md) explains how a case is written and
+how key placeholders are built.
 
 ## Security and privacy
 

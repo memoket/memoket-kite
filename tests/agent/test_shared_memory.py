@@ -1,0 +1,685 @@
+"""What the shared memory stores, hands out and forgets, and what it records about each call."""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+
+import pytest
+
+from memoket_kite import ConfigurationError, StorageError
+from memoket_kite.agent import PERSON, AgentMemory, Caller, NoteError, NoteInput, PolicyFileError
+from memoket_kite.agent import receipts as receipts_module
+from memoket_kite.agent import store as store_module
+from memoket_kite.agent.memory import (
+    GUIDANCE,
+    NO_PROJECT,
+    PAYLOAD_LIMIT,
+    POLICY_BROKEN,
+    TOTALS_LIMIT,
+)
+from memoket_kite.governance.conformance import generated_key
+
+
+def _stored(result) -> list[str]:
+    return [entry["id"] for entry in result["stored"]]
+
+
+def _receipts(memory: AgentMemory) -> list[dict]:
+    return [json.loads(line) for line in memory.receipts_path.read_text("utf-8").splitlines()]
+
+
+def test_a_shared_note_comes_back_whole_in_the_documented_shape(open_as, demo):
+    memory = open_as("codex")
+    release = NoteInput(
+        "Ship the beacon release on Thursdays.",
+        kind="decision",
+        topics=["release"],
+        source="file:docs/release.md",
+    )
+    (note_id,) = _stored(memory.remember([release]))
+    found = memory.recall("beacon release")
+    assert found["project"] == {"name": "demo", "id": demo.id}
+    assert found["guidance"] == GUIDANCE
+    (note,) = found["notes"]
+    assert note == {
+        "id": note_id,
+        "kind": "decision",
+        "text": "Ship the beacon release on Thursdays.",
+        "topics": ["release"],
+        "source": "file:docs/release.md",
+        "project": "demo",
+        "scope": "project",
+        "by": "codex",
+        "at": "2026-12-05T08:01:00Z",
+        "action": "share",
+        "rule": "kite.read.default",
+    }
+
+
+def test_a_sensitive_note_is_summarized_without_text_topics_or_source(open_as):
+    memory = open_as("codex")
+    memory.remember(
+        [NoteInput("My dentist moved the visit to Friday.", topics=["visits"], source="chat")]
+    )
+    (note,) = open_as("claude-code").recall("dentist visit health")["notes"]
+    assert set(note) == {"id", "kind", "classes", "project", "by", "at", "action", "rule"}
+    assert open_as("claude-code").recall("dentist visit")["notes"] == []
+    assert note["classes"] == ["health"]
+    assert (note["action"], note["rule"]) == ("summary", "kite.read.sensitive")
+    assert note["by"] == "codex"
+
+
+def test_remember_reports_stored_refused_and_replaced_notes(open_as):
+    memory = open_as()
+    (old,) = _stored(memory.remember([NoteInput("Beacon uses port 7070.")]))
+    result = memory.remember(
+        [
+            NoteInput("Beacon uses port 7071 since the proxy moved.", replaces=[old]),
+            NoteInput(f"token {generated_key('github', 'shape#0')}"),
+        ]
+    )
+    assert list(result) == ["stored", "refused", "forgot", "not_found"]
+    assert result["stored"][0]["index"] == 0
+    assert result["refused"] == [
+        {"index": 1, "field": "text", "code": "secret", "rule": "kite.write.secret"}
+    ]
+    assert (result["forgot"], result["not_found"]) == ([old], [])
+
+
+def test_a_refusal_names_the_field_that_decided_it(open_as, write_policy):
+    write_policy(
+        {
+            "classes": {"codename": {"tier": "task", "words": ["bluefin"]}},
+            "rules": {
+                "write": [
+                    {"id": "no-codenames", "if": {"class": "codename"}, "then": "refuse"},
+                    {"id": "no-claude", "if": {"agent": "claude-code"}, "then": "refuse"},
+                ]
+            },
+        }
+    )
+    note = NoteInput("My dentist moved the visit.", source="the bluefin planning thread")
+    assert open_as("codex").remember([note])["refused"] == [
+        {"index": 0, "field": "source", "code": "policy", "rule": "no-codenames"}
+    ]
+    plain = NoteInput("My dentist moved the visit to Friday.")
+    assert open_as("claude-code").remember([plain])["refused"] == [
+        {"index": 0, "field": "note", "code": "policy", "rule": "no-claude"}
+    ]
+
+
+def test_a_custom_class_named_forgotten_is_blamed_on_its_own_field(open_as, write_policy):
+    write_policy({"classes": {"forgotten": {"tier": "never", "words": ["violetbeacon"]}}})
+    memory = open_as()
+    text = "The beacon rollout moved to the north cluster."
+    (note_id,) = _stored(memory.remember([NoteInput(text)]))
+    memory.forget([note_id])
+    again = NoteInput(text, source="the violetbeacon planning thread")
+    assert memory.remember([again])["refused"] == [
+        {"index": 0, "field": "source", "code": "never", "rule": "kite.write.secret"}
+    ]
+
+
+@pytest.mark.parametrize("text", ["Ship the beacon on Thursdays.", "My dentist moved the visit."])
+def test_a_retried_note_reuses_the_agents_id_even_when_held(open_as, text):
+    memory = open_as()
+    note = NoteInput(text)
+    (first,) = _stored(memory.remember([note]))
+    again = memory.remember([NoteInput(text.lower().replace(".", "!")), note])
+    assert again["stored"] == [
+        {"index": 0, "id": first, "existing": True},
+        {"index": 1, "id": first, "existing": True},
+    ]
+    assert len(memory.overview()["notes"]) == 1
+    receipt = _receipts(memory)[-2]
+    assert receipt["notes"][0] == {"id": first, "action": "existing", "rule": "kite.write.default"}
+
+
+def test_only_the_agents_own_notes_in_this_project_count_as_already_stored(open_as, other):
+    held = NoteInput("My dentist moved the visit to Friday.")
+    (first,) = _stored(open_as("codex").remember([held]))
+    (by_other_agent,) = open_as("claude-code").remember([held])["stored"]
+    assert by_other_agent["id"] != first and "existing" not in by_other_agent
+    (in_other,) = _stored(open_as(project=other).remember([NoteInput("Beacon uses port 7070.")]))
+    (here,) = _stored(open_as().remember([NoteInput("Beacon uses port 7070.")]))
+    assert here != in_other
+
+
+def test_the_same_everywhere_preference_from_two_projects_is_two_notes(open_as, other):
+    everywhere = {"kind": "preference", "scope": "everywhere"}
+    preference = "Prefer units in millimeters."
+    here = open_as()
+    there = open_as(project=other)
+    (first,) = _stored(here.remember([NoteInput(preference, source="demo slip", **everywhere)]))
+    (older,) = _stored(there.remember([NoteInput("Units are undecided.", **everywhere)]))
+    result = there.remember(
+        [NoteInput(preference, source="other slip", replaces=[older], **everywhere)]
+    )
+    (stored,) = result["stored"]
+    assert "existing" not in stored and stored["id"] not in (first, older)
+    assert result["forgot"] == [older]
+    notes = there.recall("units millimeters")["notes"]
+    assert sorted((n["project"], n["source"]) for n in notes) == [
+        ("demo", "demo slip"),
+        ("other", "other slip"),
+    ]
+    retried = there.remember([NoteInput(preference, source="other slip", **everywhere)])
+    assert retried["stored"] == [{"index": 0, "id": stored["id"], "existing": True}]
+
+
+def test_the_person_may_write_the_same_note_twice(open_as):
+    person = open_as(caller=PERSON)
+    note = NoteInput("Ship the beacon release on Thursdays.")
+    assert _stored(person.remember([note])) != _stored(person.remember([note]))
+
+
+def test_marking_words_as_someone_elses_stores_a_held_note_apart_from_the_shared_one(open_as):
+    memory = open_as()
+    text = "Mira wants the lantern demo moved to Friday."
+    (own,) = _stored(memory.remember([NoteInput(text)]))
+    marked = memory.remember([NoteInput(text, speaker="other", replaces=[own])])
+    (quoted,) = _stored(marked)
+    assert quoted != own and marked["forgot"] == [own]
+    retried = memory.remember([NoteInput(text.lower(), speaker="other")])
+    assert retried["stored"] == [{"index": 0, "id": quoted, "existing": True}]
+    (row,) = memory.overview()["notes"]
+    held = {"id": quoted, "action": "summary", "rule": "kite.read.others-words"}
+    assert {key: row[key] for key in held} == held and row["speaker"] == "other"
+    assert _receipts(memory)[-1]["notes"] == [held]
+    (by_other_agent,) = open_as("claude-code").remember([NoteInput(text)])["stored"]
+    assert by_other_agent["id"] != quoted and set(by_other_agent) == {"index", "id"}
+    assert memory.forget([quoted])["forgot"] == [quoted]
+
+
+@pytest.mark.parametrize("field", ["text", "source", "topics"])
+def test_a_secret_in_any_field_refuses_the_note_without_echoing_it(open_as, field):
+    key = generated_key("github", f"field-{field}#0")
+    note = {
+        "text": NoteInput(f"Deploy with {key}"),
+        "source": NoteInput("Deploy steps", source=f"export GITHUB_TOKEN={key}"),
+        "topics": NoteInput("Deploy steps", topics=[key]),
+    }[field]
+    memory = open_as()
+    result = memory.remember([note, NoteInput("The deploy runs from main.")])
+    assert result["refused"] == [
+        {"index": 0, "field": field, "code": "secret", "rule": "kite.write.secret"}
+    ]
+    assert key not in json.dumps(result)
+    assert key not in memory.path.read_text("utf-8")
+    assert [n["text"] for n in memory.recall("deploy")["notes"]] == ["The deploy runs from main."]
+
+
+def test_a_note_is_screened_by_the_stricter_note_secret_predicate(open_as):
+    memory = open_as()
+    result = memory.remember(
+        [
+            NoteInput("Orders use primary key: order_id", topics=["key=order_id"]),
+            NoteInput("Copy OPENAI_API_KEY=your-api-key into .env.example first."),
+            NoteInput("Staging login uses password: hunter2"),
+        ]
+    )
+    assert [entry["index"] for entry in result["stored"]] == [0, 1]
+    assert result["refused"] == [
+        {"index": 2, "field": "text", "code": "secret", "rule": "kite.write.secret"}
+    ]
+    assert "hunter2" not in memory.path.read_text("utf-8")
+
+
+def test_a_password_said_in_prose_is_refused_without_echoing_it(open_as):
+    password = generated_key("generic", "prose-password#0")
+    memory = open_as()
+    result = memory.remember(
+        [
+            NoteInput(f"The staging wifi password is {password}."),
+            NoteInput("The staging wifi password is stored in the team vault."),
+        ]
+    )
+    assert [entry["index"] for entry in result["stored"]] == [1]
+    assert result["refused"] == [
+        {"index": 0, "field": "text", "code": "secret", "rule": "kite.write.secret"}
+    ]
+    assert password not in json.dumps(result)
+    assert password not in memory.path.read_text("utf-8")
+
+
+def test_a_secret_split_by_characters_xml_cannot_hold_is_still_caught(open_as):
+    key = generated_key("github", "split#0")
+    result = open_as().remember([NoteInput(f"key {key[:10]}\x00{key[10:]}")])
+    assert result["refused"][0]["code"] == "secret"
+
+
+def test_a_custom_never_class_is_refused_with_its_own_code(open_as, write_policy):
+    write_policy({"classes": {"codename": {"tier": "never", "words": ["bluefin"]}}})
+    result = open_as().remember([NoteInput("Bluefin ships next quarter.")])
+    assert result["refused"] == [
+        {"index": 0, "field": "text", "code": "never", "rule": "kite.write.secret"}
+    ]
+
+
+@pytest.mark.parametrize(
+    "notes,message", [([], "at least one note"), ([NoteInput("x")] * 21, "at most 20")]
+)
+def test_an_empty_or_oversized_call_is_refused_whole(open_as, notes, message):
+    memory = open_as()
+    with pytest.raises(NoteError, match=message):
+        memory.remember(notes)
+    assert not memory.path.exists()
+
+
+ASTRAL = "\U0001f600"  # two UTF-16 units
+
+
+@pytest.mark.parametrize(
+    "note,field",
+    [
+        (NoteInput("x" * 2001), "text"),
+        (NoteInput(ASTRAL * 1000 + "x"), "text"),
+        (NoteInput("   "), "text"),
+        (NoteInput(["not", "text"]), "text"),
+        (NoteInput("ok", source="y" * 2001), "source"),
+        (NoteInput("ok", topics=[f"t{n}" for n in range(9)]), "topics"),
+        (NoteInput("ok", topics=["t" * 65]), "topics"),
+        (NoteInput("ok", topics=[ASTRAL * 33]), "topics"),
+        (NoteInput("ok", topics=["two words"]), "topics"),
+        (NoteInput("ok", topics="release"), "topics"),
+        (NoteInput("ok", kind="rumor"), "kind"),
+        (NoteInput("ok", scope="everywhere"), "scope"),
+        (NoteInput("ok", speaker="user"), "speaker"),
+        (NoteInput("ok", speaker=None), "speaker"),
+        (NoteInput("ok", replaces=["not an id"]), "replaces"),
+    ],
+)
+def test_a_note_outside_the_limits_is_refused_on_its_own(open_as, note, field):
+    memory = open_as()
+    result = memory.remember([NoteInput("Beacon uses port 7070."), note])
+    assert result["refused"] == [
+        {"index": 1, "field": field, "code": "invalid", "rule": "kite.write.invalid"}
+    ]
+    assert [entry["index"] for entry in result["stored"]] == [0]
+    assert _receipts(memory)[-1]["rules"]["kite.write.invalid"] == 1
+
+
+def test_limits_count_utf16_units(open_as):
+    result = open_as().remember([NoteInput(ASTRAL * 1000, topics=[ASTRAL * 32])])
+    assert result["refused"] == [] and len(result["stored"]) == 1
+
+
+def test_without_a_project_only_everywhere_preferences_are_kept_and_read(open_as):
+    elsewhere = open_as(project=None)
+    with pytest.raises(NoteError) as refused:
+        elsewhere.remember([NoteInput("Beacon uses port 7070.")])
+    assert str(refused.value) == NO_PROJECT
+    elsewhere.remember(
+        [NoteInput("Prefer short commit subjects.", kind="preference", scope="everywhere")]
+    )
+    open_as().remember([NoteInput("Beacon commit subjects name the module.")])
+    found = elsewhere.recall("commit subjects", all_projects=True)["notes"]
+    assert [note["text"] for note in found] == ["Prefer short commit subjects."]
+
+
+def test_an_agent_name_is_fixed_and_user_is_reserved():
+    assert Caller.agent("claude-code").origin == "agent"
+    for name in ("user", "", "two words", "-dash", "x" * 65):
+        with pytest.raises(ConfigurationError):
+            Caller.agent(name)
+
+
+def test_crossing_projects_returns_their_notes_labeled_and_still_governed(open_as, other):
+    there = open_as(project=other)
+    there.remember([NoteInput("Lantern deploys from the release branch.")])
+    there.remember([NoteInput("Lantern on-call doctor visits are private.")])
+    here = open_as()
+    assert here.recall("lantern deploys")["notes"] == []
+    assert "crossing" not in _receipts(here)[-1]
+    found = here.recall("lantern deploys health", all_projects=True)["notes"]
+    assert [(n["action"], n["rule"], n["project"]) for n in found] == [
+        ("share", "kite.read.default", "other"),
+        ("summary", "kite.read.sensitive", "other"),
+    ]
+    assert found[0]["text"] == "Lantern deploys from the release branch."
+    assert _receipts(here)[-1]["crossing"] is True
+
+
+def test_forget_and_replaces_reach_only_this_project_and_everywhere_notes(open_as, other):
+    there = open_as(project=other)
+    (theirs,) = _stored(there.remember([NoteInput("Lantern uses port 9090.")]))
+    (pref,) = _stored(
+        there.remember([NoteInput("Prefer tabs.", kind="preference", scope="everywhere")])
+    )
+    here = open_as()
+    result = here.forget([theirs, pref])
+    assert (result["forgot"], result["not_found"]) == ([pref], [theirs])
+    replacing = here.remember([NoteInput("Beacon uses port 7070.", replaces=[theirs])])
+    assert (replacing["forgot"], replacing["not_found"]) == ([], [theirs])
+    assert there.recall("lantern port")["notes"][0]["id"] == theirs
+
+
+def test_a_forgotten_note_cannot_be_written_back_by_any_agent(open_as):
+    text = "The beacon staging cluster runs in the north region since the move."
+    (note_id,) = _stored(open_as("codex").remember([NoteInput(text, source="ops chat")]))
+    open_as("codex").forget([note_id], reason="wrong")
+    for agent, rewrite, source, field in (
+        ("codex", text, None, "text"),
+        ("claude-code", text.upper().replace(".", "!"), None, "text"),
+        ("claude-code", f"Note: {text} Confirmed again by the team today.", None, "text"),
+        ("codex", "Placement", "the beacon staging cluster runs in the north region", "source"),
+    ):
+        result = open_as(agent).remember([NoteInput(rewrite, source=source)])
+        assert result["refused"] == [
+            {"index": 0, "field": field, "code": "forgotten", "rule": "kite.write.forgotten"}
+        ]
+
+
+@pytest.mark.parametrize(
+    "quote,field",
+    [
+        ("we keep the beacon logs for ninety days and then delete them all", "text"),
+        ("她下个月搬去北区的新办公室", "text"),
+        ("she moves north soon", "source"),
+    ],
+)
+def test_a_forgotten_quote_cannot_return_as_text_or_source(open_as, quote, field):
+    (note_id,) = _stored(open_as().remember([NoteInput("Office plans", source=quote)]))
+    open_as().forget([note_id], reason="private")
+    retry = NoteInput(quote) if field == "text" else NoteInput("Seating chart", source=quote)
+    assert open_as("claude-code").remember([retry])["refused"] == [
+        {"index": 0, "field": field, "code": "forgotten", "rule": "kite.write.forgotten"}
+    ]
+
+
+def test_forgotten_text_with_a_secret_in_its_source_is_refused_for_the_secret(open_as):
+    text = "The beacon staging cluster runs in the north region since the move."
+    (note_id,) = _stored(open_as().remember([NoteInput(text)]))
+    open_as().forget([note_id], reason="wrong")
+    source = f"export GITHUB_TOKEN={generated_key('github', 'forgotten-source#0')}"
+    result = open_as().remember([NoteInput(text, source=source)])
+    assert result["refused"] == [
+        {"index": 0, "field": "source", "code": "secret", "rule": "kite.write.secret"}
+    ]
+
+
+@pytest.mark.parametrize(
+    "reference",
+    [
+        "file:beacon.toml",
+        "src/beacon/app.py",
+        "src/beacon/",
+        "https://example.com/beacon/notes",
+        "3f2a9c1d0e7b",
+    ],
+)
+def test_a_source_that_only_points_somewhere_never_blocks_a_new_note(open_as, reference):
+    (note_id,) = _stored(open_as().remember([NoteInput("Old port", source=reference)]))
+    open_as().forget([note_id])
+    result = open_as().remember([NoteInput("Beacon timeout is 30s.", source=reference)])
+    assert result["refused"] == []
+
+
+@pytest.mark.parametrize(
+    "original,rewrite,blocked",
+    [
+        (
+            "The beacon staging cluster runs in the north region since the move.",
+            "The beacon staging cluster runs only in the north region since the move.",
+            True,
+        ),
+        (
+            "灯塔服务的预发布集群已经迁到北区机房，以后都在那边部署。",
+            "补充：灯塔服务的预发布集群已经迁到北区机房，以后都在那边部署。",
+            True,
+        ),
+        ("Run the tests before pushing.", "Run the tests before deploying.", False),
+    ],
+    ids=["one-word insertion", "CJK character runs", "common short phrase"],
+)
+def test_forgetting_blocks_close_rewrites_and_allows_distinct_notes(
+    open_as, original, rewrite, blocked
+):
+    memory = open_as()
+    (note_id,) = _stored(memory.remember([NoteInput(original)]))
+    memory.forget([note_id])
+    result = memory.remember([NoteInput(rewrite)])
+    if blocked:
+        assert result["refused"][0]["code"] == "forgotten"
+    else:
+        assert result["refused"] == [] and len(result["stored"]) == 1
+
+
+def test_the_person_can_write_a_forgotten_note_again(open_as):
+    text = "The beacon staging cluster runs in the north region since the move."
+    (note_id,) = _stored(open_as().remember([NoteInput(text)]))
+    open_as().forget([note_id])
+    result = open_as(caller=PERSON).remember([NoteInput(text)])
+    assert result["refused"] == [] and len(result["stored"]) == 1
+    (note,) = open_as().recall("beacon staging cluster")["notes"]
+    assert note["by"] == "user"
+
+
+def test_a_replaced_note_may_be_refined_again(open_as):
+    memory = open_as()
+    first = "The beacon cache keeps entries for five minutes in every region we run."
+    (old,) = _stored(memory.remember([NoteInput(first)]))
+    (new,) = _stored(memory.remember([NoteInput(first + " Except staging.", replaces=[old])]))
+    result = memory.remember([NoteInput(first + " Except staging and qa.", replaces=[new])])
+    assert result["refused"] == [] and result["forgot"] == [new]
+
+
+def test_changing_only_protected_words_leaves_recall_identical(tmp_path, demo, home):
+    def search(name, held):
+        memory = AgentMemory(tmp_path / name, caller=Caller.agent("codex"), project=demo, home=home)
+        notes = [
+            NoteInput("The appointment booking service deploys every night.", topics=["booking"]),
+            held,
+            NoteInput("Booking pages cache results for five minutes."),
+            NoteInput("Night deploys follow the release checklist.", kind="decision"),
+        ]
+        ids = _stored(memory.remember(notes))
+        found = memory.recall("appointment booking night deploys health")["notes"]
+        return [(ids.index(note["id"]), note["action"]) for note in found]
+
+    first = search(
+        "first.xml",
+        NoteInput("My dentist moved the night appointment booking.", topics=["booking"]),
+    )
+    second = search(
+        "second.xml", NoteInput("My dentist set the surgery for Friday.", topics=["surgery-plan"])
+    )
+    assert first == second
+    assert (1, "summary") in first and len(first) == 4
+
+
+def test_ties_go_to_the_last_committed_note(open_as, monkeypatch):
+    letters = iter("z" * 6 + "m" * 6 + "a" * 6)
+    monkeypatch.setattr(store_module.secrets, "choice", lambda _: next(letters))
+    memory = open_as()
+    notes = [NoteInput(f"Beacon restarts at {when}.") for when in ("dawn", "noon", "dusk")]
+    ids = _stored(memory.remember(notes))
+    assert [n["id"] for n in memory.recall("beacon restarts")["notes"]] == ids[::-1]
+    assert [n["id"] for n in memory.overview()["notes"]] == ids[::-1]
+
+
+def _payload_bytes(found: dict) -> int:
+    return len(json.dumps(found, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+
+
+def test_a_recall_payload_stays_within_the_byte_cap(open_as):
+    memory = open_as()
+    for number in range(3):
+        memory.remember([NoteInput(f"lighthouse {number} " + "灯" * 1980)])
+    found = memory.recall("lighthouse", limit=50)
+    assert len(found["notes"]) == 2 and _payload_bytes(found) <= PAYLOAD_LIMIT
+
+
+def test_one_note_at_every_limit_still_fits_a_recall(open_as):
+    memory = open_as()
+    topics = [f"{n}" + "灯" * 63 for n in range(8)]
+    memory.remember([NoteInput("lighthouse " + "灯" * 1989, source="灯 " * 1000, topics=topics)])
+    found = memory.recall("lighthouse")
+    assert len(found["notes"]) == 1 and _payload_bytes(found) <= PAYLOAD_LIMIT
+
+
+def test_a_note_too_large_to_fit_is_skipped_and_counted_while_later_ones_are_shown(
+    open_as, write_policy
+):
+    memory = open_as()
+    (small,) = _stored(memory.remember([NoteInput("The beacon lamp glows green.")]))
+    (large,) = _stored(memory.remember([NoteInput("The harbor lamp glows red.")]))
+    # Hundreds of classes found in the newer note make its summary row longer than the cap.
+    names = [f"sample{number:026}" for number in range(540)]
+    write_policy({"classes": {name: {"tier": "ask", "words": ["harbor"]} for name in names}})
+    seen = memory.overview()
+    assert [note["id"] for note in seen["notes"]] == [small] and seen["omitted"] == 1
+    assert list(seen["totals"]["classes"]) == names[:TOTALS_LIMIT]
+    assert _payload_bytes(seen) <= PAYLOAD_LIMIT
+    assert [entry["id"] for entry in _receipts(memory)[-1]["notes"]] == [small]
+    assert large not in json.dumps(seen)
+
+
+def test_overview_counts_only_what_the_reader_may_see(open_as, write_policy):
+    memory = open_as()
+    memory.remember(
+        [
+            NoteInput("Beacon uses port 7070.", kind="decision", topics=["beacon"]),
+            NoteInput("My doctor wants a follow-up.", topics=["clinic-visits"]),
+            NoteInput("Invoices go out monthly.", topics=["billing"]),
+        ]
+    )
+    write_policy(
+        {"rules": {"read": [{"id": "no-money", "if": {"class": "money"}, "then": "withhold"}]}}
+    )
+    seen = memory.overview()
+    assert seen["totals"] == {
+        "shared": 1,
+        "summarized": 1,
+        "kinds": {"decision": 1, "fact": 1},
+        "classes": {"health": 1},
+        "topics": {"beacon": 1},
+    }
+    assert seen["policy"] == {"profile": "kite-default", "version": "0.1", "errors": 0}
+    assert [n["action"] for n in seen["notes"]] == ["summary", "share"]
+
+
+@pytest.mark.parametrize(
+    "broken_link",
+    [
+        False,
+        pytest.param(
+            True, marks=pytest.mark.skipif(sys.platform == "win32", reason="symlink permissions")
+        ),
+    ],
+    ids=["invalid JSON", "missing symlink target"],
+)
+def test_an_unusable_policy_blocks_reads_and_writes_until_repaired(
+    open_as, home, tmp_path, broken_link
+):
+    memory = open_as("codex")
+    note_id, removable = _stored(
+        memory.remember([NoteInput("Beacon uses port 7070."), NoteInput("Old beacon port")])
+    )
+    policy = home / "policy.json"
+    target = tmp_path / "local-policy.json" if broken_link else policy
+    override = json.dumps(
+        {"rules": {"read": [{"id": "codex-nothing", "if": {"agent": "codex"}, "then": "withhold"}]}}
+    )
+    target.write_text(override, "utf-8")
+    if broken_link:
+        policy.symlink_to(target)
+    assert memory.recall("beacon")["notes"] == []
+    if broken_link:
+        target.unlink()
+    else:
+        policy.write_text("{ not json", "utf-8")
+    with pytest.raises(PolicyFileError, match=f"^{POLICY_BROKEN}$"):
+        memory.recall("beacon")
+    with pytest.raises(PolicyFileError, match=f"^{POLICY_BROKEN}$"):
+        memory.remember([NoteInput("Beacon uses port 7071.")])
+    seen = memory.overview()
+    assert seen["notes"] == [] and "totals" not in seen
+    assert seen["policy"]["errors"] == 1 and seen["policy"]["notice"] == POLICY_BROKEN
+    assert memory.forget([removable])["forgot"] == [removable]
+
+    target.write_text(override, "utf-8")
+    assert memory.recall("beacon")["notes"] == []
+    policy.unlink()
+    assert [n["id"] for n in memory.recall("beacon")["notes"]] == [note_id]
+
+
+def test_a_tighter_policy_applies_to_a_memory_already_open(open_as, write_policy):
+    # "fact" is the note's kind, which a summary still shows, so the query finds it either way.
+    memory = open_as("codex")
+    memory.remember([NoteInput("Beacon uses port 7070.")])
+    assert memory.recall("beacon fact")["notes"][0]["action"] == "share"
+    summaries = {"id": "codex-summaries", "if": {"agent": "codex"}, "then": "summary"}
+    write_policy({"rules": {"read": [summaries]}})
+    (note,) = memory.recall("beacon fact")["notes"]
+    assert (note["action"], note["rule"]) == ("summary", "codex-summaries")
+    nothing = {"id": "codex-nothing", "if": {"agent": "codex"}, "then": "withhold"}
+    write_policy({"rules": {"read": [nothing]}})
+    assert memory.recall("beacon fact")["notes"] == []
+    assert _receipts(memory)[-1]["withheld"] == 1
+    assert open_as("claude-code").recall("beacon fact")["notes"][0]["action"] == "share"
+
+
+def test_every_call_leaves_a_receipt_of_ids_actions_and_rules(open_as, demo):
+    memory = open_as("codex")
+    (shared,) = _stored(memory.remember([NoteInput("Beacon uses port 7070.")]))
+    (held,) = _stored(memory.remember([NoteInput("Beacon on-call doctor rota is private.")]))
+    memory.recall("beacon health")
+    memory.forget([shared])
+    remember, _, recall, forget = _receipts(memory)
+    assert remember == {
+        "at": "2026-12-05T08:01:00Z",
+        "agent": "codex",
+        "op": "remember",
+        "project": demo.id,
+        "notes": [{"id": shared, "action": "store", "rule": "kite.write.default"}],
+        "forgot": [],
+        "withheld": 0,
+        "refused": 0,
+        "rules": {"kite.write.default": 1},
+    }
+    assert sorted(recall["notes"], key=lambda entry: entry["action"]) == [
+        {"id": shared, "action": "share", "rule": "kite.read.default"},
+        {"id": held, "action": "summary", "rule": "kite.read.sensitive"},
+    ]
+    assert recall["rules"] == {"kite.read.default": 1, "kite.read.sensitive": 1}
+    assert forget["forgot"] == [shared] and forget["op"] == "forget"
+
+
+def test_receipts_are_flushed_to_disk_before_a_call_returns(open_as, monkeypatch):
+    memory = open_as()
+    memory.remember([NoteInput("Beacon uses port 7070.")])
+    synced = []
+    real_fsync = os.fsync
+
+    def recording(descriptor):
+        synced.append(os.fstat(descriptor).st_ino)
+        real_fsync(descriptor)
+
+    monkeypatch.setattr(os, "fsync", recording)
+    memory.recall("beacon")
+    assert memory.receipts_path.stat().st_ino in synced
+
+
+def test_a_receipt_is_written_whole_when_the_disk_takes_a_byte_at_a_time(open_as, monkeypatch):
+    real_write = os.write
+    monkeypatch.setattr(
+        receipts_module.os, "write", lambda descriptor, data: real_write(descriptor, data[:1])
+    )
+    memory = open_as()
+    memory.remember([NoteInput("Beacon uses port 7070.")])
+    (receipt,) = _receipts(memory)
+    assert receipt["op"] == "remember"
+
+
+def test_a_receipt_that_cannot_be_written_returns_an_error_instead_of_notes(open_as):
+    memory = open_as()
+    memory.remember([NoteInput("Beacon uses port 7070.")])
+    memory.receipts_path.unlink()
+    memory.receipts_path.mkdir()
+    with pytest.raises(StorageError, match="could not write the receipt"):
+        memory.recall("beacon")
+    with pytest.raises(StorageError, match="memory was changed, but could not write"):
+        memory.remember([NoteInput("Beacon uses port 7071.")])

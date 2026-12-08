@@ -15,6 +15,36 @@ from memoket_kite.pipeline.extract import append_session_to_xml
 
 PathInput = str | os.PathLike[str]
 
+GOVERNED = "governed"
+"""The root attribute that marks a memory file governed by a KITE policy.
+
+The shared agent memory carries it. Only `kite` and `kite mcp` write such a
+file, because they enforce the policy on every write; the writers here refuse
+it rather than bypass that enforcement.
+"""
+
+
+def governed_write_error(path: Path) -> StorageError:
+    return StorageError(
+        f"{path} is a shared agent memory governed by a KITE policy. "
+        "Write notes with kite remember or the kite_memory tools."
+    )
+
+
+def is_governed(path: PathInput) -> bool:
+    """Whether the memory file at `path` is governed by a KITE policy.
+
+    Reads only the root tag. A file that does not parse, including one that
+    declares an encoding the parser cannot read, is left for the loader to report.
+    """
+    with open(path, "rb") as handle:
+        try:
+            for _, root in ET.iterparse(handle, events=("start",)):
+                return root.get(GOVERNED) is not None
+        except (ET.ParseError, LookupError, ValueError):
+            pass
+    return False
+
 
 def _verify_loadable(path: Path) -> None:
     """Refuse to publish an artifact the loader would reject."""
@@ -62,6 +92,8 @@ def append_session(path: Path, session: dict, facts: list[dict], vocabulary) -> 
     try:
         tree = ET.parse(path)
         root = tree.getroot()
+        if root.get(GOVERNED) is not None:
+            raise governed_write_error(path)
         timeline = root.find("timeline")
         if timeline is None:
             raise StorageError(f"memory file has no timeline: {path}")
