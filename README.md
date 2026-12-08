@@ -15,7 +15,7 @@ Today an AI agent takes whatever it wants from memory. KITE turns your conversat
 </div>
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/memoket/memoket-kite/kite-2.0-readme/assets/kite-governance-hero.png" width="100%" alt="Two panels. Today: your agents, Claude Code, Codex, Muse, Grok Bot, Antigravity and an open slot for one more, reach straight into memory, and what they send to AI providers mixes private notes, in red, with notes that are fine to share, in purple. With KITE: the kite string comes up from below and loops around the same memory; the loop is Memory governance, and the agents take only what it hands them, so only the notes that are fine to share go out.">
+  <img src="https://raw.githubusercontent.com/memoket/memoket-kite/kite-2.0-readme/assets/kite-governance-hero.png" width="100%" alt="Two panels. Today: Claude Code, Codex, Muse, Grok Bot and Antigravity each reach down into memory and grab what they like, private notes in red as well as notes that are fine to share in purple, with nothing but their own judgment in the way, and send it all on to their AI providers. With KITE: the agents no longer reach into memory; the kite string loops around it as Memory governance, which hands each agent only purple notes, so only notes that are fine to share go out.">
 </p>
 
 <a id="why"></a>
