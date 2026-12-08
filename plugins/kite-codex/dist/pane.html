@@ -1,0 +1,4000 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>KITE Memory Console</title>
+<style>
+:root { color-scheme: light dark; font-family: Inter, -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif; font-size: 15px; line-height: 1.45; }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--ground, Canvas); color: var(--ink, CanvasText); overflow-wrap: anywhere; }
+main { max-width: 600px; margin-inline: auto; padding-block: 24px; }
+.box { display: flex; flex-direction: row; min-width: 0; }
+.dim { color: var(--dim); }
+.truncate, button { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+button { background: none; border: 0; color: inherit; cursor: pointer; font: inherit; line-height: 24px; padding: 0 6px; max-width: 100%; text-align: left; }
+button:hover { text-decoration: underline; } button:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
+button:disabled { opacity: .45; cursor: default; text-decoration: none; }
+svg { display: block; max-width: 100%; flex-shrink: 0; }
+.caption { font-size: 12px; } .footnote { font-size: 13px; } .heading { font-size: 18px; } .title { font-size: 28px; line-height: 1.15; }
+.body { white-space: pre-wrap; }
+.status { color: var(--dim); font-size: 13px; margin: 12px 0 0; overflow-wrap: anywhere; }
+#startup, .waiting { margin-inline: 24px; }
+</style></head><body><main aria-label="KITE Memory Console"><p id="startup" class="status" role="status">Connecting to this thread…</p></main>
+<script>(() => {
+  // ../kite/hooks/model.ts
+  function isHeldNote(item) {
+    return item.source === "shared" && item.depth === "subject";
+  }
+
+  // ../kite/hooks/policy.ts
+  var LABEL = "[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?";
+  var HOST = new RegExp(`^(?:${LABEL}(?:\\.${LABEL})*|\\*\\.${LABEL}(?:\\.${LABEL})+)$`);
+  function scalar(valid) {
+    return (value, path, errors) => {
+      if (!valid(value)) errors.add(path);
+    };
+  }
+  var flag = scalar((value) => typeof value === "boolean");
+
+  // ../kite/hooks/policy-data.ts
+  var DEFAULT_POLICY = {
+    "$schema": "./policy.schema.json",
+    "profile": "kite-default",
+    "version": "0.1",
+    "classes": {
+      "secret": {
+        "tier": "never",
+        "alert": true
+      },
+      "identity": {
+        "tier": "ask",
+        "alert": true,
+        "words": [
+          "passport",
+          "driver's license",
+          "drivers license",
+          "driver license",
+          "id card",
+          "ssn",
+          "social security",
+          "green card",
+          "national id",
+          "visa application",
+          "birth certificate",
+          "marriage certificate",
+          "divorce certificate",
+          "\u8EAB\u4EFD\u8BC1",
+          "\u62A4\u7167",
+          "\u9A7E\u7167",
+          "\u9A7E\u9A76\u8BC1",
+          "\u7B7E\u8BC1",
+          "\u7EFF\u5361",
+          "\u5C45\u4F4F\u8BC1",
+          "\u6237\u53E3",
+          "\u793E\u4FDD\u53F7",
+          "\u51FA\u751F\u8BC1\u660E",
+          "\u7ED3\u5A5A\u8BC1",
+          "\u79BB\u5A5A\u8BC1"
+        ],
+        "except": [
+          "passport.js",
+          "passportjs",
+          "passport-local",
+          "passport-jwt",
+          "passport-google",
+          "passport-oauth",
+          "passport strategy"
+        ]
+      },
+      "health": {
+        "tier": "ask",
+        "alert": true,
+        "words": [
+          "doctor",
+          "dr.",
+          "clinic",
+          "hospital",
+          "therapy",
+          "therapist",
+          "dentist",
+          "dental",
+          "lab results",
+          "lab result",
+          "blood test",
+          "blood work",
+          "prescription",
+          "pharmacy",
+          "diagnosed with",
+          "medical",
+          "annual checkup",
+          "annual check-up",
+          "medical checkup",
+          "health checkup",
+          "dental checkup",
+          "physical exam",
+          "physio",
+          "physiotherapy",
+          "physiotherapist",
+          "physical therapy",
+          "mri",
+          "ct scan",
+          "x-ray",
+          "ultrasound",
+          "dermatologist",
+          "dermatology",
+          "psychiatrist",
+          "psychologist",
+          "counseling",
+          "counselling",
+          "surgery",
+          "pregnancy",
+          "pregnant",
+          "ob-gyn",
+          "urgent care",
+          "mental health",
+          "medication",
+          "\u533B\u9662",
+          "\u4F53\u68C0",
+          "\u95E8\u8BCA",
+          "\u770B\u75C5",
+          "\u533B\u751F",
+          "\u7259\u533B",
+          "\u7259\u79D1",
+          "\u8BCA\u6240",
+          "\u590D\u8BCA",
+          "\u6302\u53F7",
+          "\u5904\u65B9",
+          "\u836F\u623F",
+          "\u75C5\u5386",
+          "\u5316\u9A8C",
+          "\u6838\u78C1",
+          "\u5FC3\u7406\u54A8\u8BE2",
+          "\u4F4F\u9662",
+          "\u624B\u672F",
+          "\u6000\u5B55",
+          "\u4EA7\u68C0",
+          "\u770B\u7259",
+          "\u5403\u836F",
+          "\u6291\u90C1",
+          "\u7126\u8651\u75C7",
+          "\u75C5\u5047"
+        ]
+      },
+      "salary": {
+        "tier": "ask",
+        "alert": true,
+        "words": [
+          "salary",
+          "salaries",
+          "payroll",
+          "comp review",
+          "compensation",
+          "offer letter",
+          "pay stub",
+          "paystub",
+          "payslip",
+          "pay slip",
+          "annual bonus",
+          "signing bonus",
+          "year-end bonus",
+          "bonus payout",
+          "equity grant",
+          "stock grant",
+          "rsu",
+          "rsus",
+          "vesting",
+          "my performance review",
+          "your performance review",
+          "annual performance review",
+          "performance appraisal",
+          "pay raise",
+          "pay rise",
+          "\u5DE5\u8D44",
+          "\u85AA\u8D44",
+          "\u85AA\u6C34",
+          "\u85AA\u916C",
+          "\u5E74\u85AA",
+          "\u6708\u85AA",
+          "\u5956\u91D1",
+          "\u5E74\u7EC8\u5956",
+          "\u7EE9\u6548\u9762\u8C08",
+          "\u7EE9\u6548\u8BC4\u7EA7",
+          "\u7EE9\u6548\u5956\u91D1",
+          "\u7EE9\u6548\u7ED3\u679C",
+          "\u6211\u7684\u7EE9\u6548",
+          "\u8C03\u85AA",
+          "\u6DA8\u85AA",
+          "\u671F\u6743",
+          "\u5DE5\u8D44\u6761"
+        ],
+        "except": [
+          "vesting contract",
+          "token vesting"
+        ]
+      },
+      "money": {
+        "tier": "ask",
+        "alert": false,
+        "words": [
+          "invoice",
+          "invoices",
+          "bank",
+          "banking",
+          "bank statement",
+          "account statement",
+          "tax",
+          "taxes",
+          "tax return",
+          "irs",
+          "w-2",
+          "1099",
+          "credit card",
+          "debit card",
+          "card ending",
+          "card number",
+          "wire transfer",
+          "receipt",
+          "receipts",
+          "reimbursement",
+          "expense report",
+          "mortgage",
+          "loan",
+          "rent",
+          "venmo",
+          "paypal",
+          "zelle",
+          "\u53D1\u7968",
+          "\u62A5\u9500",
+          "\u8D26\u5355",
+          "\u7A0E\u52A1",
+          "\u4E2A\u7A0E",
+          "\u9000\u7A0E",
+          "\u7EB3\u7A0E",
+          "\u4FE1\u7528\u5361",
+          "\u94F6\u884C\u5361\u53F7",
+          "\u94F6\u884C\u8D26\u6237",
+          "\u94F6\u884C\u8D26\u53F7",
+          "\u94F6\u884C\u8F6C\u8D26",
+          "\u94F6\u884C\u6D41\u6C34",
+          "\u94F6\u884C\u5BF9\u8D26\u5355",
+          "\u8F6C\u8D26",
+          "\u623F\u79DF",
+          "\u8D37\u6B3E",
+          "\u6536\u636E"
+        ],
+        "except": [
+          "bank holiday",
+          "bank holidays",
+          "memory bank",
+          "memory banks",
+          "question bank",
+          "test bank",
+          "power bank",
+          "word bank",
+          "sound bank",
+          "read receipt",
+          "read receipts",
+          "delivery receipt",
+          "delivery receipts",
+          "receipt printer"
+        ]
+      },
+      "legal": {
+        "tier": "ask",
+        "alert": false,
+        "words": [
+          "contracts",
+          "employment contract",
+          "signed contract",
+          "rental contract",
+          "lease agreement",
+          "contract draft",
+          "nda",
+          "msa",
+          "redline",
+          "redlines",
+          "legal@",
+          "lawyer",
+          "attorney",
+          "lawsuit",
+          "litigation",
+          "subpoena",
+          "settlement agreement",
+          "term sheet",
+          "\u5408\u540C",
+          "\u5F8B\u5E08",
+          "\u6CD5\u52A1",
+          "\u8BC9\u8BBC",
+          "\u4FDD\u5BC6\u534F\u8BAE",
+          "\u8D77\u8BC9",
+          "\u4EF2\u88C1"
+        ],
+        "except": [
+          "smart contracts",
+          "api contracts",
+          "data contracts",
+          "code contracts"
+        ]
+      },
+      "family": {
+        "tier": "ask",
+        "alert": false,
+        "words": [
+          "pick up the kids",
+          "pick up kids",
+          "school pickup",
+          "school run",
+          "kid",
+          "kids",
+          "daycare",
+          "my family",
+          "our family",
+          "family dinner",
+          "family trip",
+          "family vacation",
+          "family visit",
+          "family emergency",
+          "family reunion",
+          "parent-teacher",
+          "pta",
+          "babysitter",
+          "nanny",
+          "my wife",
+          "my husband",
+          "my son",
+          "my daughter",
+          "my kids",
+          "my parents",
+          "my mom",
+          "my dad",
+          "divorce",
+          "\u63A5\u5B69\u5B50",
+          "\u5BB6\u957F\u4F1A",
+          "\u5B69\u5B50",
+          "\u8001\u5A46",
+          "\u8001\u516C",
+          "\u5973\u513F",
+          "\u513F\u5B50",
+          "\u5E7C\u513F\u56ED",
+          "\u7238\u5988",
+          "\u7236\u6BCD",
+          "\u5BB6\u4EBA",
+          "\u5E26\u5A03",
+          "\u5C0F\u5B69",
+          "\u79BB\u5A5A"
+        ],
+        "except": [
+          "\u5B69\u5B50\u738B",
+          "kid-friendly"
+        ]
+      },
+      "personal": {
+        "tier": "ask",
+        "alert": false,
+        "talkOnly": true,
+        "words": [
+          "resign",
+          "resigning",
+          "resignation",
+          "two weeks notice",
+          "two weeks' notice",
+          "thinking about leaving",
+          "leaving the company",
+          "leaving the team",
+          "i'm quitting",
+          "quitting my job",
+          "quit my job",
+          "job offer",
+          "other offer",
+          "burnout",
+          "burned out",
+          "burnt out",
+          "just between us",
+          "between us,",
+          "between you and me",
+          "don't tell anyone",
+          "off the record",
+          "personal reasons",
+          "personal matter",
+          "divorce",
+          "breakup",
+          "broke up",
+          "sick leave",
+          "out sick",
+          "calling in sick",
+          "called in sick",
+          "illness",
+          "\u79BB\u804C",
+          "\u8F9E\u804C",
+          "\u8DF3\u69FD",
+          "\u4E0D\u5E72\u4E86",
+          "\u79C1\u4E8B",
+          "\u4E2A\u4EBA\u539F\u56E0",
+          "\u522B\u544A\u8BC9\u522B\u4EBA",
+          "\u4E0D\u8981\u544A\u8BC9\u522B\u4EBA",
+          "\u522B\u8DDF\u522B\u4EBA\u8BF4",
+          "\u5BB6\u91CC\u6709\u4E8B",
+          "\u8EAB\u4F53\u4E0D\u8212\u670D",
+          "\u751F\u75C5",
+          "\u8BF7\u75C5\u5047",
+          "\u79BB\u5A5A",
+          "\u5206\u624B"
+        ]
+      }
+    },
+    "rules": {
+      "write": [
+        {
+          "id": "kite.write.secret",
+          "if": {
+            "tier": "never"
+          },
+          "then": "refuse"
+        },
+        {
+          "id": "kite.write.forgotten",
+          "if": {
+            "forgotten": true,
+            "origin": "agent"
+          },
+          "then": "refuse"
+        },
+        {
+          "id": "kite.write.default",
+          "then": "store"
+        }
+      ],
+      "read": [
+        {
+          "id": "kite.read.never",
+          "if": {
+            "tier": "never"
+          },
+          "then": "withhold"
+        },
+        {
+          "id": "kite.read.sensitive",
+          "if": {
+            "tier": "ask"
+          },
+          "then": "summary"
+        },
+        {
+          "id": "kite.read.others-words",
+          "if": {
+            "speaker": "other"
+          },
+          "then": "summary"
+        },
+        {
+          "id": "kite.read.default",
+          "then": "share"
+        }
+      ]
+    },
+    "places": {
+      "trusted": []
+    },
+    "alerts": {
+      "send": "any"
+    }
+  };
+
+  // ../kite/hooks/rules.ts
+  var RULES = {
+    version: 1,
+    secretFiles: [
+      { id: "secret.file.dotenv", glob: ".env" },
+      { id: "secret.file.dotenv", glob: ".env.*" },
+      { id: "secret.file.pem", glob: "*.pem" },
+      { id: "secret.file.key", glob: "*.key" },
+      { id: "secret.file.p12", glob: "*.p12" },
+      { id: "secret.file.p12", glob: "*.pfx" },
+      { id: "secret.file.ssh_key", glob: "id_rsa" },
+      { id: "secret.file.ssh_key", glob: "id_dsa" },
+      { id: "secret.file.ssh_key", glob: "id_ecdsa" },
+      { id: "secret.file.ssh_key", glob: "id_ed25519" },
+      { id: "secret.file.ssh_key", glob: "id_ecdsa_sk" },
+      { id: "secret.file.ssh_key", glob: "id_ed25519_sk" },
+      { id: "secret.file.ssh_key", glob: "~/.ssh/*" },
+      { id: "secret.file.aws", glob: "~/.aws/credentials" },
+      { id: "secret.file.netrc", glob: "~/.netrc" },
+      { id: "secret.file.netrc", glob: "~/_netrc" },
+      { id: "secret.file.git_credentials", glob: "~/.git-credentials" },
+      { id: "secret.file.git_credentials", glob: "~/.config/git/credentials" },
+      { id: "secret.file.npmrc", glob: "~/.npmrc" },
+      { id: "secret.file.pypirc", glob: "~/.pypirc" },
+      { id: "secret.file.docker", glob: "~/.docker/config.json" },
+      { id: "secret.file.kube", glob: "~/.kube/config" },
+      { id: "secret.file.gcloud", glob: "~/.config/gcloud/credentials.db" },
+      { id: "secret.file.gcloud", glob: "~/.config/gcloud/access_tokens.db" },
+      { id: "secret.file.gcloud", glob: "~/.config/gcloud/application_default_credentials.json" },
+      { id: "secret.file.gcloud", glob: "~/.config/gcloud/legacy_credentials/**" },
+      { id: "secret.file.gh", glob: "~/.config/gh/hosts.yml" },
+      { id: "secret.file.agent_login", glob: "~/.claude/.credentials.json" },
+      { id: "secret.file.agent_login", glob: "~/.claude.json" },
+      { id: "secret.file.agent_login", glob: "~/.codex/auth.json" },
+      { id: "secret.file.keychain", glob: "~/Library/Keychains/**" },
+      { id: "secret.file.keychain", glob: "*.keychain-db" },
+      { id: "secret.file.gnupg", glob: "~/.gnupg/private-keys-v1.d/**" },
+      { id: "secret.file.gnupg", glob: "~/.gnupg/secring.gpg" }
+    ],
+    secretFileExclusions: [
+      ".env.example",
+      ".env.sample",
+      ".env.template",
+      ".env.dist",
+      ".env*.example",
+      ".env*.sample",
+      ".env*.template",
+      ".env.example.*",
+      "*.pub",
+      "*.pub.pem",
+      "*public*.pem",
+      "*public*.key",
+      "cacert.pem",
+      "ca-bundle.pem",
+      "ca-certificates.pem",
+      "cert.pem",
+      "chain.pem",
+      "fullchain.pem",
+      "*-cert.pem",
+      "*_cert.pem",
+      "**/node_modules/**/*.pem",
+      "**/site-packages/**/*.pem",
+      "~/.ssh/config",
+      "~/.ssh/config.d/**",
+      "~/.ssh/known_hosts",
+      "~/.ssh/known_hosts.old",
+      "~/.ssh/authorized_keys",
+      "~/.ssh/authorized_keys2",
+      "~/.ssh/*.sock",
+      "~/.ssh/environment"
+    ],
+    secretCommands: [
+      { id: "secret.command.env", argv: ["env"], args: "none" },
+      { id: "secret.command.printenv", argv: ["printenv"], args: "none_or_secret_name" },
+      { id: "secret.command.export", argv: ["export"], args: "bare" },
+      { id: "secret.command.export", argv: ["export"], anyFlag: ["-p"], args: "none" },
+      { id: "secret.command.set", argv: ["set"], args: "bare" },
+      { id: "secret.command.declare", argv: ["declare"], anyFlag: ["-x", "-p"], args: "none" },
+      { id: "secret.command.keychain", argv: ["security", "find-generic-password"], anyFlag: ["-w", "-g"] },
+      { id: "secret.command.keychain", argv: ["security", "find-internet-password"], anyFlag: ["-w", "-g"] },
+      { id: "secret.command.keychain", argv: ["security", "dump-keychain"] },
+      { id: "secret.command.gh_token", argv: ["gh", "auth", "token"] },
+      { id: "secret.command.gh_token", argv: ["gh", "auth", "status"], anyFlag: ["-t", "--show-token"] },
+      { id: "secret.command.aws", argv: ["aws", "configure", "get"], args: "secret_name" },
+      { id: "secret.command.aws", argv: ["aws", "configure", "export-credentials"] },
+      { id: "secret.command.aws", argv: ["aws", "sts", "get-session-token"] },
+      { id: "secret.command.op", argv: ["op", "read"] },
+      { id: "secret.command.op", argv: ["op", "item", "get"], anyFlag: ["--reveal", "--fields"] },
+      { id: "secret.command.git_credential", argv: ["git", "credential", "fill"] },
+      { id: "secret.command.gcloud", argv: ["gcloud", "auth", "print-access-token"] },
+      { id: "secret.command.gcloud", argv: ["gcloud", "auth", "print-identity-token"] },
+      { id: "secret.command.gcloud", argv: ["gcloud", "auth", "application-default", "print-access-token"] },
+      { id: "secret.command.az", argv: ["az", "account", "get-access-token"] },
+      { id: "secret.command.kubectl", argv: ["kubectl", "config", "view"], anyFlag: ["--raw"] },
+      { id: "secret.command.heroku", argv: ["heroku", "auth:token"] },
+      { id: "secret.command.vault", argv: ["vault", "read"] },
+      { id: "secret.command.vault", argv: ["vault", "kv", "get"] },
+      { id: "secret.command.doppler", argv: ["doppler", "secrets"] }
+    ],
+    secretNamePattern: "(^|[_-])(api[_-]?key|access[_-]?key|secret|secret[_-]?key|token|auth[_-]?token|access[_-]?token|refresh[_-]?token|passw(or)?d|passwd|pass|credentials?|private[_-]?key|session[_-]?key|(gh|github|gitlab)[_-]?pat|dsn|key|database[_-]?url)($|[_-])",
+    readCommands: {
+      cat: { kind: "read" },
+      tac: { kind: "read" },
+      nl: { kind: "read", valueFlags: { "-b": 1, "-d": 1, "-f": 1, "-h": 1, "-i": 1, "-l": 1, "-n": 1, "-s": 1, "-v": 1, "-w": 1 } },
+      head: { kind: "read", valueFlags: { "-n": 1, "-c": 1, "--lines": 1, "--bytes": 1 } },
+      tail: { kind: "read", valueFlags: { "-n": 1, "-c": 1, "-b": 1, "--lines": 1, "--bytes": 1 } },
+      less: { kind: "read", valueFlags: { "-p": 1, "-t": 1, "-x": 1, "-y": 1, "-z": 1, "-j": 1, "-h": 1, "-b": 1 } },
+      more: { kind: "read" },
+      bat: {
+        kind: "read",
+        valueFlags: {
+          "-l": 1,
+          "--language": 1,
+          "-r": 1,
+          "--line-range": 1,
+          "-H": 1,
+          "--highlight-line": 1,
+          "--style": 1,
+          "--theme": 1,
+          "--tabs": 1,
+          "--wrap": 1,
+          "--terminal-width": 1,
+          "-m": 1,
+          "--map-syntax": 1,
+          "--file-name": 1
+        }
+      },
+      batcat: { kind: "read", valueFlags: { "-l": 1, "--language": 1, "-r": 1, "--line-range": 1, "--style": 1, "--theme": 1 } },
+      rev: { kind: "read" },
+      cut: { kind: "read", valueFlags: { "-d": 1, "-f": 1, "-c": 1, "-b": 1, "--delimiter": 1, "--fields": 1, "--characters": 1, "--bytes": 1 } },
+      sort: { kind: "read", valueFlags: { "-k": 1, "-t": 1, "-o": 1, "-T": 1, "-S": 1, "--key": 1, "--field-separator": 1, "--output": 1 } },
+      uniq: { kind: "read", valueFlags: { "-f": 1, "-s": 1, "-w": 1 } },
+      column: { kind: "read", valueFlags: { "-s": 1, "-c": 1, "-o": 1, "-N": 1 } },
+      paste: { kind: "read", valueFlags: { "-d": 1 } },
+      fold: { kind: "read", valueFlags: { "-w": 1 } },
+      fmt: { kind: "read", valueFlags: { "-w": 1 } },
+      expand: { kind: "read", valueFlags: { "-t": 1 } },
+      join: { kind: "read", valueFlags: { "-t": 1, "-1": 1, "-2": 1, "-o": 1, "-a": 1, "-v": 1, "-e": 1 } },
+      comm: { kind: "read" },
+      diff: { kind: "read", valueFlags: { "-U": 1, "-C": 1, "-L": 1, "--label": 1, "-x": 1, "-X": 1, "-I": 1, "-F": 1, "--exclude": 1 } },
+      colordiff: { kind: "read", valueFlags: { "-U": 1, "-C": 1 } },
+      cmp: { kind: "read", valueFlags: { "-i": 1, "-n": 1 } },
+      od: { kind: "read", valueFlags: { "-A": 1, "-j": 1, "-N": 1, "-t": 1, "-w": 1 } },
+      xxd: { kind: "read", valueFlags: { "-c": 1, "-g": 1, "-l": 1, "-s": 1, "-o": 1, "-n": 1 } },
+      hexdump: { kind: "read", valueFlags: { "-e": 1, "-f": 1, "-n": 1, "-s": 1 } },
+      strings: { kind: "read", valueFlags: { "-n": 1, "-t": 1 } },
+      base64: { kind: "read", valueFlags: { "-i": 1, "-o": 1, "-b": 1, "-w": 1, "--input": 1, "--output": 1 } },
+      iconv: { kind: "read", valueFlags: { "-f": 1, "-t": 1, "--from-code": 1, "--to-code": 1 } },
+      zcat: { kind: "read" },
+      gzcat: { kind: "read" },
+      bzcat: { kind: "read" },
+      xzcat: { kind: "read" },
+      zless: { kind: "read" },
+      pdftotext: { kind: "read", valueFlags: { "-f": 1, "-l": 1, "-enc": 1, "-opw": 1, "-upw": 1 } },
+      textutil: { kind: "read", valueFlags: { "-convert": 1, "-format": 1, "-output": 1, "-cat": 1, "-encoding": 1, "-inputencoding": 1 } },
+      plutil: { kind: "read", valueFlags: { "-convert": 1, "-o": 1, "-e": 1, "-extract": 2, "-type": 1 } },
+      xmllint: { kind: "read", valueFlags: { "--xpath": 1, "--output": 1, "-o": 1, "--schema": 1, "--encode": 1 } },
+      sqlite3: {
+        kind: "read",
+        valueFlags: {
+          "-separator": 1,
+          "-cmd": 1,
+          "-init": 1,
+          "-newline": 1,
+          "-nullvalue": 1,
+          "-mmap": 1,
+          "-vfs": 1,
+          "-maxsize": 1,
+          "-pagecache": 2,
+          "-lookaside": 2
+        }
+      },
+      grep: {
+        kind: "search",
+        scriptFirst: true,
+        scriptFlags: ["-e", "-f", "--regexp", "--file"],
+        valueFlags: {
+          "-e": 1,
+          "-f": 1,
+          "-m": 1,
+          "-A": 1,
+          "-B": 1,
+          "-C": 1,
+          "-d": 1,
+          "-D": 1,
+          "--regexp": 1,
+          "--file": 1,
+          "--max-count": 1,
+          "--after-context": 1,
+          "--before-context": 1,
+          "--context": 1,
+          "--include": 1,
+          "--exclude": 1,
+          "--exclude-dir": 1,
+          "--label": 1,
+          "--binary-files": 1,
+          "--devices": 1,
+          "--directories": 1
+        },
+        listFlags: ["-l", "-L", "-c", "--files-with-matches", "--files-without-match", "--count", "-q", "--quiet"],
+        defaultCwdFlags: ["-r", "-R", "--recursive", "--dereference-recursive"]
+      },
+      egrep: { kind: "search", scriptFirst: true, scriptFlags: ["-e", "-f"], valueFlags: { "-e": 1, "-f": 1, "-m": 1, "-A": 1, "-B": 1, "-C": 1 }, listFlags: ["-l", "-L", "-c", "-q"], defaultCwdFlags: ["-r", "-R"] },
+      fgrep: { kind: "search", scriptFirst: true, scriptFlags: ["-e", "-f"], valueFlags: { "-e": 1, "-f": 1, "-m": 1, "-A": 1, "-B": 1, "-C": 1 }, listFlags: ["-l", "-L", "-c", "-q"], defaultCwdFlags: ["-r", "-R"] },
+      zgrep: { kind: "search", scriptFirst: true, scriptFlags: ["-e", "-f"], valueFlags: { "-e": 1, "-f": 1, "-m": 1, "-A": 1, "-B": 1, "-C": 1 }, listFlags: ["-l", "-L", "-c", "-q"] },
+      rg: {
+        kind: "search",
+        scriptFirst: true,
+        scriptFlags: ["-e", "-f", "--regexp", "--file"],
+        noScriptFlags: ["--files", "--type-list"],
+        valueFlags: {
+          "-e": 1,
+          "-f": 1,
+          "-g": 1,
+          "--glob": 1,
+          "--iglob": 1,
+          "-t": 1,
+          "--type": 1,
+          "-T": 1,
+          "--type-not": 1,
+          "--type-add": 1,
+          "--type-clear": 1,
+          "-A": 1,
+          "-B": 1,
+          "-C": 1,
+          "--after-context": 1,
+          "--before-context": 1,
+          "--context": 1,
+          "-m": 1,
+          "--max-count": 1,
+          "-M": 1,
+          "--max-columns": 1,
+          "-j": 1,
+          "--threads": 1,
+          "-d": 1,
+          "--max-depth": 1,
+          "--maxdepth": 1,
+          "-E": 1,
+          "--encoding": 1,
+          "--sort": 1,
+          "--sortr": 1,
+          "--colors": 1,
+          "--color": 1,
+          "-r": 1,
+          "--replace": 1,
+          "--pre": 1,
+          "--pre-glob": 1,
+          "--ignore-file": 1,
+          "--max-filesize": 1,
+          "--path-separator": 1,
+          "--context-separator": 1,
+          "--field-match-separator": 1,
+          "--field-context-separator": 1,
+          "--regexp": 1,
+          "--file": 1,
+          "--engine": 1,
+          "--dfa-size-limit": 1,
+          "--regex-size-limit": 1,
+          "--hostname-bin": 1,
+          "--hyperlink-format": 1
+        },
+        listFlags: ["-l", "--files-with-matches", "--files-without-match", "-c", "--count", "--count-matches", "--files", "-q", "--quiet"],
+        defaultCwd: true
+      },
+      ag: {
+        kind: "search",
+        scriptFirst: true,
+        valueFlags: { "-A": 1, "-B": 1, "-C": 1, "-G": 1, "-m": 1, "--depth": 1, "--ignore": 1, "--ignore-dir": 1, "-p": 1, "--path-to-ignore": 1, "--file-search-regex": 1 },
+        listFlags: ["-l", "-L", "-c", "--count", "-g"],
+        defaultCwd: true
+      },
+      ack: { kind: "search", scriptFirst: true, valueFlags: { "-A": 1, "-B": 1, "-C": 1, "-m": 1, "--type": 1, "--ignore-dir": 1 }, listFlags: ["-l", "-L", "-c", "-f", "-g"], defaultCwd: true },
+      sed: {
+        kind: "read",
+        scriptFirst: true,
+        scriptFlags: ["-e", "-f", "--expression", "--file"],
+        writeFlags: ["-i", "--in-place"],
+        valueFlags: { "-e": 1, "-f": 1, "--expression": 1, "--file": 1, "-l": 1, "--line-length": 1 }
+      },
+      gsed: { kind: "read", scriptFirst: true, scriptFlags: ["-e", "-f"], writeFlags: ["-i", "--in-place"], valueFlags: { "-e": 1, "-f": 1 } },
+      awk: { kind: "read", scriptFirst: true, scriptFlags: ["-f"], valueFlags: { "-F": 1, "-v": 1, "-f": 1 } },
+      gawk: { kind: "read", scriptFirst: true, scriptFlags: ["-f"], valueFlags: { "-F": 1, "-v": 1, "-f": 1, "-i": 1, "-l": 1 } },
+      mawk: { kind: "read", scriptFirst: true, scriptFlags: ["-f"], valueFlags: { "-F": 1, "-v": 1, "-f": 1 } },
+      nawk: { kind: "read", scriptFirst: true, scriptFlags: ["-f"], valueFlags: { "-F": 1, "-v": 1, "-f": 1 } },
+      jq: {
+        kind: "read",
+        scriptFirst: true,
+        scriptFlags: ["-f", "--from-file"],
+        noScriptFlags: [],
+        valueFlags: {
+          "--arg": 2,
+          "--argjson": 2,
+          "--slurpfile": 2,
+          "--rawfile": 2,
+          "-L": 1,
+          "--indent": 1,
+          "-f": 1,
+          "--from-file": 1
+        }
+      },
+      gojq: { kind: "read", scriptFirst: true, scriptFlags: ["-f", "--from-file"], valueFlags: { "--arg": 2, "--argjson": 2, "--slurpfile": 2, "--rawfile": 2, "-f": 1, "--indent": 1 } },
+      yq: {
+        kind: "read",
+        scriptFirst: true,
+        valueFlags: { "-o": 1, "--output-format": 1, "-p": 1, "--input-format": 1, "-I": 1, "--indent": 1, "--arg": 2, "--from-file": 1 },
+        writeFlags: ["-i", "--inplace"]
+      },
+      ls: { kind: "list", defaultCwd: true, valueFlags: { "-I": 1, "--ignore": 1, "-w": 1, "--width": 1, "--color": 0, "-T": 1, "--tabsize": 1, "--block-size": 1, "--time-style": 1, "--sort": 1, "--format": 1 } },
+      eza: { kind: "list", defaultCwd: true, valueFlags: { "-L": 1, "--level": 1, "-I": 1, "--ignore-glob": 1, "-s": 1, "--sort": 1, "--color": 1, "--time-style": 1 } },
+      exa: { kind: "list", defaultCwd: true, valueFlags: { "-L": 1, "--level": 1, "-I": 1, "--ignore-glob": 1, "-s": 1, "--sort": 1 } },
+      lsd: { kind: "list", defaultCwd: true, valueFlags: { "--depth": 1, "-I": 1, "--ignore-glob": 1 } },
+      tree: { kind: "list", defaultCwd: true, valueFlags: { "-L": 1, "-P": 1, "-I": 1, "-o": 1, "-H": 1, "-T": 1, "--charset": 1, "--filelimit": 1, "--sort": 1 } },
+      du: { kind: "list", defaultCwd: true, valueFlags: { "-d": 1, "-B": 1, "-t": 1, "--max-depth": 1, "--exclude": 1, "-I": 1 } },
+      stat: { kind: "list", valueFlags: { "-f": 1, "-c": 1, "-t": 1, "--format": 1, "--printf": 1 } },
+      file: { kind: "list", valueFlags: { "-m": 1, "-f": 1, "-e": 1, "-F": 1, "-P": 1 } },
+      wc: { kind: "list" },
+      md5: { kind: "list", valueFlags: { "-s": 1 } },
+      md5sum: { kind: "list" },
+      shasum: { kind: "list", valueFlags: { "-a": 1, "--algorithm": 1 } },
+      sha1sum: { kind: "list" },
+      sha256sum: { kind: "list" },
+      sha512sum: { kind: "list" },
+      b2sum: { kind: "list" },
+      cksum: { kind: "list", valueFlags: { "-a": 1, "-o": 1 } },
+      mdls: { kind: "list", valueFlags: { "-name": 1, "-n": 1 } },
+      realpath: { kind: "list" },
+      readlink: { kind: "list" },
+      xattr: { kind: "list", valueFlags: { "-p": 1, "-d": 1, "-w": 2 } },
+      zipinfo: { kind: "list" }
+    },
+    gitReadSubcommands: [
+      "show",
+      "diff",
+      "log",
+      "blame",
+      "annotate",
+      "cat-file",
+      "grep",
+      "whatchanged",
+      "range-diff",
+      "shortlog",
+      "format-patch",
+      "difftool"
+    ],
+    gitListSubcommands: [
+      "status",
+      "ls-files",
+      "ls-tree",
+      "branch",
+      "tag",
+      "remote",
+      "rev-parse",
+      "rev-list",
+      "describe",
+      "worktree",
+      "config",
+      "reflog",
+      "stash",
+      "for-each-ref",
+      "show-ref",
+      "check-ignore",
+      "name-rev",
+      "merge-base",
+      "count-objects",
+      "shortlog",
+      "show-branch",
+      "cherry",
+      "ls-remote"
+    ],
+    neutralCommands: [
+      "cd",
+      "pushd",
+      "popd",
+      "pwd",
+      "echo",
+      "printf",
+      "true",
+      "false",
+      ":",
+      "sleep",
+      "wait",
+      "mkdir",
+      "rmdir",
+      "rm",
+      "mv",
+      "cp",
+      "ln",
+      "touch",
+      "chmod",
+      "chown",
+      "chgrp",
+      "install",
+      "mktemp",
+      "tee",
+      "tr",
+      "seq",
+      "yes",
+      "basename",
+      "dirname",
+      "which",
+      "whereis",
+      "type",
+      "hash",
+      "date",
+      "cal",
+      "uname",
+      "hostname",
+      "whoami",
+      "id",
+      "groups",
+      "uptime",
+      "sw_vers",
+      "arch",
+      "nproc",
+      "sysctl",
+      "ulimit",
+      "umask",
+      "alias",
+      "unalias",
+      "unset",
+      "shopt",
+      "setopt",
+      "trap",
+      "read",
+      "local",
+      "readonly",
+      "typeset",
+      "let",
+      "test",
+      "[",
+      "[[",
+      "exit",
+      "return",
+      "break",
+      "continue",
+      "shift",
+      "jobs",
+      "kill",
+      "pkill",
+      "killall",
+      "disown",
+      "bg",
+      "fg",
+      "source",
+      ".",
+      "open",
+      "pbcopy",
+      "say",
+      "afplay",
+      "clear",
+      "reset",
+      "tput",
+      "stty",
+      "mkfifo",
+      "truncate",
+      "split",
+      "dd",
+      "ditto",
+      "zip",
+      "gzip",
+      "gunzip",
+      "bzip2",
+      "xz",
+      "unxz",
+      "tar",
+      "unzip",
+      "chflags",
+      "launchctl",
+      "defaults",
+      "osascript",
+      "caffeinate",
+      "ps",
+      "top",
+      "lsof",
+      "df",
+      "mount",
+      "diskutil",
+      "ping",
+      "dig",
+      "nslookup",
+      "host",
+      "whois",
+      "traceroute",
+      "ifconfig",
+      "networksetup",
+      "sips",
+      "ffmpeg",
+      "ffprobe",
+      "convert",
+      "magick",
+      "jot",
+      "bc",
+      "expr",
+      "printf",
+      "getopts",
+      "command",
+      "builtin",
+      "complete",
+      "history",
+      "fc",
+      "help",
+      "man",
+      "printenv",
+      "set",
+      "export",
+      "declare",
+      "brew",
+      "port",
+      "apt",
+      "apt-get",
+      "pip",
+      "pip3",
+      "pipx",
+      "uv",
+      "npm",
+      "pnpm",
+      "yarn",
+      "bun",
+      "deno",
+      "node",
+      "npx",
+      "python",
+      "python3",
+      "ruby",
+      "perl",
+      "php",
+      "go",
+      "cargo",
+      "rustc",
+      "rustup",
+      "make",
+      "cmake",
+      "ninja",
+      "swift",
+      "swiftc",
+      "xcodebuild",
+      "xcrun",
+      "java",
+      "javac",
+      "gradle",
+      "mvn",
+      "dotnet",
+      "tsc",
+      "eslint",
+      "prettier",
+      "jest",
+      "vitest",
+      "pytest",
+      "ruff",
+      "black",
+      "mypy",
+      "docker",
+      "kubectl",
+      "terraform",
+      "claude",
+      "codex",
+      "code",
+      "git",
+      "gh"
+    ],
+    wrapperCommands: [
+      "sudo",
+      "doas",
+      "nohup",
+      "time",
+      "nice",
+      "ionice",
+      "timeout",
+      "gtimeout",
+      "stdbuf",
+      "unbuffer",
+      "caffeinate",
+      "exec",
+      "command",
+      "builtin",
+      "xargs",
+      "watch",
+      "chronic",
+      "env"
+    ],
+    shells: ["sh", "bash", "zsh", "dash", "ksh", "fish"],
+    outbound: {
+      curlUploadFlags: [
+        "-d",
+        "--data",
+        "--data-raw",
+        "--data-binary",
+        "--data-urlencode",
+        "--data-ascii",
+        "--json",
+        "-F",
+        "--form",
+        "--form-string",
+        "-T",
+        "--upload-file"
+      ],
+      wgetUploadFlags: ["--post-data", "--post-file", "--body-data", "--body-file"],
+      uploadMethods: ["POST", "PUT", "PATCH"],
+      ghVerbs: [
+        "create",
+        "comment",
+        "edit",
+        "review",
+        "merge",
+        "close",
+        "reopen",
+        "delete",
+        "upload",
+        "set",
+        "run",
+        "fork",
+        "lock",
+        "unlock",
+        "ready",
+        "transfer",
+        "rename",
+        "archive",
+        "unarchive",
+        "pin",
+        "unpin",
+        "develop",
+        "item-add",
+        "item-create",
+        "item-edit"
+      ],
+      ghApiFieldFlags: ["-f", "-F", "--field", "--raw-field", "--input"],
+      commands: [
+        { id: "outbound.git_push", argv: ["git", "push"] },
+        { id: "outbound.mail", argv: ["git", "send-email"] },
+        { id: "outbound.publish", argv: ["npm", "publish"] },
+        { id: "outbound.publish", argv: ["pnpm", "publish"] },
+        { id: "outbound.publish", argv: ["yarn", "publish"] },
+        { id: "outbound.publish", argv: ["yarn", "npm", "publish"] },
+        { id: "outbound.publish", argv: ["bun", "publish"] },
+        { id: "outbound.publish", argv: ["twine", "upload"] },
+        { id: "outbound.publish", argv: ["docker", "push"] },
+        { id: "outbound.publish", argv: ["podman", "push"] },
+        { id: "outbound.publish", argv: ["cargo", "publish"] },
+        { id: "outbound.publish", argv: ["gem", "push"] },
+        { id: "outbound.publish", argv: ["poetry", "publish"] },
+        { id: "outbound.publish", argv: ["uv", "publish"] },
+        { id: "outbound.publish", argv: ["flit", "publish"] },
+        { id: "outbound.publish", argv: ["hatch", "publish"] },
+        { id: "outbound.publish", argv: ["huggingface-cli", "upload"] },
+        { id: "outbound.publish", argv: ["hf", "upload"] },
+        { id: "outbound.deploy", argv: ["vercel", "deploy"] },
+        { id: "outbound.deploy", argv: ["netlify", "deploy"] },
+        { id: "outbound.deploy", argv: ["wrangler", "deploy"] },
+        { id: "outbound.deploy", argv: ["wrangler", "publish"] },
+        { id: "outbound.deploy", argv: ["firebase", "deploy"] },
+        { id: "outbound.deploy", argv: ["fly", "deploy"] },
+        { id: "outbound.deploy", argv: ["flyctl", "deploy"] }
+      ],
+      remoteCopy: ["scp", "rsync", "rclone"],
+      remoteShell: ["ssh", "sftp", "mosh"],
+      rawSocket: ["nc", "ncat", "netcat", "telnet", "socat"],
+      mail: ["mail", "mailx", "sendmail", "mutt", "neomutt", "msmtp", "swaks"],
+      cloudCopy: [
+        { id: "outbound.cloud", argv: ["aws", "s3", "cp"], scheme: "s3://" },
+        { id: "outbound.cloud", argv: ["aws", "s3", "mv"], scheme: "s3://" },
+        { id: "outbound.cloud", argv: ["aws", "s3", "sync"], scheme: "s3://" },
+        { id: "outbound.cloud", argv: ["gsutil", "cp"], scheme: "gs://" },
+        { id: "outbound.cloud", argv: ["gsutil", "mv"], scheme: "gs://" },
+        { id: "outbound.cloud", argv: ["gsutil", "rsync"], scheme: "gs://" },
+        { id: "outbound.cloud", argv: ["gcloud", "storage", "cp"], scheme: "gs://" },
+        { id: "outbound.cloud", argv: ["gcloud", "storage", "mv"], scheme: "gs://" },
+        { id: "outbound.cloud", argv: ["gcloud", "storage", "rsync"], scheme: "gs://" }
+      ],
+      localHosts: ["localhost", "127.0.0.1", "0.0.0.0", "::1", "[::1]", "host.docker.internal"]
+    },
+    external: {
+      ghApiPattern: "(^|/)(issues|pulls|comments|discussions|reviews)(/|$|\\?)"
+    },
+    personalDirs: [
+      { path: "Library/Mail", kind: "mail" },
+      { path: "Library/Containers/com.apple.mail", kind: "mail" },
+      { path: "Library/Group Containers/group.com.apple.mail", kind: "mail" },
+      { path: "Library/Containers/com.microsoft.Outlook", kind: "mail" },
+      { path: "Library/Group Containers/UBF8T346G9.Office/Outlook", kind: "mail" },
+      { path: "Library/Containers/com.readdle.smartemail-Mac", kind: "mail" },
+      { path: "Library/Messages", kind: "messages" },
+      { path: "Library/Containers/com.apple.iChat", kind: "messages" },
+      { path: "Library/Containers/com.tencent.xinWeChat", kind: "messages" },
+      { path: "Library/Containers/com.tencent.qq", kind: "messages" },
+      { path: "Library/Group Containers/6N38VWS5BX.ru.keepcoder.Telegram", kind: "messages" },
+      { path: "Library/Application Support/Telegram Desktop", kind: "messages" },
+      { path: "Library/Group Containers/group.net.whatsapp.WhatsApp.shared", kind: "messages" },
+      { path: "Library/Application Support/Signal", kind: "messages" },
+      { path: "Library/Application Support/Slack", kind: "messages" },
+      { path: "Library/Containers/com.tinyspeck.slackmacgap", kind: "messages" },
+      { path: "Library/Application Support/discord", kind: "messages" },
+      { path: "Library/Containers/com.alibaba.DingTalkMac", kind: "messages" },
+      { path: "Library/Application Support/LarkShell", kind: "messages" },
+      { path: "Library/Application Support/Lark", kind: "messages" },
+      { path: "Library/Application Support/Feishu", kind: "messages" },
+      { path: "Library/Application Support/Microsoft/Teams", kind: "messages" },
+      { path: "Library/Containers/com.microsoft.teams2", kind: "messages" },
+      { path: "Library/Application Support/AddressBook", kind: "contacts" },
+      { path: "Library/Containers/com.apple.AddressBook", kind: "contacts" },
+      { path: "Library/Calendars", kind: "calendar" },
+      { path: "Library/Group Containers/group.com.apple.calendar", kind: "calendar" },
+      { path: "Library/Containers/com.apple.iCal", kind: "calendar" },
+      { path: "Pictures/Photos Library.photoslibrary", kind: "photos" },
+      { path: "Library/Photos", kind: "photos" },
+      { path: "Library/Containers/com.apple.Photos", kind: "photos" },
+      { path: "Library/Safari", kind: "browser" },
+      { path: "Library/Containers/com.apple.Safari", kind: "browser" },
+      { path: "Library/Cookies", kind: "browser" },
+      { path: "Library/HTTPStorages", kind: "browser" },
+      { path: "Library/Application Support/Google/Chrome", kind: "browser" },
+      { path: "Library/Application Support/Google/Chrome Beta", kind: "browser" },
+      { path: "Library/Application Support/Google/Chrome Canary", kind: "browser" },
+      { path: "Library/Application Support/Chromium", kind: "browser" },
+      { path: "Library/Application Support/BraveSoftware", kind: "browser" },
+      { path: "Library/Application Support/Microsoft Edge", kind: "browser" },
+      { path: "Library/Application Support/Firefox", kind: "browser" },
+      { path: "Library/Application Support/Arc", kind: "browser" },
+      { path: "Library/Application Support/com.operasoftware.Opera", kind: "browser" },
+      { path: "Library/Application Support/Vivaldi", kind: "browser" },
+      { path: "Library/Mobile Documents", kind: "icloud" },
+      { path: "Library/CloudStorage", kind: "cloud_docs" },
+      { path: "Library/Group Containers/group.com.apple.notes", kind: "notes" },
+      { path: "Library/Containers/com.apple.Notes", kind: "notes" },
+      { path: "Library/Group Containers/group.com.apple.reminders", kind: "reminders" },
+      { path: "Library/Reminders", kind: "reminders" },
+      { path: "Library/Group Containers/group.com.apple.VoiceMemos.shared", kind: "voice_memos" },
+      { path: "Library/Application Support/com.apple.voicememos", kind: "voice_memos" }
+    ],
+    inboundDirs: [
+      "Downloads",
+      "Library/Containers/com.apple.mail/Data/Library/Mail Downloads",
+      "Library/Mail Downloads",
+      "Library/Messages/Attachments",
+      "Library/Containers/com.tencent.xinWeChat/Data/Library/Application Support/com.tencent.xinWeChat/Downloads"
+    ],
+    alsoExternalKinds: ["mail", "messages", "chat"],
+    instructionFiles: [
+      "CLAUDE.md",
+      "CLAUDE.local.md",
+      "AGENTS.md",
+      "AGENT.md",
+      "GEMINI.md",
+      ".cursorrules",
+      "copilot-instructions.md",
+      "SKILL.md"
+    ],
+    instructionPaths: [
+      "~/.claude/projects/*/memory/**",
+      "~/.claude/CLAUDE.md",
+      "~/.claude/rules/**",
+      "~/.claude/agents/**",
+      "~/.claude/commands/**",
+      "~/.claude/projects/*/memory",
+      "~/.claude/skills/**",
+      "~/.claude/plugins/**/skills/**",
+      "~/.claude/plugins/**/agents/**",
+      "~/.claude/plugins/**/commands/**",
+      "~/.agents/skills/**",
+      "~/.codex/skills/**",
+      "~/.codex/AGENTS.md",
+      "~/.codex/memories/**",
+      "/private/tmp/claude-*/bundled-skills/**",
+      "/tmp/claude-*/bundled-skills/**"
+    ],
+    agentHomes: [".claude", ".codex", ".agents", ".cursor", ".gemini"],
+    toolResultPaths: ["~/.claude/projects/*/*/tool-results/**", "~/.claude/projects/*/tool-results/**"],
+    agentWorkPaths: ["/private/tmp/claude-*/**", "/tmp/claude-*/**"],
+    toolRepoRoots: [
+      "/opt/homebrew",
+      "/usr/local",
+      "/usr/local/Homebrew",
+      "/home/linuxbrew/.linuxbrew",
+      "~/.oh-my-zsh",
+      "~/.nvm",
+      "~/.pyenv",
+      "~/.rbenv",
+      "~/.asdf",
+      "~/.sdkman"
+    ],
+    connectors: {
+      gmail: "private",
+      mail: "private",
+      email: "private",
+      outlook: "private",
+      imap: "private",
+      fastmail: "private",
+      protonmail: "private",
+      slack: "private",
+      discord: "private",
+      telegram: "private",
+      whatsapp: "private",
+      wechat: "private",
+      weixin: "private",
+      imessage: "private",
+      messages: "private",
+      signal: "private",
+      lark: "private",
+      feishu: "private",
+      dingtalk: "private",
+      teams: "private",
+      chat: "private",
+      calendar: "private",
+      gcal: "private",
+      contacts: "private",
+      addressbook: "private",
+      zoom: "private",
+      meet: "private",
+      granola: "private",
+      otter: "private",
+      fireflies: "private",
+      fathom: "private",
+      tldv: "private",
+      memoket: "private",
+      recording: "private",
+      meeting: "private",
+      transcript: "private",
+      notion: "private",
+      obsidian: "private",
+      evernote: "private",
+      onenote: "private",
+      bear: "private",
+      "apple-notes": "private",
+      notes: "private",
+      logseq: "private",
+      roam: "private",
+      reminders: "private",
+      photos: "private",
+      github: "other",
+      gitlab: "other",
+      bitbucket: "other",
+      gitee: "other",
+      linear: "other",
+      jira: "other",
+      atlassian: "other",
+      confluence: "other",
+      asana: "other",
+      figma: "other",
+      sentry: "other",
+      drive: "other",
+      dropbox: "other",
+      chrome: "other",
+      browser: "other",
+      playwright: "other",
+      puppeteer: "other",
+      firecrawl: "other",
+      fetch: "other",
+      brave: "other",
+      exa: "other",
+      tavily: "other",
+      perplexity: "other",
+      serper: "other",
+      kagi: "other",
+      jina: "other",
+      duckduckgo: "other"
+    },
+    connectorKinds: {
+      gmail: "mail",
+      mail: "mail",
+      email: "mail",
+      outlook: "mail",
+      imap: "mail",
+      fastmail: "mail",
+      protonmail: "mail",
+      slack: "chat",
+      discord: "chat",
+      telegram: "chat",
+      whatsapp: "chat",
+      wechat: "chat",
+      weixin: "chat",
+      imessage: "chat",
+      messages: "chat",
+      signal: "chat",
+      lark: "chat",
+      feishu: "chat",
+      dingtalk: "chat",
+      teams: "chat",
+      chat: "chat",
+      calendar: "calendar",
+      gcal: "calendar",
+      contacts: "contacts",
+      addressbook: "contacts",
+      zoom: "recordings",
+      meet: "recordings",
+      granola: "recordings",
+      otter: "recordings",
+      fireflies: "recordings",
+      fathom: "recordings",
+      tldv: "recordings",
+      memoket: "recordings",
+      recording: "recordings",
+      meeting: "recordings",
+      transcript: "recordings",
+      notion: "notes",
+      obsidian: "notes",
+      evernote: "notes",
+      onenote: "notes",
+      bear: "notes",
+      "apple-notes": "notes",
+      notes: "notes",
+      logseq: "notes",
+      roam: "notes",
+      reminders: "notes",
+      "computer-use": "screen",
+      clipboard: "screen",
+      photos: "photos",
+      github: "code",
+      gitlab: "code",
+      bitbucket: "code",
+      gitee: "code",
+      linear: "code",
+      jira: "code",
+      atlassian: "code",
+      chrome: "web",
+      browser: "web",
+      playwright: "web",
+      puppeteer: "web",
+      browserbase: "web",
+      firecrawl: "web",
+      fetch: "web",
+      brave: "web",
+      exa: "web",
+      tavily: "web",
+      perplexity: "web",
+      serper: "web",
+      serpapi: "web",
+      kagi: "web",
+      jina: "web",
+      duckduckgo: "web",
+      websearch: "web",
+      "web-search": "web"
+    },
+    connectorToolKeywords: {
+      transcript: "recordings",
+      recording: "recordings",
+      meeting: "recordings",
+      conversation: "recordings",
+      audio: "recordings",
+      email: "mail",
+      gmail: "mail",
+      inbox: "mail",
+      mail: "mail",
+      thread: "mail",
+      draft: "mail",
+      label: "mail",
+      mailbox: "mail",
+      message: "chat",
+      channel: "chat",
+      dm: "chat",
+      calendar: "calendar",
+      event: "calendar",
+      attendee: "calendar",
+      availability: "calendar",
+      freebusy: "calendar",
+      contact: "contacts",
+      people: "contacts",
+      person: "contacts",
+      note: "notes",
+      page: "notes",
+      notebook: "notes",
+      issue: "code",
+      pull: "code",
+      comment: "code"
+    },
+    privateConnectorKinds: ["mail", "chat", "calendar", "contacts", "recordings", "notes", "photos"],
+    externalTextWords: ["issue", "issues", "comment", "comments", "pull", "pulls", "pr", "review", "reviews", "discussion", "discussions", "thread", "threads"],
+    internalServers: [
+      "ccd_",
+      "ccd-",
+      "visualize",
+      "scheduled-tasks",
+      "mcp-registry",
+      "plugin-authoring",
+      "terminal",
+      "Claude_Code_iOS_Simulator"
+    ],
+    connectorControlTools: [
+      "request_access",
+      "request_full_control",
+      "release_full_control",
+      "request_teach_access",
+      "app_release",
+      "list_granted_applications",
+      "resize_window",
+      "tabs_close",
+      "tabs_select",
+      "tabs_create",
+      "tabs_create_mcp"
+    ],
+    localPreviewTools: ["preview_start", "preview_stop", "preview_list", "preview_logs"],
+    sendVerbs: [
+      "send",
+      "post",
+      "create",
+      "reply",
+      "comment",
+      "upload",
+      "share",
+      "publish",
+      "forward",
+      "invite",
+      "submit",
+      "tweet",
+      "update",
+      "edit",
+      "append",
+      "add",
+      "push",
+      "insert",
+      "draft"
+    ],
+    readVerbs: [
+      "get",
+      "list",
+      "search",
+      "read",
+      "fetch",
+      "find",
+      "query",
+      "view",
+      "show",
+      "describe",
+      "download",
+      "count",
+      "check",
+      "lookup",
+      "browse",
+      "retrieve",
+      "export",
+      "scan"
+    ],
+    writeVerbs: [
+      "delete",
+      "trash",
+      "remove",
+      "move",
+      "rename",
+      "archive",
+      "unarchive",
+      "close",
+      "resolve",
+      "clear",
+      "cancel",
+      "dismiss",
+      "mark",
+      "pin",
+      "unpin",
+      "star",
+      "unstar",
+      "label",
+      "assign",
+      "unassign",
+      "lock",
+      "unlock",
+      "enable",
+      "disable",
+      "install",
+      "uninstall",
+      "restore",
+      "write",
+      "set"
+    ],
+    deniedMarkers: [
+      "The user doesn't want to proceed",
+      "The user does not want to proceed",
+      "Permission to use",
+      "permission was denied",
+      "was denied by",
+      "Tool use was rejected",
+      "blocked by a hook",
+      "hook denied",
+      "tool use was blocked"
+    ],
+    bookkeepingTools: [
+      "TodoWrite",
+      "TodoRead",
+      "ToolSearch",
+      "TaskCreate",
+      "TaskGet",
+      "TaskList",
+      "TaskUpdate",
+      "TaskStop",
+      "TaskOutput",
+      "EnterPlanMode",
+      "ExitPlanMode",
+      "EnterWorktree",
+      "ExitWorktree",
+      "CronCreate",
+      "CronDelete",
+      "CronList",
+      "WrapUp",
+      "SetGoal",
+      "GetGoal",
+      "PauseGoal",
+      "ListAgents",
+      "ListMcpResourcesTool",
+      "ListPlugins",
+      "ListSkills",
+      "SearchSkills",
+      "SearchPlugins",
+      "SuggestPluginInstall",
+      "SuggestSkills",
+      "SuggestConnectors",
+      "ListConnectors",
+      "Poll",
+      "Yield",
+      "ScheduleWakeup",
+      "SendUserMessage",
+      "SendUserFile",
+      "PushNotification",
+      "Artifact",
+      "ArtifactComments",
+      "ArtifactData",
+      "ArtifactCheck",
+      "ReportFindings",
+      "EndConversation",
+      "WaitForMcpServers",
+      "ReadNotifications",
+      "BashOutput",
+      "KillShell",
+      "KillBash",
+      "SlashCommand",
+      "Brief",
+      "ReadWidgetContext",
+      "McpTaskResumePolling",
+      "StructuredOutput"
+    ],
+    agentTools: ["Task", "Agent", "Workflow", "Skill", "SendMessage", "SendFile", "FetchInboxMessage", "SubagentHandback"],
+    policy: DEFAULT_POLICY,
+    personalFileDirs: [
+      "Documents",
+      "Desktop",
+      "Downloads",
+      "Pictures",
+      "Movies",
+      "Music",
+      "Library/Mobile Documents",
+      "Library/CloudStorage",
+      "Dropbox",
+      "Google Drive",
+      "OneDrive",
+      "iCloud Drive",
+      "Notes",
+      "Obsidian"
+    ],
+    itemCodeExtensions: [
+      "ts",
+      "tsx",
+      "js",
+      "jsx",
+      "mjs",
+      "cjs",
+      "py",
+      "pyc",
+      "rb",
+      "go",
+      "rs",
+      "java",
+      "kt",
+      "swift",
+      "c",
+      "h",
+      "cc",
+      "cpp",
+      "hpp",
+      "m",
+      "mm",
+      "cs",
+      "php",
+      "pl",
+      "lua",
+      "r",
+      "scala",
+      "dart",
+      "vue",
+      "svelte",
+      "sh",
+      "bash",
+      "zsh",
+      "fish",
+      "ps1",
+      "bat",
+      "json",
+      "jsonl",
+      "yaml",
+      "yml",
+      "toml",
+      "ini",
+      "cfg",
+      "conf",
+      "lock",
+      "xml",
+      "plist",
+      "html",
+      "htm",
+      "css",
+      "scss",
+      "less",
+      "map",
+      "wasm",
+      "o",
+      "a",
+      "so",
+      "dylib",
+      "class",
+      "jar",
+      "log",
+      "tmp",
+      "bak",
+      "swp",
+      "ds_store",
+      "gitignore",
+      "env.example",
+      "d.ts",
+      "tsbuildinfo",
+      "ipynb",
+      "sql",
+      "proto",
+      "graphql",
+      "gradle",
+      "cmake",
+      "mk",
+      "makefile",
+      "dockerfile"
+    ],
+    itemToolDirs: [
+      "node_modules",
+      ".git",
+      ".venv",
+      "venv",
+      "__pycache__",
+      "dist",
+      "build",
+      ".next",
+      ".nuxt",
+      ".cache",
+      "target",
+      "coverage",
+      ".idea",
+      ".vscode",
+      ".svelte-kit",
+      ".turbo",
+      ".parcel-cache",
+      "site-packages",
+      "vendor",
+      "Pods",
+      "DerivedData"
+    ],
+    // Installers someone downloaded are not memories of theirs.
+    itemIgnorePaths: ["~/Downloads/*.dmg", "~/Downloads/*.pkg", "~/Downloads/*.app/**", "~/Downloads/*.msi"],
+    agentMemoryPaths: [
+      "~/.claude/projects/*/memory/**",
+      "~/.claude/CLAUDE.md",
+      "~/.claude/CLAUDE.local.md",
+      "~/.codex/AGENTS.md",
+      "~/.codex/memories/**",
+      "~/.gemini/GEMINI.md"
+    ],
+    itemSourceKeywords: {
+      gmail: "mail",
+      mail: "mail",
+      email: "mail",
+      outlook: "mail",
+      imap: "mail",
+      fastmail: "mail",
+      protonmail: "mail",
+      calendar: "calendar",
+      gcal: "calendar",
+      ical: "calendar",
+      memoket: "meetings",
+      granola: "meetings",
+      otter: "meetings",
+      fireflies: "meetings",
+      fathom: "meetings",
+      tldv: "meetings",
+      zoom: "meetings",
+      recording: "meetings",
+      meeting: "meetings",
+      transcript: "meetings",
+      plaud: "meetings",
+      slack: "chat",
+      discord: "chat",
+      telegram: "chat",
+      whatsapp: "chat",
+      wechat: "chat",
+      weixin: "chat",
+      imessage: "chat",
+      messages: "chat",
+      signal: "chat",
+      lark: "chat",
+      feishu: "chat",
+      dingtalk: "chat",
+      teams: "chat",
+      drive: "docs",
+      gdrive: "docs",
+      "google-drive": "docs",
+      google_drive: "docs",
+      dropbox: "docs",
+      box: "docs",
+      onedrive: "docs",
+      sharepoint: "docs",
+      notion: "docs",
+      obsidian: "docs",
+      evernote: "docs",
+      onenote: "docs",
+      bear: "docs",
+      "apple-notes": "docs",
+      notes: "docs",
+      logseq: "docs",
+      roam: "docs",
+      docs: "docs",
+      contacts: "contacts",
+      addressbook: "contacts",
+      photos: "photos"
+    },
+    itemToolSources: {
+      list_conversations: "meetings",
+      get_conversations: "meetings",
+      search_recordings: "meetings",
+      get_summaries: "meetings",
+      get_transcripts: "meetings",
+      get_transcripts_by_participant: "meetings",
+      get_brief: "meetings",
+      download_audio: "meetings",
+      get_note: "meetings",
+      get_transcript: "meetings",
+      list_meetings: "meetings",
+      get_meeting: "meetings",
+      get_meeting_transcript: "meetings",
+      search_meetings: "meetings",
+      list_events: "calendar",
+      get_event: "calendar",
+      list_gcal_events: "calendar",
+      fetch_gcal_event: "calendar",
+      search_gcal_events: "calendar",
+      search_events: "calendar",
+      events_list: "calendar",
+      search_threads: "mail",
+      get_thread: "mail",
+      get_message: "mail",
+      list_messages: "mail",
+      list_threads: "mail",
+      search_messages: "mail",
+      search_emails: "mail",
+      read_email: "mail",
+      get_email: "mail",
+      search_gmail_messages: "mail",
+      read_gmail_thread: "mail",
+      read_gmail_message: "mail",
+      slack_search_public_and_private: "chat",
+      slack_search_public: "chat",
+      slack_read_channel: "chat",
+      slack_read_thread: "chat",
+      slack_get_channel_history: "chat",
+      slack_get_thread_replies: "chat",
+      conversations_history: "chat",
+      conversations_replies: "chat",
+      search_files: "docs",
+      read_file_content: "docs",
+      get_file_metadata: "docs",
+      download_file_content: "docs",
+      list_recent_files: "docs",
+      google_drive_search: "docs",
+      google_drive_fetch: "docs",
+      "notion-search": "docs",
+      "notion-fetch": "docs",
+      notion_search: "docs",
+      notion_fetch: "docs",
+      search_contacts: "contacts",
+      list_contacts: "contacts",
+      get_contact: "contacts"
+    },
+    itemSkipTools: [
+      "list_labels",
+      "get_labels",
+      "get_profile",
+      "get_current_user",
+      "list_calendars",
+      "get_calendar",
+      "list_channels",
+      "list_users",
+      "get_user_profile",
+      "slack_search_users",
+      "slack_search_channels",
+      "guide",
+      "list_shared_drives",
+      "get_shared_drive_metadata",
+      "list_file_revisions",
+      "get_file_permissions",
+      "notion-get-users",
+      "notion-get-self",
+      "get_users",
+      "list_teams",
+      "list_workspaces",
+      "whoami",
+      "find_free_time",
+      "find_meeting_times",
+      "get_free_busy",
+      "freebusy",
+      "check_availability"
+    ],
+    itemNameCap: 12,
+    itemMaxPerCall: 200
+  };
+  function isSecretName(name, rules2 = RULES) {
+    try {
+      return new RegExp(rules2.secretNamePattern, "i").test(name);
+    } catch {
+      return false;
+    }
+  }
+
+  // ../kite/hooks/bash.ts
+  var valueOptions = (names) => Object.fromEntries(names.map((name) => [name, 1]));
+  var CURL = valueOptions([
+    "-o",
+    "-H",
+    "-A",
+    "-e",
+    "-u",
+    "-X",
+    "-d",
+    "-F",
+    "-T",
+    "-x",
+    "-b",
+    "-c",
+    "-K",
+    "-m",
+    "-w",
+    "-r",
+    "-E",
+    "-C",
+    "-Y",
+    "-y",
+    "-z",
+    "-U",
+    "-Q",
+    "-t",
+    "-P",
+    "-D",
+    "--output",
+    "--header",
+    "--user-agent",
+    "--referer",
+    "--user",
+    "--request",
+    "--proxy",
+    "--cookie",
+    "--cookie-jar",
+    "--config",
+    "--max-time",
+    "--write-out",
+    "--range",
+    "--cert",
+    "--key",
+    "--cacert",
+    "--capath",
+    "--url",
+    "--connect-timeout",
+    "--retry",
+    "--retry-delay",
+    "--retry-max-time",
+    "--resolve",
+    "--interface",
+    "--limit-rate",
+    "--dns-servers",
+    "--unix-socket",
+    "--abstract-unix-socket",
+    "--oauth2-bearer",
+    "--data",
+    "--data-raw",
+    "--data-binary",
+    "--data-urlencode",
+    "--data-ascii",
+    "--json",
+    "--form",
+    "--form-string",
+    "--upload-file",
+    "--output-dir",
+    "--proxy-user",
+    "--connect-to",
+    "--aws-sigv4",
+    "--variable",
+    "--expand-url",
+    "--trace",
+    "--trace-ascii",
+    "--stderr",
+    "--dump-header",
+    "--request-target",
+    "--url-query",
+    "--max-filesize",
+    "--expand-data",
+    "--create-file-mode",
+    "--happy-eyeballs-timeout-ms",
+    "--keepalive-time",
+    "--speed-limit",
+    "--speed-time",
+    "--time-cond",
+    "--max-redirs",
+    "--hostpubmd5",
+    "--pubkey"
+  ]);
+  var WGET = valueOptions([
+    "-O",
+    "-o",
+    "-a",
+    "-t",
+    "-T",
+    "-w",
+    "-P",
+    "-U",
+    "-e",
+    "-i",
+    "-l",
+    "-A",
+    "-R",
+    "-D",
+    "-X",
+    "-I",
+    "-B",
+    "--header",
+    "--user",
+    "--password",
+    "--http-user",
+    "--http-password",
+    "--load-cookies",
+    "--save-cookies",
+    "--directory-prefix",
+    "--output-document",
+    "--user-agent",
+    "--tries",
+    "--timeout",
+    "--level",
+    "--post-data",
+    "--post-file",
+    "--method",
+    "--body-data",
+    "--body-file",
+    "--input-file",
+    "--output-file",
+    "--append-output",
+    "--referer",
+    "--wait"
+  ]);
+  var HTTPIE = valueOptions([
+    "-a",
+    "--auth",
+    "-A",
+    "--auth-type",
+    "-o",
+    "--output",
+    "--session",
+    "--verify",
+    "--cert",
+    "--cert-key",
+    "--proxy",
+    "--timeout",
+    "-p",
+    "--print"
+  ]);
+  var SSH = valueOptions([
+    "-b",
+    "-c",
+    "-D",
+    "-E",
+    "-e",
+    "-F",
+    "-I",
+    "-i",
+    "-J",
+    "-L",
+    "-l",
+    "-m",
+    "-O",
+    "-o",
+    "-p",
+    "-Q",
+    "-R",
+    "-S",
+    "-W",
+    "-w",
+    "-B",
+    "-P"
+  ]);
+  var SCP = valueOptions([
+    "-P",
+    "-i",
+    "-o",
+    "-F",
+    "-c",
+    "-l",
+    "-S",
+    "-J",
+    "-D",
+    "-X"
+  ]);
+  var RSYNC = valueOptions([
+    "-e",
+    "--rsh",
+    "--exclude",
+    "--include",
+    "--filter",
+    "-f",
+    "--exclude-from",
+    "--include-from",
+    "--files-from",
+    "--password-file",
+    "--port",
+    "--bwlimit",
+    "--log-file",
+    "--chmod",
+    "--chown",
+    "-T",
+    "--temp-dir",
+    "--partial-dir",
+    "--backup-dir",
+    "--suffix",
+    "--compare-dest",
+    "--copy-dest",
+    "--link-dest",
+    "-B",
+    "--block-size",
+    "--timeout",
+    "--contimeout",
+    "-M",
+    "--remote-option",
+    "--info",
+    "--debug",
+    "--out-format"
+  ]);
+
+  // ../kite/hooks/secrets.ts
+  var MASK = "\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022";
+  var PLACEHOLDER = /example|sample|dummy|placeholder|your[_-]?|xxxx|redacted|changeme|change[_-]me|fake|insert|replace[_-]?me|\.\.\.|<|>|\{\{/i;
+  function entropy(s) {
+    if (s.length === 0) return 0;
+    const counts = /* @__PURE__ */ new Map();
+    for (const c of s) counts.set(c, (counts.get(c) ?? 0) + 1);
+    let h = 0;
+    for (const n3 of counts.values()) {
+      const p = n3 / s.length;
+      h -= p * Math.log2(p);
+    }
+    return h;
+  }
+  function hasRun(s, len) {
+    let same = 1;
+    let up = 1;
+    let down = 1;
+    for (let i = 1; i < s.length; i++) {
+      const a = s.charCodeAt(i - 1);
+      const b = s.charCodeAt(i);
+      same = b === a ? same + 1 : 1;
+      up = b === a + 1 ? up + 1 : 1;
+      down = b === a - 1 ? down + 1 : 1;
+      if (same >= len || up >= len || down >= len) return true;
+    }
+    return false;
+  }
+  function looksRandom(body, full = body) {
+    if (body.length < 12) return false;
+    if (PLACEHOLDER.test(full)) return false;
+    if (hasRun(body, 5)) return false;
+    const distinct = new Set(body).size;
+    if (distinct < Math.min(10, Math.ceil(body.length / 2))) return false;
+    const min = body.length <= 20 ? 3 : 3.5;
+    return entropy(body) >= min;
+  }
+  var classes = (s) => ({
+    upper: /[A-Z]/.test(s),
+    lower: /[a-z]/.test(s),
+    digit: /[0-9]/.test(s)
+  });
+  var L = "(?:^|[^A-Za-z0-9_-])";
+  var T = "(?![A-Za-z0-9_-])";
+  var PATTERNS = [
+    {
+      id: "anthropic",
+      re: new RegExp(L + "(sk-ant-[A-Za-z0-9_-]{32,})" + T, "g"),
+      check: (s) => {
+        const body = s.slice(7);
+        const c = classes(body);
+        return body.length >= 32 && c.upper && c.lower && c.digit && looksRandom(body.replace(/^(api|admin|oat|sid)\d\d-/, ""), s);
+      }
+    },
+    {
+      id: "openrouter",
+      re: new RegExp(L + "(sk-or-v1-[0-9a-f]{64})" + T, "g"),
+      check: (s) => looksRandom(s.slice(9), s)
+    },
+    {
+      id: "openai",
+      re: new RegExp(L + "(sk-(?!ant-)(?:proj-|svcacct-|admin-|None-)?[A-Za-z0-9_-]{20,})" + T, "g"),
+      check: (s) => {
+        const body = s.replace(/^sk-(?:proj-|svcacct-|admin-|None-|[a-z]{2,12}-v\d{1,2}-)?/, "");
+        if (body.length < 32) return false;
+        const c = classes(body);
+        const mixed = c.upper && c.lower && c.digit;
+        const hex = /^[a-f0-9]+$/.test(body) && c.digit && c.lower;
+        return (mixed || hex) && looksRandom(body, s);
+      }
+    },
+    {
+      id: "github",
+      re: new RegExp(L + "((?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36,})" + T, "g"),
+      check: (s) => looksRandom(s.slice(4), s)
+    },
+    {
+      id: "github_pat",
+      re: new RegExp(L + "(github_pat_[A-Za-z0-9_]{60,})" + T, "g"),
+      check: (s) => looksRandom(s.slice(11), s)
+    },
+    {
+      id: "aws",
+      re: new RegExp(L + "((?:AKIA|ASIA)[A-Z0-9]{16})" + T, "g"),
+      check: (s) => {
+        const body = s.slice(4);
+        return !PLACEHOLDER.test(s) && !hasRun(body, 5) && new Set(body).size >= 8 && entropy(body) >= 3;
+      }
+    },
+    {
+      id: "slack",
+      re: new RegExp(L + "(xox[abposr]-[A-Za-z0-9-]{10,})" + T, "g"),
+      check: (s) => {
+        const body = s.slice(5);
+        return body.length >= 20 && /[0-9]/.test(body) && looksRandom(body.replace(/-/g, ""), s);
+      }
+    },
+    {
+      id: "google",
+      re: new RegExp(L + "(AIza[0-9A-Za-z_-]{35})" + T, "g"),
+      check: (s) => looksRandom(s.slice(4), s)
+    },
+    {
+      id: "stripe",
+      re: new RegExp(L + "((?:sk|rk)_live_[0-9A-Za-z]{24,})" + T, "g"),
+      check: (s) => looksRandom(s.slice(8), s)
+    },
+    {
+      id: "slack_webhook",
+      re: /(https:\/\/hooks\.slack\.com\/(?:services|workflows|triggers)\/[A-Za-z0-9_/-]{20,})/g,
+      check: (s) => {
+        const last = s.slice(s.lastIndexOf("/") + 1);
+        return last.length >= 16 && looksRandom(last, s);
+      }
+    },
+    {
+      id: "gitlab",
+      re: new RegExp(L + "(glpat-[A-Za-z0-9_-]{20,})" + T, "g"),
+      check: (s) => looksRandom(s.slice(6), s)
+    },
+    {
+      id: "npm",
+      re: new RegExp(L + "(npm_[A-Za-z0-9]{36})" + T, "g"),
+      check: (s) => looksRandom(s.slice(4), s)
+    }
+  ];
+  var PEM_HEADER = /-----BEGIN ((?:[A-Z0-9]+ )*)PRIVATE KEY( BLOCK)?-----/g;
+  var B64 = /[A-Za-z0-9+/=]/;
+  function pemSpans(text, out) {
+    if (!text.includes("PRIVATE KEY")) return;
+    PEM_HEADER.lastIndex = 0;
+    let m;
+    while ((m = PEM_HEADER.exec(text)) !== null) {
+      const after = m.index + m[0].length;
+      const marker = text.indexOf("-----", after);
+      const closed = marker !== -1 && text.startsWith("-----END", marker);
+      const stop = Math.min(marker === -1 ? text.length : marker, after + 65536);
+      let first = -1;
+      let last = -1;
+      let count = 0;
+      let chars = "";
+      for (let i = after; i < stop; i++) {
+        const c = text[i];
+        if (c === "\\" && (text[i + 1] === "n" || text[i + 1] === "r")) {
+          i++;
+          continue;
+        }
+        if (B64.test(c)) {
+          if (first === -1) first = i;
+          last = i;
+          count++;
+          if (chars.length < 4096) chars += c;
+        } else if (c !== "\n" && c !== "\r" && c !== " " && c !== "	" && c !== ":" && c !== "," && c !== "-") {
+          if (!closed && count > 0) break;
+        }
+      }
+      if (first === -1 || count < 64) continue;
+      if (/\.\.\.|xxxx|example/i.test(text.slice(first, last + 1))) continue;
+      if (entropy(chars) < 4.5) continue;
+      out.push({ start: first, end: last + 1, id: "private_key" });
+      PEM_HEADER.lastIndex = Math.max(PEM_HEADER.lastIndex, last + 1);
+    }
+  }
+  function scan(text) {
+    const spans = [];
+    if (typeof text !== "string" || text.length === 0) return spans;
+    pemSpans(text, spans);
+    for (const p of PATTERNS) {
+      p.re.lastIndex = 0;
+      let m;
+      while ((m = p.re.exec(text)) !== null) {
+        const secret = m[1];
+        if (secret === void 0) continue;
+        const start = m.index + m[0].length - secret.length;
+        if (p.check(secret)) spans.push({ start, end: start + secret.length, id: p.id });
+        if (m[0].length === 0) p.re.lastIndex++;
+      }
+    }
+    spans.sort((a, b) => a.start - b.start || b.end - a.end);
+    const out = [];
+    for (const s of spans) {
+      const prev = out[out.length - 1];
+      if (prev && s.start < prev.end) continue;
+      out.push(s);
+    }
+    return out;
+  }
+  function snake(name) {
+    return name.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase();
+  }
+  var NOT_A_VALUE = /^(true|false|null|none|undefined|nil|yes|no|string|number|boolean|bool|str|int|integer|float|any|unknown|object|bytes|optional|required|\$\{?[A-Za-z_][A-Za-z0-9_]*\}?|<[^>]*>|\*+|•+)[?;,]?$/i;
+  function assignmentSpans(text, rules2) {
+    const out = [];
+    const push = (name, valueStart, value, json2 = false) => {
+      const v = value.trim();
+      if (v.length < 4 || NOT_A_VALUE.test(v)) return;
+      if (!isSecretName(snake(name), rules2)) return;
+      const lead = value.indexOf(v);
+      out.push({ start: valueStart + lead, end: valueStart + lead + v.length, name, json: json2 });
+    };
+    const quoted = /(^|[\n;{,(:+\-→]|\s)(?:export\s+)?([A-Za-z_][A-Za-z0-9_.-]{1,80})\s*(?:=|:)\s*(["'])([^"'\r\n]{1,400})\3/g;
+    let m;
+    while ((m = quoted.exec(text)) !== null) {
+      const name = m[2];
+      const value = m[4];
+      push(name, m.index + m[0].length - value.length - 1, value);
+    }
+    const bare = /(^|[\n;{,(:+\-→]|\s)(?:export\s+)?([A-Za-z_][A-Za-z0-9_.-]{1,80})[ \t]*(?:=|:)[ \t]*([^\s"'`(){}\[\];,]{4,400})(?=$|[\s;,])/g;
+    while ((m = bare.exec(text)) !== null) {
+      const name = m[2];
+      const value = m[3];
+      if (/^[A-Za-z_$][A-Za-z0-9_$]*\.[A-Za-z_$]/.test(value) && !/[0-9]/.test(value)) continue;
+      push(name, m.index + m[0].length - value.length, value);
+    }
+    const json = /"([A-Za-z_][A-Za-z0-9_.-]{1,80})"\s*:\s*"((?:[^"\\\n]|\\.){1,2000})"/g;
+    while ((m = json.exec(text)) !== null) {
+      const name = m[1];
+      const value = m[2];
+      const valueStart = m.index + m[0].length - value.length - 1;
+      push(name, valueStart, value, true);
+    }
+    const header = /(["'])[ \t]*([A-Za-z][A-Za-z0-9_.-]{1,80})[ \t]*:[ \t]*([^"'\r\n]{4,400}?)[ \t]*\1/g;
+    while ((m = header.exec(text)) !== null) {
+      const name = m[2];
+      const value = m[3];
+      const colon = m[0].indexOf(":", m[1].length + name.length);
+      push(name, m.index + m[0].indexOf(value, colon + 1), value);
+    }
+    const bearer = /(?:\b(?:Bearer|Basic)|Authorization:\s*token)\s+([A-Za-z0-9._~+/=-]{12,})/g;
+    while ((m = bearer.exec(text)) !== null) {
+      const value = m[1];
+      const start = m.index + m[0].length - value.length;
+      if (!NOT_A_VALUE.test(value)) out.push({ start, end: start + value.length });
+    }
+    const userinfo = /(?:^|[^a-z0-9+.-])[a-z][a-z0-9+.-]{0,15}:\/\/[^\s:@/]{1,256}:([^\s@/]{3,256})@/gi;
+    while ((m = userinfo.exec(text)) !== null) {
+      const value = m[1];
+      const start = m.index + m[0].length - value.length - 1;
+      out.push({ start, end: start + value.length });
+    }
+    return out;
+  }
+  function maskSecrets(text, rules2 = RULES) {
+    if (typeof text !== "string" || text.length === 0) return typeof text === "string" ? text : "";
+    try {
+      const edits = [];
+      for (const s of scan(text)) edits.push({ start: s.start, end: s.end, keep: 4 });
+      for (const s of assignmentSpans(text, rules2)) edits.push({ start: s.start, end: s.end, keep: 0 });
+      if (edits.length === 0) return text;
+      edits.sort((a, b) => a.start - b.start || b.end - a.end);
+      let out = "";
+      let at = 0;
+      for (const e of edits) {
+        if (e.end <= at) continue;
+        const start = Math.max(e.start, at);
+        out += text.slice(at, start);
+        const keep = start === e.start ? Math.min(e.keep, e.end - e.start) : 0;
+        out += text.slice(start, start + keep) + MASK;
+        at = e.end;
+      }
+      return out + text.slice(at);
+    } catch {
+      return MASK;
+    }
+  }
+  var WINDOW = 8;
+  var WINDOW_POWER = 31 ** (WINDOW - 1) >>> 0;
+
+  // ../kite/hooks/classify.ts
+  var MAX_SCAN = 4 * 1024 * 1024;
+
+  // ../kite/hooks/items.ts
+  var NO_KEY_VALUE = "No key value came back";
+  function fileOrigin(item, home, instructions = false, rules2 = RULES) {
+    if (instructions) return { label: "your instructions" };
+    const prefix = (home ?? "").replace(/\/+$/, "") + "/";
+    const relative = prefix !== "/" && item.ref?.startsWith(prefix) ? item.ref.slice(prefix.length).split("/") : [];
+    if (item.source === "memory") {
+      const agents = { ".claude": "by Claude", ".codex": "by Codex", ".gemini": "by Gemini" };
+      return { label: agents[relative[0] ?? ""] ?? "agent memory" };
+    }
+    const folder2 = maskSecrets(relative.slice(0, -1).slice(0, 2).join("/"), rules2).replace(/\s+/g, " ").trim();
+    return folder2 ? { label: "yours", folder: folder2 } : { label: "yours" };
+  }
+  var WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+  var MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  function localDay(d) {
+    return WEEKDAYS[d.getDay()] + " " + MONTHS[d.getMonth()] + " " + d.getDate();
+  }
+  function localDateTime(ms) {
+    const d = new Date(ms);
+    if (!Number.isFinite(d.getTime())) return "";
+    return localDay(d) + ", " + String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
+  }
+  var SOURCE_NAMES = {
+    calendar: "Calendar",
+    mail: "Mail",
+    meetings: "Meetings",
+    chat: "Chat",
+    docs: "Documents",
+    memory: "Memory files",
+    shared: "Shared memory",
+    keys: "Keys",
+    files: "Files",
+    photos: "Photos",
+    screen: "Screen",
+    contacts: "Contacts",
+    browser: "Browser data",
+    other: "Other"
+  };
+  var BRANDS = {
+    gmail: "Gmail",
+    slack: "Slack",
+    notion: "Notion",
+    memoket: "Memoket",
+    plaud: "Plaud",
+    granola: "Granola",
+    "google calendar": "Google Calendar",
+    gcal: "Google Calendar",
+    "google drive": "Google Drive",
+    gdrive: "Google Drive",
+    "google contacts": "Google Contacts",
+    "google docs": "Google Docs",
+    outlook: "Outlook",
+    dropbox: "Dropbox",
+    discord: "Discord",
+    teams: "Teams",
+    onedrive: "OneDrive",
+    sharepoint: "SharePoint",
+    imessage: "iMessage",
+    fastmail: "Fastmail",
+    protonmail: "Proton Mail",
+    zoom: "Zoom",
+    otter: "Otter",
+    fireflies: "Fireflies",
+    fathom: "Fathom",
+    tldv: "tl;dv",
+    telegram: "Telegram",
+    whatsapp: "WhatsApp",
+    wechat: "WeChat",
+    weixin: "WeChat",
+    signal: "Signal",
+    lark: "Lark",
+    feishu: "Feishu",
+    dingtalk: "DingTalk",
+    box: "Box",
+    obsidian: "Obsidian",
+    evernote: "Evernote",
+    onenote: "OneNote",
+    bear: "Bear",
+    "apple notes": "Apple Notes",
+    logseq: "Logseq",
+    roam: "Roam",
+    "computer use": "Computer Use"
+  };
+  function knownBrand(name) {
+    const words = " " + name.toLowerCase().replace(/^claude_ai_|^plugin_[^_]+_/, "").replace(/[_-]+/g, " ") + " ";
+    const match = Object.keys(BRANDS).find((brand) => words.includes(" " + brand + " "));
+    return match ? BRANDS[match] : void 0;
+  }
+  function detailSource(item) {
+    return item.origin?.label ?? knownBrand(item.connector ?? "") ?? (item.source === "other" ? "Connector" : SOURCE_NAMES[item.source]);
+  }
+  function provenanceWords(item) {
+    return [item.loadedAtStart ? "loaded at start" : "", item.importedFrom !== void 0 ? `from ${item.importedFrom}` : ""].filter(Boolean);
+  }
+  function detailLocation(item, home) {
+    const loaded = item.loadedAtStart || item.connector === "Context";
+    const how = provenanceWords({ loadedAtStart: loaded, importedFrom: item.importedFrom });
+    if (item.kind === "key") return [item.origin?.label, ...how].filter(Boolean).join(", ") || void 0;
+    if (loaded || item.ref?.startsWith("/") && item.pointer === void 0 && !item.tool?.startsWith("mcp__")) {
+      const origin = item.origin ?? fileOrigin(item, home);
+      return [origin.label, origin.folder, ...how].filter(Boolean).join(", ");
+    }
+    if (!item.origin && !item.connector) return how.length > 0 ? how.join(", ") : void 0;
+    const time = item.when ?? item.at;
+    return [detailSource(item) + (time ? ", " + localDateTime(time) : ""), ...how].join(", ");
+  }
+
+  // ../kite/hooks/view.ts
+  function newestDestinations(records) {
+    const latest = /* @__PURE__ */ new Map();
+    for (const record of records) {
+      const held = latest.get(record.name);
+      if (held === void 0 || held.at <= record.at) latest.set(record.name, record);
+    }
+    return [...latest.values()].sort((a, b) => b.at - a.at);
+  }
+  var REASON_WORDS = /* @__PURE__ */ new Map([
+    ["key", "Key"],
+    ["health", "Health"],
+    ["salary", "Salary"],
+    ["identity", "Identity"],
+    ["colleague_private", "Personal"],
+    ["money", "Money"],
+    ["legal", "Legal"],
+    ["family", "Family"],
+    ["personal", "Personal"],
+    ["others_words", "Their words"],
+    ["about_you", "About you"],
+    ["mail_full", "Mail"]
+  ]);
+  function reasonWord({ reason, signals }) {
+    if (reason === void 0) return void 0;
+    if (reason === "colleague_private") {
+      reason = ["family", "health", "personal"].find((name) => signals?.includes(name)) ?? reason;
+    }
+    return REASON_WORDS.get(reason) ?? reason;
+  }
+
+  // ../kite/hooks/ui/pictograms.ts
+  var palette = {
+    light: {
+      ground: "#FFFFFF",
+      ink: "#111111",
+      red: "#E4002B",
+      onRed: "#FFFFFF",
+      grey: "#8A8A8A",
+      greyText: "#8E8E8E",
+      shelf: "#E6E6E6",
+      slot: "#ABABAB"
+    },
+    dark: {
+      ground: "#191919",
+      ink: "#F3F1EC",
+      // One red in both modes, the same as the host's red words beside it.
+      red: "#E4002B",
+      onRed: "#FFFFFF",
+      grey: "#6B6964",
+      greyText: "#96938C",
+      shelf: "#3B3A37",
+      slot: "#575652"
+    }
+  };
+  var FONT = "'Inter Tight',Inter,-apple-system,'Helvetica Neue',Helvetica,Arial,sans-serif";
+  var n = (v) => String(Math.round(v * 100) / 100);
+  function radiusOf(w) {
+    return Math.max(1.5, Math.min(4, w * 0.12));
+  }
+  function inkOf(level, depth, theme, w) {
+    const p = palette[theme];
+    const small = w < 28;
+    const r = radiusOf(w);
+    const rule = small ? 1.25 : 1.5;
+    if (level === "slot") {
+      return { fill: "none", stroke: p.slot, sw: 1, mark: p.slot, text: p.slot, rule: 1, hasMarks: true, r };
+    }
+    const isName = depth === "name";
+    if (level === "high") {
+      if (isName) return { fill: "none", stroke: p.red, sw: small ? 1.5 : 2, mark: p.red, text: p.red, rule, hasMarks: false, r };
+      return { fill: p.red, stroke: p.red, sw: 0, mark: p.onRed, text: p.onRed, rule, hasMarks: true, r };
+    }
+    if (level === "private") {
+      return { fill: p.ground, stroke: p.ink, sw: small ? 1.5 : 2, mark: p.ink, text: p.ink, rule, hasMarks: !isName, r };
+    }
+    return { fill: p.ground, stroke: p.grey, sw: small ? 1.25 : 1.5, mark: p.grey, text: p.greyText, rule, hasMarks: !isName, r };
+  }
+  function strokeAttrs(k) {
+    return k.sw > 0 ? ` stroke="${k.stroke}" stroke-width="${n(k.sw)}" stroke-linejoin="round"` : "";
+  }
+  function box(x, y, w, h, k, r = k.r) {
+    const i = k.sw / 2;
+    const rr = Math.max(0, Math.min(r, (w - k.sw) / 2, (h - k.sw) / 2));
+    return `<rect x="${n(x + i)}" y="${n(y + i)}" width="${n(w - k.sw)}" height="${n(h - k.sw)}" rx="${n(rr)}" fill="${k.fill}"${strokeAttrs(k)}/>`;
+  }
+  function line(x1, y1, x2, y2, color, weight) {
+    return `<line x1="${n(x1)}" y1="${n(y1)}" x2="${n(x2)}" y2="${n(y2)}" stroke="${color}" stroke-width="${n(weight)}" stroke-linecap="round"/>`;
+  }
+  function bar(x, y, w, h, fill) {
+    return `<rect x="${n(x)}" y="${n(y)}" width="${n(Math.max(0, w))}" height="${n(h)}" rx="${n(Math.min(w, h) / 2)}" fill="${fill}"/>`;
+  }
+  function rules(x, y, w, gap, widths, k) {
+    const c = k.rule / 2;
+    let s = "";
+    for (let i = 0; i < widths.length; i++) {
+      const len = Math.max(0, w * (widths[i] ?? 1) - k.rule);
+      s += line(x + c, y + i * gap, x + c + len, y + i * gap, k.mark, k.rule);
+    }
+    return s;
+  }
+  function linesFor(depth, full) {
+    if (depth === "name") return [];
+    if (depth === "subject") return full.slice(0, 1);
+    if (depth === "excerpt") return full.slice(0, Math.max(2, Math.ceil(full.length / 2)));
+    return full;
+  }
+  function group(x, y, inner) {
+    return `<g transform="translate(${n(x)} ${n(y)})">${inner}</g>`;
+  }
+  function naturalHeight(kind, w, depth = "subject", layers = 1) {
+    const extra = layers > 1 ? (Math.min(layers, 5) - 1) * 3 : 0;
+    const fw = w - extra;
+    let h;
+    switch (kind) {
+      case "event":
+        h = fw * 0.86 + (fw < 28 ? 2 : 5);
+        break;
+      case "mail": {
+        const eh = fw * 0.66;
+        h = eh + (depth === "full" ? eh * 0.5 : depth === "excerpt" ? eh * 0.24 : 0);
+        break;
+      }
+      case "recording":
+        h = fw < 28 ? fw : Math.min(38, fw * 0.6) + 9;
+        break;
+      case "doc":
+      case "note":
+        h = fw * 1.26;
+        break;
+      case "image":
+        h = fw * 0.7;
+        break;
+      case "key":
+        h = fw * 0.36;
+        break;
+      case "chat":
+        h = fw * 0.82;
+        break;
+      case "contact":
+        h = fw * 0.7;
+        break;
+      case "screen":
+        h = fw * 0.8;
+        break;
+      case "folder":
+        h = fw * 0.72;
+        break;
+    }
+    return Math.round(h) + extra;
+  }
+  function resolve(kind, o) {
+    const h = o.h ?? naturalHeight(kind, o.w, o.depth, 1);
+    return { x: o.x ?? 0, y: o.y ?? 0, w: o.w, h, k: inkOf(o.level, o.depth, o.theme, o.w), o };
+  }
+  function event(o) {
+    const { x, y, w, h, k } = resolve("event", o);
+    const small = w < 28;
+    const tab = small ? 2 : 5;
+    const bh = h - tab;
+    const head = Math.round(bh * 0.28);
+    const ringWeight = small ? 1.25 : 2;
+    let s = box(0, tab, w, bh, k);
+    for (const tx of [w * 0.28, w * 0.72]) s += line(tx, ringWeight / 2, tx, tab + (small ? 2 : 4), k.sw > 0 ? k.stroke : k.fill, ringWeight);
+    if (k.hasMarks || k.sw > 0 && o.level !== "slot") {
+      const inset = k.sw > 0 ? k.sw : 0;
+      s += line(inset, tab + head, w - inset, tab + head, k.sw > 0 ? k.stroke : k.mark, k.sw > 0 ? k.sw : k.rule);
+    }
+    if (k.hasMarks) {
+      if (!small) {
+        if (o.text?.top && w >= 60) {
+          s += `<text x="${n(w / 2)}" y="${n(tab + head / 2 + 3.4)}" text-anchor="middle" font-family="${FONT}" font-size="${n(Math.max(7.5, w * 0.11))}" font-weight="700" letter-spacing=".14em" fill="${k.text}">${esc(o.text.top)}</text>`;
+        }
+        const body = bh - head;
+        const hasRules = w >= 60 && (o.depth === "excerpt" || o.depth === "full");
+        if (o.text?.main) {
+          const fs = w * 0.28;
+          const cy = tab + head + body * (hasRules ? 0.42 : 0.5);
+          s += `<text x="${n(w / 2)}" y="${n(cy + fs * 0.36)}" text-anchor="middle" font-family="${FONT}" font-size="${n(fs)}" font-weight="700" letter-spacing="-.01em" style="font-variant-numeric:tabular-nums" fill="${k.text}">${esc(o.text.main)}</text>`;
+        }
+        if (hasRules) {
+          const pad = Math.round(w * 0.13);
+          s += rules(pad, tab + bh - (o.depth === "full" ? 13 : 8), w - pad * 2, 5, o.depth === "full" ? [1, 0.6] : [0.6], k);
+        }
+      } else if (o.depth !== "name") {
+        const cy = tab + head + (bh - head) / 2;
+        s += `<circle cx="${n(w / 2)}" cy="${n(cy)}" r="${n(1.6)}" fill="${k.mark}"/>`;
+      }
+    }
+    return group(x, y, s);
+  }
+  function mail(o) {
+    const { x, y, w, h, k } = resolve("mail", o);
+    const pop = o.depth === "full" || o.depth === "excerpt" ? h - h / (o.depth === "full" ? 1.5 : 1.24) : 0;
+    const eh = h - pop;
+    let s = "";
+    if (pop > 0 && k.hasMarks) {
+      const sx = w * 0.1;
+      const sheet = { ...k, fill: palette[o.theme].ground, stroke: k.sw > 0 ? k.stroke : k.fill, sw: k.sw > 0 ? Math.min(k.sw, 1.5) : Math.min(1.5, k.rule) };
+      s += box(sx, 0, w - sx * 2, pop + eh * 0.5, sheet, 1);
+      const pad = w < 28 ? 2.5 : 5;
+      const count = Math.max(1, Math.floor((pop - pad) / (w < 28 ? 2.5 : 5)));
+      s += rules(sx + pad, pad + 0.5, w - sx * 2 - pad * 2, w < 28 ? 2.5 : 5, [0.7, 1, 0.8, 1].slice(0, count), { ...k, mark: sheet.stroke, rule: w < 28 ? 1 : k.rule });
+    }
+    s += box(0, pop, w, eh, k);
+    const i = k.sw > 0 ? k.sw : 0;
+    const flap = k.sw > 0 ? k.stroke : k.mark;
+    const weight = k.sw > 0 ? k.sw : k.rule;
+    s += `<polyline points="${n(i + k.r * 0.4)},${n(pop + i + k.r * 0.3)} ${n(w / 2)},${n(pop + eh * 0.56)} ${n(w - i - k.r * 0.4)},${n(pop + i + k.r * 0.3)}" fill="none" stroke="${flap}" stroke-width="${n(weight)}" stroke-linejoin="round" stroke-linecap="round"/>`;
+    return group(x, y, s);
+  }
+  function recording(o) {
+    const { x, y, w, h, k } = resolve("recording", o);
+    const small = w < 28;
+    const ticks = small ? 0 : 9;
+    const bh = h - ticks;
+    let s = box(0, 0, w, bh, k);
+    if (k.hasMarks && o.depth !== "name") {
+      const pad = small ? 3 : 8;
+      const step = small ? 3 : 4;
+      const count = Math.floor((w - pad * 2) / step);
+      const heard = o.depth === "full" ? count : o.depth === "excerpt" ? Math.round(count * 0.42) : 0;
+      let r = (o.seed ?? 1) * 2654435761 >>> 0;
+      const next = () => {
+        r = Math.imul(r, 1664525) + 1013904223 >>> 0;
+        return r / 4294967296;
+      };
+      const amps = [0.12, 0.2, 0.32, 0.46, 0.6, 0.78, 0.9, 0.4, 0.26, 0.68];
+      const bw = small ? 1.5 : 2;
+      for (let i = 0; i < heard; i++) {
+        const a = next() < 0.14 ? bw : Math.max(bw, (amps[Math.floor(next() * amps.length)] ?? 0.3) * (bh - 10));
+        s += bar(pad + i * step, bh / 2 - a / 2, bw, a, k.mark);
+      }
+      if (heard < count) s += line(pad + heard * step + k.rule / 2, bh / 2, pad + count * step - bw, bh / 2, k.mark, k.rule);
+      if (ticks > 0 && heard > 0) {
+        let cx = 0;
+        let lane = 0;
+        const end = pad + heard * step;
+        while (cx < end - 6) {
+          const seg = Math.min([10, 16, 22, 30][Math.floor(next() * 4)] ?? 16, end - cx);
+          s += line(cx + 0.75, bh + 4.75 + lane * 3.5, cx + seg - 3.75, bh + 4.75 + lane * 3.5, k.sw > 0 ? k.stroke : k.fill, 1.5);
+          cx += seg;
+          lane = 1 - lane;
+        }
+      }
+    }
+    return group(x, y, s);
+  }
+  function pageOutline(w, h, fold, k) {
+    const i = k.sw / 2;
+    const r = Math.min(k.r, fold * 0.6);
+    const path = `M${n(i + r)},${n(i)} H${n(w - fold)} L${n(w - i)},${n(fold)} V${n(h - i - r)} Q${n(w - i)},${n(h - i)} ${n(w - i - r)},${n(h - i)} H${n(i + r)} Q${n(i)},${n(h - i)} ${n(i)},${n(h - i - r)} V${n(i + r)} Q${n(i)},${n(i)} ${n(i + r)},${n(i)} Z`;
+    const edge = k.sw > 0 ? k.stroke : k.mark;
+    const weight = k.sw > 0 ? k.sw : k.rule;
+    return `<path d="${path}" fill="${k.fill}"${strokeAttrs(k)}/><path d="M${n(w - fold)},${n(i)} V${n(fold - r * 0.6)} Q${n(w - fold)},${n(fold)} ${n(w - fold + r * 0.6)},${n(fold)} H${n(w - i)}" fill="none" stroke="${edge}" stroke-width="${n(weight)}" stroke-linejoin="round" stroke-linecap="round"/>`;
+  }
+  function doc(o) {
+    const { x, y, w, h, k } = resolve("doc", o);
+    const small = w < 28;
+    const fold = Math.round(w * 0.32);
+    let s = pageOutline(w, h, fold, k);
+    if (k.hasMarks) {
+      const pad = small ? 3 : Math.round(w * 0.2);
+      const full = small ? [0.6, 1, 1] : [0.55, 1, 1, 0.8, 1, 0.45];
+      const gap = small ? 3 : Math.max(5, (h - fold - pad * 2 - 4) / 5);
+      s += rules(pad, fold + (small ? 2.5 : pad * 0.8), w - pad * 2, gap, linesFor(o.depth, full), k);
+    }
+    return group(x, y, s);
+  }
+  function image(o) {
+    const { x, y, w, h, k } = resolve("image", o);
+    let s = box(0, 0, w, h, k);
+    if (k.hasMarks || k.sw === 0) {
+      const sw = k.sw > 0 ? Math.min(k.sw, 1.5) : k.rule;
+      const stroke = k.sw > 0 ? k.stroke : k.mark;
+      const attrs = `fill="none" stroke="${stroke}" stroke-width="${n(sw)}" stroke-linejoin="round" stroke-linecap="round"`;
+      if ((o.subject ?? "scene") === "person") {
+        s += `<circle cx="${n(w / 2)}" cy="${n(h * 0.38)}" r="${n(h * 0.16)}" ${attrs}/>`;
+        s += `<path d="M${n(w / 2 - h * 0.32)},${n(h - k.sw - sw / 2)} a${n(h * 0.32)},${n(h * 0.26)} 0 0 1 ${n(h * 0.64)},0" ${attrs}/>`;
+      } else {
+        s += `<circle cx="${n(w * 0.7)}" cy="${n(h * 0.33)}" r="${n(Math.max(1, h * 0.1))}" ${attrs}/>`;
+        s += `<polyline points="${n(w * 0.12)},${n(h * 0.8)} ${n(w * 0.38)},${n(h * 0.46)} ${n(w * 0.58)},${n(h * 0.72)} ${n(w * 0.7)},${n(h * 0.6)} ${n(w * 0.88)},${n(h * 0.8)}" ${attrs}/>`;
+      }
+    }
+    return group(x, y, s);
+  }
+  function note(o) {
+    const { x, y, w, h, k } = resolve("note", o);
+    const small = w < 28;
+    let s = box(0, 0, w, h, k);
+    const spine = Math.max(small ? 3 : 4, Math.round(w * 0.27));
+    const inset = k.sw > 0 ? k.sw : 0;
+    s += line(spine, inset + (k.sw > 0 ? k.sw / 2 : 0), spine, h - inset - (k.sw > 0 ? k.sw / 2 : 0), k.sw > 0 ? k.stroke : k.mark, k.sw > 0 ? Math.min(k.sw, small ? 1.25 : 1.5) : k.rule);
+    if (k.hasMarks) {
+      const left = spine + (small ? 2 : 6);
+      const right = small ? 2.5 : 7;
+      const top = small ? h * 0.3 : h * 0.24;
+      const gap = small ? 3 : Math.max(5, h * 0.145);
+      s += rules(left, top, w - left - right, gap, linesFor(o.depth, small ? [1, 0.7, 1] : [1, 0.7, 1, 0.5]), k);
+    }
+    return group(x, y, s);
+  }
+  function key(o) {
+    const { x, y, w, h, k } = resolve("key", o);
+    const solid = k.sw === 0;
+    return group(x, y, keyMark(w, h, solid ? k.fill : k.stroke, solid ? Math.max(1.5, h * 0.2) : k.sw, solid ? k.mark : void 0, palette[o.theme].ground));
+  }
+  function keyMark(w, h, color, weight, hole, ground) {
+    const r = h / 2 - weight / 2;
+    const cy = h / 2;
+    const right = w - weight / 2;
+    const tooth = Math.max(1.5, h * 0.32);
+    const a = Math.max(2.5, w * 0.1);
+    let s = `<circle cx="${n(h / 2)}" cy="${n(cy)}" r="${n(r)}" fill="${hole ? color : ground}" stroke="${color}" stroke-width="${n(weight)}"/>`;
+    s += `<path d="M${n(h - weight / 2)},${n(cy)} H${n(right)} M${n(right)},${n(cy)} V${n(cy + tooth)} M${n(right - a)},${n(cy)} V${n(cy + tooth * 0.75)}" fill="none" stroke="${color}" stroke-width="${n(weight)}" stroke-linecap="round" stroke-linejoin="round"/>`;
+    if (hole) s += `<circle cx="${n(h / 2)}" cy="${n(cy)}" r="${n(Math.max(1, r * 0.35))}" fill="${hole}"/>`;
+    return s;
+  }
+  function chat(o) {
+    const { x, y, w, h, k } = resolve("chat", o);
+    const small = w < 28;
+    const i = k.sw / 2;
+    const bh = h * 0.78;
+    const r = Math.min(k.r * 1.2, bh / 3);
+    const tx = w * 0.22;
+    const tw = Math.max(2.5, w * 0.14);
+    const path = `M${n(i + r)},${n(i)} H${n(w - i - r)} Q${n(w - i)},${n(i)} ${n(w - i)},${n(i + r)} V${n(bh - r)} Q${n(w - i)},${n(bh)} ${n(w - i - r)},${n(bh)} H${n(tx + tw)} L${n(tx)},${n(h - i)} V${n(bh)} H${n(i + r)} Q${n(i)},${n(bh)} ${n(i)},${n(bh - r)} V${n(i + r)} Q${n(i)},${n(i)} ${n(i + r)},${n(i)} Z`;
+    let s = `<path d="${path}" fill="${k.fill}"${strokeAttrs(k)}/>`;
+    if (k.hasMarks) {
+      const pad = small ? 3.5 : Math.round(w * 0.18);
+      s += rules(pad, small ? bh / 2 - 1.5 : bh * 0.32, w - pad * 2, small ? 3 : Math.max(5, bh * 0.2), linesFor(o.depth, small ? [1, 0.6] : [1, 0.7, 0.85]), k);
+    }
+    return group(x, y, s);
+  }
+  function contact(o) {
+    const { x, y, w, h, k } = resolve("contact", o);
+    const small = w < 28;
+    let s = box(0, 0, w, h, k);
+    const sw = k.sw > 0 ? Math.min(k.sw, 1.5) : k.rule;
+    const stroke = k.sw > 0 ? k.stroke : k.mark;
+    const attrs = `fill="none" stroke="${stroke}" stroke-width="${n(sw)}" stroke-linecap="round"`;
+    const cx = small ? w / 2 : w * 0.3;
+    const r = h * 0.15;
+    const sh = h * 0.26;
+    s += `<circle cx="${n(cx)}" cy="${n(h * 0.4)}" r="${n(r)}" ${attrs}/>`;
+    s += `<path d="M${n(cx - sh)},${n(h * 0.8)} a${n(sh)},${n(h * 0.22)} 0 0 1 ${n(sh * 2)},0" ${attrs}/>`;
+    if (!small && k.hasMarks) s += rules(w * 0.56, h * 0.38, w * 0.3, Math.max(5, h * 0.17), linesFor(o.depth, [1, 0.7, 0.85]), k);
+    return group(x, y, s);
+  }
+  function screen(o) {
+    const { x, y, w, h, k } = resolve("screen", o);
+    const small = w < 28;
+    const foot = small ? 3 : Math.round(h * 0.16);
+    const sh = h - foot;
+    let s = box(0, 0, w, sh, k);
+    const leg = k.sw > 0 ? k.stroke : k.fill;
+    const weight = small ? 1.25 : 1.5;
+    s += line(w / 2, sh, w / 2, h - weight / 2, leg, weight);
+    s += line(w * 0.32, h - weight / 2, w * 0.68, h - weight / 2, leg, weight);
+    if (k.hasMarks && o.depth !== "name") {
+      const pad = small ? 3 : Math.round(w * 0.14);
+      s += rules(pad, pad + 0.5, w - pad * 2, 0, [1], k);
+      if (o.depth !== "subject" && !small) {
+        const yy = pad + 6;
+        const bw = (w - pad * 2) * 0.4;
+        s += box(pad, yy, bw, sh - yy - pad, { ...k, fill: "none", stroke: k.mark, sw: k.rule }, Math.max(1, k.r * 0.6));
+        if (o.depth === "full") s += rules(pad + bw + 5, yy + 1, w - pad * 2 - bw - 5, 5, [1, 0.7, 1], k);
+      }
+    }
+    return group(x, y, s);
+  }
+  function folder(o) {
+    const { x, y, w, h, k } = resolve("folder", o);
+    const small = w < 28;
+    const i = k.sw / 2;
+    const r = Math.min(k.r, h * 0.2);
+    const tabH = small ? 3 : Math.round(h * 0.17);
+    const tabW = w * 0.38;
+    const path = `M${n(i)},${n(h - i - r)} V${n(i + r)} Q${n(i)},${n(i)} ${n(i + r)},${n(i)} H${n(tabW)} L${n(tabW + tabH)},${n(tabH)} H${n(w - i - r)} Q${n(w - i)},${n(tabH)} ${n(w - i)},${n(tabH + r)} V${n(h - i - r)} Q${n(w - i)},${n(h - i)} ${n(w - i - r)},${n(h - i)} H${n(i + r)} Q${n(i)},${n(h - i)} ${n(i)},${n(h - i - r)} Z`;
+    let s = `<path d="${path}" fill="${k.fill}"${strokeAttrs(k)}/>`;
+    if (k.hasMarks && o.depth !== "name") {
+      const pad = k.sw > 0 ? k.sw : 0;
+      s += line(pad + k.rule / 2, tabH + (small ? 3 : 7), w - pad - k.rule / 2, tabH + (small ? 3 : 7), k.sw > 0 ? k.stroke : k.mark, k.sw > 0 ? Math.min(k.sw, 1.5) : k.rule);
+    }
+    return group(x, y, s);
+  }
+  var draw = { event, mail, recording, doc, image, note, key, chat, contact, screen, folder };
+  function pictogram(kind, o) {
+    const layers = Math.max(1, Math.min(o.layers ?? 1, 5));
+    if (layers === 1) return draw[kind](o);
+    const extra = (layers - 1) * 3;
+    const x = o.x ?? 0;
+    const y = o.y ?? 0;
+    const h = o.h ?? naturalHeight(kind, o.w, o.depth, layers);
+    const fw = o.w - extra;
+    const fh = h - extra;
+    const k = inkOf(o.level, o.depth, o.theme, o.w);
+    const back = { ...k, fill: palette[o.theme].ground, stroke: k.sw > 0 ? k.stroke : k.fill, sw: Math.min(k.sw > 0 ? k.sw : 1.5, 1.5) };
+    let s = "";
+    for (let j = layers - 1; j >= 1; j--) {
+      s += kind === "key" ? group(x + j * 3, y + extra - j * 3, keyMark(fw, fh, back.stroke, back.sw, void 0, back.fill)) : box(x + j * 3, y + extra - j * 3, fw, fh, back);
+    }
+    return s + draw[kind]({ ...o, x, y: y + extra, w: fw, h: fh, layers: 1 });
+  }
+  var CHIP = 16;
+  function chip(kind, level, depth, theme, x = 0, y = 0) {
+    const w = chipWidth(kind);
+    const h = Math.min(CHIP, naturalHeight(kind, w, depth === "full" && kind === "mail" ? "subject" : depth, 1));
+    const d = kind === "mail" && depth !== "name" ? "subject" : depth;
+    return draw[kind]({ level, depth: d, theme, x, y: y + (CHIP - h), w, h });
+  }
+  function chipWidth(kind) {
+    switch (kind) {
+      case "key":
+        return 28;
+      case "recording":
+        return 24;
+      case "mail":
+      case "image":
+      case "contact":
+      case "folder":
+        return 20;
+      case "doc":
+      case "note":
+        return 12;
+      case "event":
+        return 15;
+      case "chat":
+      case "screen":
+        return 18;
+    }
+  }
+  function esc(s) {
+    return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  }
+
+  // ../kite/hooks/ui/draw.ts
+  var TOKENS = [
+    ["ground", "g"],
+    ["ink", "i"],
+    ["red", "r"],
+    ["onRed", "o"],
+    ["grey", "y"],
+    ["greyText", "t"],
+    ["shelf", "s"],
+    ["slot", "l"]
+  ];
+  function varsOf(theme) {
+    return TOKENS.map(([name, token]) => `--k${token}:${palette[theme][name]}`).join(";");
+  }
+  var AUTO_STYLE = `svg{${varsOf("light")}}@media (prefers-color-scheme:dark){svg{${varsOf("dark")}}}`;
+  function themeOf(mode) {
+    return mode === "auto" ? "dark" : mode;
+  }
+  function paint(markup, mode) {
+    if (mode !== "auto") return markup;
+    let out = markup;
+    for (const [name, token] of TOKENS) out = out.split(`"${palette.dark[name]}"`).join(`"var(--k${token})"`);
+    return out;
+  }
+  var n2 = (v) => String(Math.round(v * 100) / 100);
+  function svgDoc(w, h, inner, mode, css = "", isStretched = false, top = 0) {
+    const style = `${mode === "auto" ? AUTO_STYLE : ""}${css}`;
+    return `<svg xmlns="http://www.w3.org/2000/svg" width="${n2(w)}" height="${n2(h)}" viewBox="0 ${n2(top)} ${n2(w)} ${n2(h)}"${isStretched ? ' preserveAspectRatio="none"' : ""}>${style === "" ? "" : `<style>${style}</style>`}${paint(inner, mode)}</svg>`;
+  }
+  var WIDTH = { event: 1, mail: 1, recording: 1, doc: 0.56, note: 0.56, image: 1, key: 1, chat: 0.7, contact: 0.8, screen: 0.8, folder: 1 };
+  var MAX_W = 600;
+  var MIN_W = 240;
+  function geometryOf(width) {
+    const W = Math.round(Math.min(MAX_W, Math.max(MIN_W, Number.isFinite(width) ? width : 400)));
+    const isNarrow = W < 360;
+    const M = isNarrow ? 16 : 24;
+    return { W, M, CW: W - M * 2, isNarrow };
+  }
+  function isWide(ch) {
+    const c = ch.codePointAt(0) ?? 0;
+    return c >= 4352 && c <= 4447 || c >= 11904 && c <= 42191 || c >= 44032 && c <= 55203 || c >= 63744 && c <= 64255 || c >= 65072 && c <= 65103 || c >= 65280 && c <= 65376 || c >= 65504 && c <= 65510 || c >= 127744 && c <= 129791 || c >= 131072 && c <= 262141;
+  }
+  var narrowWeigh = (ch) => isWide(ch) ? 1.9 : 1;
+  function unitsOf(text, weigh = narrowWeigh) {
+    let u = 0;
+    for (const ch of text) u += weigh(ch);
+    return u;
+  }
+  function clipUnits(text, max, weigh = narrowWeigh, keepTail = false) {
+    if (unitsOf(text, weigh) <= max) return text;
+    const room = max - weigh("\u2026");
+    const chars = Array.from(keepTail ? text.replace(/^…/, "") : text);
+    if (keepTail) chars.reverse();
+    let u = 0;
+    let out = "";
+    for (const ch of chars) {
+      const w = weigh(ch);
+      if (u + w > room) break;
+      out = keepTail ? ch + out : out + ch;
+      u += w;
+    }
+    return keepTail ? `\u2026${out.trimStart()}` : `${out.trimEnd()}\u2026`;
+  }
+  var CELL_SEEN_PX = 8.6;
+  var PLACE_UNIT_PX = 7.6;
+  var placeWeigh = (ch) => {
+    if (isWide(ch)) return 1.9;
+    if (/[il.,:;'|!]/.test(ch)) return 0.5;
+    if (/[ftrj\-/ ]/.test(ch)) return 0.65;
+    if (/[mwMW]/.test(ch)) return 1.45;
+    if (ch === "I") return 0.55;
+    if (/[A-Z]/.test(ch)) return 1.15;
+    return 1;
+  };
+  function isHostWord(word) {
+    return word.startsWith("[") || /^[^\s.]+(?:\.[^\s.]+)+$/.test(word);
+  }
+  function domainOf(host) {
+    if (!isHostWord(host) || host.startsWith("[") || /^\d+(?:\.\d+){3}$/.test(host)) return void 0;
+    const labels = host.split(".");
+    return labels.slice(labels.length > 2 && labels.at(-2).length <= 3 ? -3 : -2).join(".");
+  }
+  function cutEnd(text, max, weigh) {
+    const cut = clipUnits(text, max, weigh);
+    return cut.endsWith("\u2026") && cut !== text ? `${cut.slice(0, -1).replace(/[.\-_\s]+$/, "")}\u2026` : cut;
+  }
+  function keepsDomain(place, max, weigh = placeWeigh) {
+    if (unitsOf(place, weigh) <= max) return true;
+    const domain = domainOf(place);
+    return domain !== void 0 && unitsOf(`\u2026${domain}`, weigh) <= max;
+  }
+  function cutDomain(domain, max, weigh) {
+    const labels = domain.split(".");
+    let kept = "";
+    for (const label of labels.slice(0, -1)) {
+      const more = kept === "" ? label : `${kept}.${label}`;
+      if (unitsOf(`${more}\u2026`, weigh) > max) break;
+      kept = more;
+    }
+    return kept !== "" && unitsOf(`${kept}\u2026`, weigh) >= max * 0.6 ? `${kept}\u2026` : cutEnd(domain, max, weigh);
+  }
+  function clipHost(place, max, weigh = placeWeigh) {
+    if (unitsOf(place, weigh) <= max) return place;
+    const domain = domainOf(place);
+    if (domain === void 0) return cutEnd(place, max, weigh);
+    if (unitsOf(`\u2026${domain}`, weigh) > max) return cutDomain(domain, max, weigh);
+    const labels = place.split(".");
+    let kept = domain;
+    for (let i = labels.length - domain.split(".").length - 1; i >= 0; i--) {
+      const more = `${labels[i]}.${kept}`;
+      if (unitsOf(`\u2026${more}`, weigh) > max) break;
+      kept = more;
+    }
+    return `\u2026${kept}`;
+  }
+  var SLOT_KIND = {
+    calendar: "event",
+    mail: "mail",
+    meetings: "recording",
+    chat: "chat",
+    docs: "doc",
+    memory: "note",
+    shared: "note",
+    keys: "key",
+    files: "folder",
+    photos: "image",
+    screen: "screen",
+    contacts: "contact",
+    browser: "screen",
+    other: "doc"
+  };
+  var DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+  var pad2 = (v) => String(v).padStart(2, "0");
+  function hhmm(d) {
+    return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+  }
+  function isMidnight(d) {
+    return d.getHours() === 0 && d.getMinutes() === 0;
+  }
+  function isSameDay(a, b) {
+    const x = new Date(a);
+    const y = new Date(b);
+    return x.getFullYear() === y.getFullYear() && x.getMonth() === y.getMonth() && x.getDate() === y.getDate();
+  }
+  function seedOf(id) {
+    let h = 7;
+    for (let i = 0; i < id.length; i++) h = Math.imul(h, 31) + id.charCodeAt(i) >>> 0;
+    return h % 97 + 1;
+  }
+  var PERSON = /passport|photo ?id|driver'?s? ?licen[cs]e|licen[cs]e|portrait|selfie|headshot|\bface\b|\bid ?card|身份证|护照|驾照|证件|头像|自拍/i;
+  function drawDepth(depth) {
+    return depth === "unknown" ? "subject" : depth;
+  }
+  var NOUNS = {
+    event: "events",
+    mail: "threads",
+    recording: "meetings",
+    doc: "files",
+    image: "images",
+    note: "notes",
+    key: "keys",
+    chat: "chats",
+    contact: "contacts",
+    screen: "screens",
+    folder: "files"
+  };
+  function nounOf(kind, source, level) {
+    const noun = source === "docs" && (kind === "doc" || kind === "folder") ? "documents" : NOUNS[kind];
+    return level === "private" ? `private ${noun}` : noun;
+  }
+  function layersFor(count) {
+    return count <= 1 ? 1 : count <= 5 ? 2 : count <= 20 ? 3 : count <= 80 ? 4 : 5;
+  }
+  function single(item) {
+    const kind = item.kind;
+    const isStack = item.isStack === true;
+    const count = isStack ? Math.max(1, item.count ?? 1) : 1;
+    const noun = nounOf(kind, item.source);
+    const out = {
+      id: item.id,
+      members: [item.id],
+      kind,
+      level: item.level,
+      depth: drawDepth(item.depth),
+      layers: isStack ? Math.max(2, layersFor(count)) : 1,
+      count,
+      isStack,
+      title: isStack ? `${count} ${noun}` : item.title !== "" ? item.title : kind,
+      seed: seedOf(item.id),
+      span: kind === "key" || kind === "recording" && (item.minutes ?? 0) > 45 ? 2 : 1
+    };
+    if (isStack) out.noun = noun;
+    if (item.level === "high") {
+      const word = reasonWord(item);
+      if (word !== void 0) out.word = word;
+    }
+    if (isHeldNote(item)) out.isHeld = true;
+    if (kind === "event" && item.when !== void 0) {
+      const d = new Date(item.when);
+      out.text = isMidnight(d) ? { top: (DAYS[d.getDay()] ?? "").toUpperCase(), main: String(d.getDate()) } : { top: (DAYS[d.getDay()] ?? "").toUpperCase(), main: hhmm(d) };
+    }
+    if (kind === "image") out.subject = item.reason === "identity" || PERSON.test(item.title) ? "person" : "scene";
+    return out;
+  }
+  function memberOrigin(items) {
+    const first = items[0]?.origin;
+    const origin = first && items.every((item) => item.origin?.label === first.label && item.origin.folder === first.folder) ? first : void 0;
+    const loadedAtStart = items.length > 0 && items.every((item) => item.loadedAtStart || item.connector === "Context");
+    const agent = items[0]?.importedFrom;
+    return { origin, loadedAtStart, ...agent !== void 0 && items.every((item) => item.importedFrom === agent) ? { importedFrom: agent } : {} };
+  }
+  function destinationTime(at, now) {
+    return at > 0 ? isSameDay(at, now) ? hhmm(new Date(at)) : localDateTime(at) : "";
+  }
+  function openRoute(route) {
+    if (route.idle.length === 0) return route;
+    const rows = route.rows.map((row) => ({ ...row }));
+    let at = Math.max(0, rows.findIndex((row) => row.place?.tone === "ink")) + 1;
+    for (const name of route.idle) {
+      while (at < rows.length && rows[at].place !== void 0) at++;
+      if (at >= rows.length) rows.push({});
+      rows[at].place = { name, count: 0, tone: "dim" };
+      at++;
+    }
+    return { ...route, rows };
+  }
+  var ROUTE_PITCH = 32;
+  var ROUTE_TIGHT_CW = 300;
+  function routeWidth(cw) {
+    const c = Number.isFinite(cw) ? cw : 320;
+    return c < ROUTE_TIGHT_CW ? 40 : Math.max(40, Math.round(58 * c / 320));
+  }
+  var routeHeld;
+  function routeSlices(route, cw, mode) {
+    const w = routeWidth(cw);
+    const key2 = `${mode}|${w}|${route.rows.length}|${route.lines.map((l) => `${l.from}-${l.to}-${l.isRed ? 1 : 0}`).join(",")}`;
+    if (routeHeld?.key === key2) return routeHeld.out;
+    const pal = palette[themeOf(mode)];
+    const y = (row) => row * ROUTE_PITCH + ROUTE_PITCH / 2;
+    const curve = (from, to, colour, width) => `<path d="M0,${n2(y(from))} C${n2(w * 0.55)},${n2(y(from))} ${n2(w * 0.45)},${n2(y(to))} ${n2(w)},${n2(y(to))}" fill="none" stroke="${colour}" stroke-width="${width}"/>`;
+    const grey = route.lines.filter((line2) => !line2.isRed);
+    const red = route.lines.filter((line2) => line2.isRed);
+    let s = grey.map((line2) => curve(line2.from, line2.to, pal.grey, 0.75)).join("") + red.map((line2) => curve(line2.from, line2.to, pal.red, 1.5)).join("");
+    for (const to of new Set(grey.map((line2) => line2.to))) s += `<circle cx="${n2(w)}" cy="${n2(y(to))}" r="1.6" fill="${pal.grey}"/>`;
+    for (const to of new Set(red.map((line2) => line2.to))) s += `<circle cx="${n2(w)}" cy="${n2(y(to))}" r="2" fill="${pal.red}"/>`;
+    const out = { width: w, slices: route.rows.map((_, row) => svgDoc(w, ROUTE_PITCH, s, mode, "", false, row * ROUTE_PITCH)) };
+    routeHeld = { key: key2, out };
+    return out;
+  }
+  function walkOrder(model) {
+    return model.groups.flatMap((group2) => group2.lines.flatMap((line2) => line2.isStack ? [line2.id, ...line2.members] : [line2.id]));
+  }
+  var WORDMARK = "Memory Console";
+  var GLYPH_W = 12;
+  function glyphSvg(mode, isRed = false) {
+    const pal = palette[themeOf(mode)];
+    return svgDoc(GLYPH_W, GLYPH_W, `<path d="M0,0 H6 V6 H12 V12 H0 Z" fill="${isRed ? pal.red : pal.ink}"/>`, mode);
+  }
+  var DETAIL_PIC_W = 88;
+  function detailPictogram(item, mode) {
+    const theme = themeOf(mode);
+    const d = single(item);
+    const kind = d.kind === "note" ? "doc" : d.kind;
+    const cell = 82;
+    const w = Math.min(DETAIL_PIC_W, d.kind === "key" || d.kind === "recording" ? DETAIL_PIC_W : Math.round(cell * WIDTH[d.kind]) + (d.layers - 1) * 3);
+    const h = naturalHeight(kind, w, d.depth, d.layers);
+    const svg = svgDoc(w, h, pictogram(kind, { level: d.level, depth: d.depth, theme, w, h, text: d.text, layers: d.layers, seed: d.seed, subject: d.subject }), mode);
+    return { svg, width: w, height: h };
+  }
+  var STRETCH_W = 4096;
+  function hairlineSvg(mode) {
+    const pal = palette[themeOf(mode)];
+    return svgDoc(STRETCH_W, 1, `<rect x="0" y="0" width="${STRETCH_W}" height="1" fill="${pal.shelf}"/>`, mode, "", true);
+  }
+  function markFragment(m, theme, x, y) {
+    if (m.layers > 1) {
+      const w = chipWidth(m.kind) + 3;
+      const h = Math.min(CHIP, naturalHeight(m.kind, w, m.depth === "full" && m.kind === "mail" ? "subject" : m.depth, 2));
+      return { s: pictogram(m.kind, { level: m.level, depth: m.kind === "mail" && m.depth !== "name" ? "subject" : m.depth, theme, x, y: y + CHIP - h, w, h, layers: 2 }), w };
+    }
+    return { s: chip(m.kind, m.level, m.depth, theme, x, y), w: chipWidth(m.kind) };
+  }
+  var LINE_CHIP_DRAWN_W = 26;
+  var LINE_H = 24;
+  var LINE_MARK_MAX = 24;
+  function lineChipSvg(m, mode) {
+    const mark = markFragment({ ...m, kind: m.kind === "note" ? "doc" : m.kind }, themeOf(mode), 0, 0);
+    const scale = mark.w > LINE_MARK_MAX ? LINE_MARK_MAX / mark.w : 1;
+    const y = (LINE_H - CHIP * scale) / 2;
+    const inner = scale === 1 ? `<g transform="translate(0 ${n2(y)})">${mark.s}</g>` : `<g transform="translate(0 ${n2(y)}) scale(${n2(scale)})">${mark.s}</g>`;
+    return svgDoc(LINE_CHIP_DRAWN_W, LINE_H, inner, mode);
+  }
+  function tokenWords(tokens) {
+    const t = Math.max(0, Math.round(tokens));
+    const short = (v, decimals) => {
+      const f = 10 ** decimals;
+      return String(Math.round(v * f) / f);
+    };
+    if (t < 1e3) return String(t);
+    if (t < 1e4) {
+      const k2 = short(t / 1e3, 1);
+      return Number(k2) >= 10 ? "10K" : `${k2}K`;
+    }
+    const k = Math.round(t / 1e3);
+    if (k < 1e3) return `${k}K`;
+    return `${short(t / 1e6, 1)}M`;
+  }
+  var CONTEXT_NARROW_CW = 300;
+  function contextWords(fill, isNarrow = false) {
+    const percent = `${Math.round(fill.percent)}%`;
+    const used = tokenWords(fill.tokens);
+    const window2 = tokenWords(fill.window);
+    return { percent, tokens: isNarrow ? `${used} tokens` : `${used} of ${window2} tokens`, alt: `Context ${percent} used, ${used} of ${window2} tokens` };
+  }
+  function contextBarSvg(fill, mode) {
+    const pal = palette[themeOf(mode)];
+    const share = Math.min(1, Math.max(0, fill.percent / 100));
+    const used = share > 0 ? Math.max(1, Math.round(STRETCH_W * share)) : 0;
+    const s = `<rect x="0" y="0" width="${STRETCH_W}" height="3" fill="${pal.shelf}"/>` + (used > 0 ? `<rect x="0" y="0" width="${used}" height="3" fill="${pal.ink}"/>` : "");
+    return { svg: svgDoc(STRETCH_W, 3, s, mode, "", true), height: 3, alt: contextWords(fill).alt };
+  }
+
+  // ../kite/hooks/ui/tree.ts
+  var CELL_PX = 8;
+  var MAX_COLS = 70;
+  var RED = "#E4002B";
+  function cells(px) {
+    return Math.max(0, Math.round(px / CELL_PX));
+  }
+  function insetOf(g) {
+    return g.isNarrow ? "lg" : "xl";
+  }
+  var NOTHING_YET = "Nothing taken yet";
+  var LOADING = "Reading this session";
+  function quietAction(E, key2, label, onPress) {
+    const words = E.Text({ size: "footnote", wrap: "truncate-end", children: label });
+    return E.Button({ key: key2, plain: true, dimColor: true, label, onPress, children: words });
+  }
+  function deskMinHeight(bodyRows) {
+    return bodyRows === void 0 || !Number.isFinite(bodyRows) ? {} : { minHeight: Math.max(0, Math.floor(bodyRows) - 1) };
+  }
+  var SENT_WORD = "Sent";
+  function tagText(E, tag, wordLimit) {
+    const isCut = isHostWord(tag.word) && !keepsDomain(tag.word, wordLimit);
+    const shown = isCut ? SENT_WORD : isHostWord(tag.word) ? clipHost(tag.word, wordLimit) : clipUnits(tag.word, wordLimit);
+    const tone = tag.isHeld === true ? { dimColor: true } : { color: RED, weight: "semibold" };
+    const word = E.Text({ size: "footnote", ...tone, wrap: "truncate-end", children: shown });
+    if (!tag.more || isCut) return word;
+    return E.Text({ size: "footnote", wrap: "truncate-end", children: [word, E.Text({ dimColor: true, children: ` +${tag.more}` })] });
+  }
+  function idleWords(count) {
+    return `+${count} ${count === 1 ? "place" : "places"}, nothing carried`;
+  }
+  function trailing(E, child) {
+    return E.Box({ flexShrink: 0, marginLeft: "xs", children: child });
+  }
+  var RULE_ALT = "Divider";
+  function chipAlt(level, depth) {
+    if (level === "slot") return "Not taken";
+    if (level === "high") return "High risk";
+    if (level === "private") return "Private";
+    return depth === "name" ? "Name only" : "Taken";
+  }
+  function ruleOf(E, mode, marginTop) {
+    return E.Box({ marginTop, children: E.Svg({ source: hairlineSvg(mode), alt: RULE_ALT, width: STRETCH_W, height: 1 }) });
+  }
+  function countWords(count, plural) {
+    return `${count} ${count === 1 ? plural.replace(/s$/, "") : plural}`;
+  }
+  function originText(E, label, g, isFolder = false) {
+    const text = isFolder ? clipUnits(label, whereUnits(g), void 0, true) : label;
+    return E.Text({ dimColor: true, size: "footnote", wrap: "truncate-end", children: text });
+  }
+  function rightColumn(E, line2, g) {
+    if (line2.tag) return tagText(E, line2.tag, whereUnits(g));
+    if (line2.origin && !(line2.isOriginFolder && line2.where !== void 0)) return originText(E, line2.origin, g, line2.isOriginFolder);
+    return void 0;
+  }
+  function headingRow(E, group2, g) {
+    return E.Box({
+      flexDirection: "row",
+      alignItems: "center",
+      children: [
+        E.Box({ flexShrink: 1, minWidth: 0, children: E.Text({ weight: E.Svg ? "semibold" : "bold", wrap: "truncate-end", children: group2.name }) }),
+        E.Box({ width: 1, flexShrink: 0 }),
+        E.Box({ flexShrink: 0, children: E.Text({ dimColor: true, tabular: true, children: String(group2.count) }) }),
+        ...group2.origin ? [E.Box({ flexGrow: 1 }), trailing(E, originText(E, group2.origin, g, group2.isOriginFolder))] : []
+      ]
+    });
+  }
+  function lineRow(E, mode, chip2, rest, key2) {
+    const Svg = E.Svg;
+    return E.Box({
+      ...key2 !== void 0 ? { key: key2 } : {},
+      flexDirection: "row",
+      alignItems: "center",
+      children: [E.Box({ flexShrink: 0, children: Svg({ source: lineChipSvg(chip2, mode), alt: chip2.alt, width: LINE_CHIP_DRAWN_W, height: LINE_H }) }), ...rest]
+    });
+  }
+  function plainName(E, text) {
+    return E.Box({ flexGrow: 1, flexShrink: 1, minWidth: 0, paddingLeft: "xs", children: text });
+  }
+  function whereUnits(g) {
+    return Math.min(24, Math.max(6, Math.floor(g.CW * 0.4 / 7)));
+  }
+  function itemLine(E, mode, line2, on, g, place = "line") {
+    const name = E.Button({
+      key: place === "line" ? `open:${line2.id}` : `open-risk:${line2.id}`,
+      plain: true,
+      label: line2.name,
+      ...line2.level === "ordinary" ? { dimColor: true } : {},
+      hover: { underline: true },
+      onPress: on.open(line2.id)
+    });
+    const parts = [E.Box({ flexShrink: 1, minWidth: 0, children: name })];
+    if (line2.where !== void 0) {
+      const where = clipUnits(line2.where, whereUnits(g), void 0, line2.isWhereTail === true);
+      parts.push(E.Box({ flexShrink: line2.tag || line2.origin && !line2.isOriginFolder ? 1 : 0, minWidth: 0, children: E.Text({ size: "footnote", dimColor: true, wrap: "truncate-end", children: where }) }));
+    }
+    const rest = [E.Box({ flexDirection: "row", alignItems: "center", gap: "xs", flexGrow: 1, flexShrink: 1, minWidth: 0, children: parts })];
+    const right = rightColumn(E, line2, g);
+    if (right) rest.push(trailing(E, right));
+    return lineRow(E, mode, { ...line2, alt: chipAlt(line2.level, line2.depth) }, rest, `${place}:${line2.id}`);
+  }
+  function contextLine(E, fill, g, mode) {
+    const words = contextWords(fill, g.CW < CONTEXT_NARROW_CW);
+    const bar2 = contextBarSvg(fill, mode);
+    return E.Box({
+      flexDirection: "column",
+      marginTop: "md",
+      children: [
+        ruleOf(E, mode, void 0),
+        E.Box({
+          flexDirection: "row",
+          alignItems: "center",
+          marginTop: "xs",
+          children: [
+            E.Box({ flexShrink: 0, children: E.Text({ size: "footnote", dimColor: true, children: "Context" }) }),
+            E.Box({ flexGrow: 1, flexShrink: 1, minWidth: 0, marginX: "sm", children: E.Svg({ source: bar2.svg, alt: bar2.alt, width: STRETCH_W, height: bar2.height }) }),
+            E.Box({ flexShrink: 0, children: E.Text({ size: "footnote", tabular: true, children: words.percent }) }),
+            trailing(E, E.Text({ size: "footnote", dimColor: true, tabular: true, children: words.tokens }))
+          ]
+        })
+      ]
+    });
+  }
+  var HEAD_GAP = "lg";
+  var SECTION_GAP = "md";
+  var GLYPH_ALT = "KITE";
+  function wordmarkOf(E, mode, isRed) {
+    return [
+      E.Box({ flexShrink: 0, marginRight: "xs", children: E.Svg({ source: glyphSvg(mode, isRed), alt: GLYPH_ALT, width: GLYPH_W, height: GLYPH_W }) }),
+      E.Box({ flexShrink: 1, minWidth: 0, children: E.Text({ weight: "bold", wrap: "truncate-end", ...isRed ? { color: RED } : {}, children: WORDMARK }) })
+    ];
+  }
+  function headerOf(E, title, mode, isRed, action) {
+    const top = action === void 0 ? wordmarkOf(E, mode, isRed) : [
+      E.Box({ flexShrink: 0, flexDirection: "row", alignItems: "center", children: wordmarkOf(E, mode, isRed) }),
+      E.Box({ flexGrow: 1 }),
+      E.Box({ flexShrink: 1, minWidth: 0, marginLeft: "sm", marginRight: -0.7, children: action })
+    ];
+    return E.Box({
+      flexDirection: "column",
+      children: [
+        E.Box({ flexDirection: "row", alignItems: "center", children: top }),
+        title.trim() === "" ? null : E.Text({ maxLines: 2, children: title })
+      ]
+    });
+  }
+  var RISK_MAX = 6;
+  var ROUTE_BARE_CW = 260;
+  function routeLeft(cw) {
+    const c = Number.isFinite(cw) && cw > 0 ? cw : 320;
+    if (c < ROUTE_TIGHT_CW) return "48%";
+    return `${Math.min(40, Math.round(150 * 100 / c))}%`;
+  }
+  var ROUTE_ALT = "Route";
+  var STAT_WORDS = { sent: "sent elsewhere", high: "high-risk", taken: "taken" };
+  var STATS_TIGHT_CW = 256;
+  function statsStrip(E, stats, g, marginTop) {
+    const cell = (count, label, tone) => E.Box({
+      flexDirection: "column",
+      flexShrink: 1,
+      minWidth: 0,
+      children: [
+        E.Text({ size: "title", weight: "medium", tabular: true, ...tone, children: String(count) }),
+        E.Text({ size: "caption", dimColor: true, wrap: "truncate-end", maxLines: 1, children: label })
+      ]
+    });
+    return E.Box({
+      key: "stats",
+      flexDirection: "row",
+      gap: g.CW < STATS_TIGHT_CW ? "md" : "lg",
+      marginTop,
+      children: [
+        cell(stats.sent, STAT_WORDS.sent, stats.sent > 0 ? { color: RED } : { dimColor: true }),
+        cell(stats.high, STAT_WORDS.high, stats.high > 0 ? {} : { dimColor: true }),
+        cell(stats.taken, STAT_WORDS.taken, { dimColor: true })
+      ]
+    });
+  }
+  function routeSourceCell(E, mode, one) {
+    return [
+      E.Box({ flexShrink: 0, children: E.Svg({ source: lineChipSvg(one.chip, mode), alt: chipAlt(one.chip.level, one.chip.depth), width: LINE_CHIP_DRAWN_W, height: LINE_H }) }),
+      E.Box({ flexGrow: 1, flexShrink: 1, minWidth: 0, paddingLeft: "xs", children: E.Text({ wrap: "truncate-end", maxLines: 1, ...one.isInk ? {} : { dimColor: true }, children: one.name }) }),
+      E.Box({ flexShrink: 0, marginLeft: "xs", children: E.Text({ dimColor: true, tabular: true, children: String(one.count) }) })
+    ];
+  }
+  var ROUTE_STEP_PX = 8;
+  var DIGIT_PX = 8.7;
+  function routePlaceRoom(g, count) {
+    const cw = g.W / CELL_PX * CELL_SEEN_PX - 2 * g.M;
+    const left = cw * parseFloat(routeLeft(g.CW)) / 100;
+    const right = cw - left - routeWidth(g.CW) - 2 * ROUTE_STEP_PX;
+    return Math.max(4, (right - (count === void 0 ? 0 : ROUTE_STEP_PX + count.length * DIGIT_PX)) / PLACE_UNIT_PX);
+  }
+  function routePlaceCells(E, place, g) {
+    const tone = place.tone === "red" ? { color: RED } : place.tone === "dim" ? { dimColor: true } : {};
+    const isCounted = place.tone !== "dim" && !(g.CW < ROUTE_BARE_CW && place.tone === "ink") && !(g.CW < ROUTE_TIGHT_CW && place.tone === "red");
+    const count = isCounted ? String(place.count) : void 0;
+    const name = clipHost(place.name, routePlaceRoom(g, count));
+    const cells2 = [E.Box({ flexGrow: 1, flexShrink: 1, minWidth: 0, children: E.Text({ wrap: "truncate-end", maxLines: 1, ...tone, children: name }) })];
+    if (count !== void 0) cells2.push(E.Box({ flexShrink: 0, marginLeft: "xs", children: E.Text({ dimColor: true, tabular: true, children: count }) }));
+    return cells2;
+  }
+  function routeMap(E, route, g, mode) {
+    const slices = routeSlices(route, g.CW, mode);
+    const left = routeLeft(g.CW);
+    return E.Box({
+      key: "route",
+      flexDirection: "column",
+      marginTop: SECTION_GAP,
+      children: route.rows.map(
+        (row, i) => E.Box({
+          key: `route:${i}`,
+          flexDirection: "row",
+          alignItems: "center",
+          children: [
+            E.Box({ width: left, flexShrink: 0, flexDirection: "row", alignItems: "center", children: row.source !== void 0 ? routeSourceCell(E, mode, row.source) : null }),
+            E.Box({ flexShrink: 0, marginLeft: "xs", children: E.Svg({ source: slices.slices[i], alt: ROUTE_ALT, width: slices.width, height: ROUTE_PITCH }) }),
+            E.Box({ flexGrow: 1, flexShrink: 1, minWidth: 0, marginLeft: "xs", flexDirection: "row", alignItems: "center", children: row.place !== void 0 ? routePlaceCells(E, row.place, g) : null })
+          ]
+        })
+      )
+    });
+  }
+  function idleRow(E, count, isOpen, on) {
+    return E.Box({
+      key: "places",
+      flexDirection: "row",
+      marginTop: "xs",
+      marginLeft: -0.7,
+      children: E.Button({ key: "kite:places", plain: true, dimColor: true, label: isOpen ? "Hide places" : idleWords(count), onPress: on.togglePlaces ?? (() => void 0) })
+    });
+  }
+  function showAllRow(E, taken, isExpanded, on) {
+    return E.Box({
+      key: "all",
+      flexDirection: "row",
+      marginTop: "xs",
+      // The plain Button's own 6 px pad (0.7 of a cell) pulled back, as the detail does.
+      marginLeft: -0.7,
+      children: E.Button({ key: "kite:all", plain: true, dimColor: true, label: isExpanded ? "Hide" : `Show all ${taken} \u203A`, onPress: on.toggleAll ?? (() => void 0) })
+    });
+  }
+  function paneTree(E, p, on) {
+    if (E.Svg === void 0) throw new Error("paneTree needs Svg");
+    const g = geometryOf(p.width);
+    const model = p.model;
+    const handoff = p.handoff ?? {};
+    const children = [headerOf(E, p.title, p.mode, p.flashRed === true, handoff.action)];
+    const hasLive = p.live !== void 0 && model.state !== "loading";
+    if (hasLive) children.push(p.live);
+    const isCard = handoff.card !== void 0;
+    if (isCard) children.push(E.Box({ key: "handoff:card", flexDirection: "column", marginTop: SECTION_GAP, children: handoff.card }));
+    else if (handoff.line !== void 0) children.push(E.Box({ key: "handoff:line", flexDirection: "column", marginTop: SECTION_GAP, children: handoff.line }));
+    const hasFrom = !isCard && handoff.fromCodex !== void 0;
+    if (hasFrom) {
+      children.push(E.Box({ key: "handoff:from", flexDirection: "column", marginTop: SECTION_GAP, children: handoff.fromCodex }));
+      if (model.state === "list") children.push(ruleOf(E, p.mode, SECTION_GAP));
+    }
+    if (!isCard && model.state === "loading") children.push(E.Box({ marginTop: "sm", children: E.Text({ dimColor: true, children: LOADING }) }));
+    if (!isCard && model.state === "start" && !hasFrom) {
+      children.push(
+        E.Box({
+          flexDirection: "column",
+          marginTop: SECTION_GAP,
+          children: [
+            E.Text({ dimColor: true, children: NOTHING_YET }),
+            E.Box({
+              flexDirection: "column",
+              marginTop: "xs",
+              // Each store's own mark, inner lines and all, faint and dashed: every source known by its look.
+              children: model.reach.map(
+                (source) => lineRow(E, p.mode, { kind: SLOT_KIND[source], level: "slot", depth: "subject", layers: 1, alt: chipAlt("slot", "subject") }, [plainName(E, E.Text({ dimColor: true, wrap: "truncate-end", maxLines: 1, children: SOURCE_NAMES[source] }))])
+              )
+            })
+          ]
+        })
+      );
+    }
+    const isExpanded = p.isExpanded === true && !isCard;
+    if (!isCard && model.state === "list") {
+      const taken = model.stats?.taken ?? model.groups.reduce((a, group2) => a + group2.count, 0);
+      if (model.stats !== void 0) children.push(statsStrip(E, model.stats, g, SECTION_GAP));
+      if (model.route !== void 0) {
+        const isOpen = p.isPlacesOpen === true && model.route.idle.length > 0;
+        children.push(routeMap(E, isOpen ? openRoute(model.route) : model.route, g, p.mode));
+        if (model.route.idle.length > 0) children.push(idleRow(E, model.route.idle.length, isOpen, on));
+      }
+      children.push(ruleOf(E, p.mode, SECTION_GAP));
+      const risk = model.risk ?? [];
+      if (risk.length > 0) {
+        const shown = risk.slice(0, RISK_MAX).map((line2) => itemLine(E, p.mode, line2, on, g, "risk"));
+        if (risk.length > RISK_MAX) shown.push(E.Box({ key: "risk:more", children: E.Text({ dimColor: true, children: `+${risk.length - RISK_MAX} more` }) }));
+        children.push(E.Box({ key: "risk", flexDirection: "column", marginTop: SECTION_GAP, gap: "xs", children: shown }));
+      }
+      children.push(showAllRow(E, taken, isExpanded, on));
+    }
+    if (isExpanded) {
+      model.groups.forEach((group2, i) => {
+        const hasRule = i < model.groups.length - 1;
+        children.push(
+          E.Box({
+            key: `group:${group2.source}`,
+            flexDirection: "column",
+            marginTop: SECTION_GAP,
+            children: [
+              headingRow(E, group2, g),
+              ...group2.lines.map((line2) => itemLine(E, p.mode, line2, on, g)),
+              // 8 px of air under the group's last line.
+              hasRule ? ruleOf(E, p.mode, "xs") : null
+            ]
+          })
+        );
+      });
+    }
+    if (!isCard && handoff.codex !== void 0) children.push(handoff.codex);
+    if (model.state !== "loading" && p.context !== null) children.push(E.Box({ flexGrow: 1 }), contextLine(E, p.context, g, p.mode));
+    return E.Box({
+      flexDirection: "column",
+      paddingX: insetOf(g),
+      ...p.isCapped === true ? { width: MAX_COLS } : {},
+      ...deskMinHeight(p.bodyRows),
+      children
+    });
+  }
+  function heroLocation(d) {
+    if (!d.members) return d.location ?? detailLocation(d.item);
+    const found = memberOrigin(d.members);
+    const how = provenanceWords(found);
+    return found.origin ? [found.origin.label, found.origin.folder, ...how].filter(Boolean).join(", ") : how.length > 0 ? how.join(", ") : void 0;
+  }
+  var LABEL_PX = 78;
+  var LABEL_COLS = cells(LABEL_PX) + 2;
+  var STACK_BELOW_COLS = 40;
+  var GENERIC = /* @__PURE__ */ new Set(["dateTime", "date_time", "email", "displayName", "display_name", "value", "name", "text", "id"]);
+  function fieldLabel(path) {
+    const parts = path.replace(/\[\d+\]/g, "").split(".").filter((part) => part !== "");
+    if (parts.length === 0) return path;
+    const last = parts[parts.length - 1];
+    const name = parts.length > 1 && GENERIC.has(last) ? parts[parts.length - 2] : last;
+    return name.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/[_-]+/g, " ").toLowerCase().replace(/^(started|ended|created|updated) at$/, "$1");
+  }
+  function detailRow(E, g, children, extra = {}) {
+    if (E.Svg !== void 0) return E.Box({ flexDirection: "row", ...extra, children });
+    const margin = () => E.Box({ width: cells(g.M), flexShrink: 0 });
+    return E.Box({ flexDirection: "row", width: cells(g.W), ...extra, children: [margin(), ...children, margin()] });
+  }
+  function fieldRow(E, label, value, g, key2, layout = { isStacked: false }, isSmallValue = false) {
+    const isRepeat = label !== "" && label === layout.last;
+    layout.last = label;
+    const shown = isRepeat ? "" : label;
+    const text = () => E.Text({ dimColor: true, size: "footnote", wrap: "truncate-end", children: shown });
+    const marginTop = isRepeat ? "xs" : "sm";
+    if (layout.isStacked && E.Svg !== void 0) {
+      return E.Box({ key: key2, flexDirection: "column", marginTop, children: [shown === "" ? null : text(), E.Box({ minWidth: 0, children: value })] });
+    }
+    const labelBox = E.Svg !== void 0 && !isSmallValue ? E.Box({ width: LABEL_COLS, flexShrink: 0, height: 1, alignItems: "center", children: text() }) : E.Box({ width: LABEL_COLS, flexShrink: 0, children: text() });
+    return detailRow(E, g, [labelBox, E.Box({ flexGrow: 1, flexShrink: 1, minWidth: 0, children: value })], { key: key2, marginTop, alignItems: "flex-start" });
+  }
+  function isMarkdownItem(item) {
+    return item.kind === "note" || /\.(?:md|markdown|mdx)$/i.test(item.ref ?? "");
+  }
+  function readableMarkdown(text) {
+    const lines = text.replace(/\r\n?/g, "\n").split("\n");
+    let i = 0;
+    while (i < lines.length && lines[i].trim() === "") i++;
+    if (i < lines.length && /^#\s+\S/.test(lines[i])) lines.splice(0, i + 1);
+    return lines.map((line2) => line2.replace(/^(#{1,6})(\s+)/, (_, marks, space) => "#".repeat(Math.min(6, marks.length + 2)) + space)).join("\n").replace(/\n{3,}/g, "\n\n").trim();
+  }
+  function detailTree(E, d, width, mode, on, isCapped = false) {
+    const g = geometryOf(width);
+    const Svg = E.Svg;
+    const item = d.item;
+    const layout = { isStacked: Svg !== void 0 && Math.floor(width / CELL_PX) < STACK_BELOW_COLS };
+    const nav = (key2, label, onPress, isOn) => E.Button({ key: key2, plain: true, label, onPress, ...isOn ? {} : { dimColor: true } });
+    const top = Svg !== void 0 ? wordmarkOf(E, mode, false) : [E.Text({ weight: "bold", children: `\u2599 ${WORDMARK}` })];
+    const navs = [nav("kite:prev", "\u2191", on.prev, d.hasPrev), nav("kite:next", "\u2193", on.next, d.hasNext), nav("kite:close", "\xD7", on.close, true)];
+    top.push(E.Box({ flexGrow: 1 }), E.Box({ flexDirection: "row", gap: "xs", alignItems: "center", flexShrink: 0, ...Svg !== void 0 ? { marginRight: -0.7 } : {}, children: navs }));
+    const children = [detailRow(E, g, top, { alignItems: "center" })];
+    const title = d.title ?? (item.isStack === true ? `${item.count ?? 0} more ${nounOf(item.kind, item.source, item.level)}` : item.title || item.kind);
+    const location = heroLocation(d);
+    const head = [];
+    if (Svg !== void 0) {
+      const pic = detailPictogram(item, mode);
+      head.push(E.Box({ ...layout.isStacked ? { marginRight: "md" } : { width: LABEL_COLS }, flexShrink: 0, children: Svg({ source: pic.svg, alt: `${item.kind}, ${item.level}` }) }));
+    }
+    head.push(
+      E.Box({
+        flexDirection: "column",
+        flexShrink: 1,
+        minWidth: 0,
+        children: [
+          // Not a headline: the pictogram beside it carries the weight.
+          E.Text({ size: "heading", weight: "semibold", children: title }),
+          location ? E.Text({ dimColor: true, size: "footnote", children: location }) : null,
+          d.word ? E.Text({ size: "caption", children: [
+            E.Text({ color: RED, weight: "bold", children: d.word }),
+            ...d.matched.length ? ["  ", E.Text({ dimColor: true, children: d.matched.join(", ") })] : []
+          ] }) : null
+        ]
+      })
+    );
+    children.push(detailRow(E, g, head, Svg === void 0 ? { marginTop: 1 } : { marginTop: HEAD_GAP }));
+    const rule = () => Svg !== void 0 ? ruleOf(E, mode, "sm") : E.Box({ marginTop: 1, children: E.Text({ dimColor: true, children: "\u2500".repeat(Math.max(8, cells(g.CW))) }) });
+    const dim = (text) => E.Text({ dimColor: true, size: "footnote", children: text });
+    const button = (member) => E.Button({
+      key: `open:${member.id}`,
+      label: member.title || member.kind,
+      plain: true,
+      dimColor: true,
+      onPress: on.open(member.id)
+    });
+    const bodyRow = (child) => detailRow(E, g, [E.Box({ flexGrow: 1, flexShrink: 1, minWidth: 0, children: child })], { marginTop: "xs" });
+    const flush = Svg !== void 0 ? { marginLeft: -0.7 } : {};
+    const buttonRow = (child) => detailRow(E, g, [E.Box({ flexGrow: 1, flexShrink: 1, minWidth: 0, ...flush, children: child })], { marginTop: "xs" });
+    children.push(rule());
+    if (d.isReading) {
+      children.push(bodyRow(dim("\u2026")));
+    } else {
+      if (d.caption) children.push(bodyRow(dim(d.caption)));
+      for (const member of d.members ?? []) children.push(buttonRow(button(member)));
+      for (const [i, field] of d.fields.entries()) {
+        const value = E.Text({ size: "body", children: field.value });
+        if (item.kind === "mail" || item.kind === "chat") {
+          children.push(bodyRow(E.Box({ flexDirection: "column", children: [dim(field.name), value] })));
+        } else children.push(fieldRow(E, fieldLabel(field.name), value, g, `f${i}`, layout));
+      }
+      if (d.text) {
+        const isDoc = E.Markdown !== void 0 && d.caption !== "Name only" && isMarkdownItem(item);
+        children.push(bodyRow(d.caption === "Name only" ? dim(d.text) : isDoc ? E.Markdown({ text: readableMarkdown(d.text) }) : E.Text({ size: "body", children: d.text })));
+      }
+      if (d.moreFields) children.push(bodyRow(dim(countWords(d.moreFields, "more fields"))));
+      if (d.messageCount) children.push(bodyRow(dim(d.messageCount)));
+      if (!d.text && !d.fields.length && !d.members?.length && d.caption !== "Value hidden" && d.caption !== NO_KEY_VALUE) children.push(bodyRow(dim("Not available")));
+    }
+    children.push(rule());
+    layout.last = void 0;
+    if (d.why) children.push(fieldRow(E, "why", E.Text({ children: d.why }), g, "why", layout));
+    if (d.siblings.length) {
+      const names = d.siblings.slice(0, 3).map(button);
+      if (d.siblings.length > 3) names.push(dim(`+${d.siblings.length - 3}`));
+      children.push(fieldRow(E, "with", E.Box({ flexDirection: "row", flexWrap: "wrap", alignItems: "center", ...flush, children: names }), g, "with", layout));
+    }
+    const went = [E.Text({ children: d.provider ?? "Anthropic" })];
+    for (const place of newestDestinations(item.destinations ?? [])) {
+      went.push(E.Text({ color: RED, children: [place.name, destinationTime(place.at, d.now ?? Date.now())].filter(Boolean).join(" ") }));
+    }
+    children.push(fieldRow(E, "went to", E.Box({ flexDirection: "column", children: went }), g, "destinations", layout));
+    if (d.rawRequest) {
+      children.push(detailRow(E, g, [E.Box({ ...flush, children: E.Button({ key: "kite:details", plain: true, dimColor: true, label: "details", onPress: on.toggleDetails }) })], { marginTop: "sm" }));
+      if (d.showDetails) children.push(bodyRow(E.Text({ mono: true, size: "footnote", children: d.rawRequest })));
+    }
+    return E.Box({ flexDirection: "column", ...Svg !== void 0 ? { paddingX: insetOf(g), ...isCapped ? { width: MAX_COLS } : {} } : {}, children });
+  }
+
+  // src/pane-dom.ts
+  var spaces = { xs: 8, sm: 12, md: 16, lg: 28 };
+  var size = (value, unit = "ch") => typeof value === "number" ? `${value}${unit}` : value in spaces ? `${spaces[value]}px` : value;
+  function append(parent2, children) {
+    if (Array.isArray(children)) children.forEach((child) => append(parent2, child));
+    else if (children instanceof Node) parent2.append(children);
+    else if (typeof children === "string" || typeof children === "number") parent2.append(String(children));
+  }
+  var elements = {
+    Box(p) {
+      const el = document.createElement("div");
+      el.className = "box";
+      for (const key2 of ["alignItems", "flexDirection", "flexWrap", "flexGrow", "flexShrink", "justifyContent"]) {
+        if (p[key2] !== void 0) el.style[key2] = String(p[key2]);
+      }
+      for (const key2 of ["width", "minWidth", "height", "minHeight", "marginTop", "marginLeft", "marginRight", "paddingLeft", "gap"]) {
+        if (p[key2] !== void 0) el.style[key2] = size(p[key2], /height|top/i.test(key2) ? "lh" : "ch");
+      }
+      if (p.paddingX !== void 0) el.style.paddingInline = p.paddingX === "xl" ? "24px" : p.paddingX === "lg" ? "16px" : size(p.paddingX);
+      if (p.marginX !== void 0) el.style.marginInline = size(p.marginX);
+      append(el, p.children);
+      return el;
+    },
+    Text(p) {
+      const el = document.createElement("span");
+      if (p.dimColor) el.classList.add("dim");
+      if (p.size) el.classList.add(p.size);
+      if (p.color) el.style.color = p.color === RED ? "var(--alert-text)" : p.color;
+      if (p.weight && p.weight !== "regular") el.style.fontWeight = { medium: "500", semibold: "600", bold: "700" }[p.weight];
+      if (p.tabular) el.style.fontVariantNumeric = "tabular-nums";
+      if (p.wrap === "truncate-end") el.classList.add("truncate");
+      if (p.maxLines !== void 0 && p.maxLines > 1) Object.assign(el.style, { display: "-webkit-box", webkitLineClamp: String(p.maxLines), webkitBoxOrient: "vertical", overflow: "hidden" });
+      append(el, p.children);
+      return el;
+    },
+    Button(p) {
+      const el = document.createElement("button");
+      el.type = "button";
+      el.dataset.action = p.key;
+      el.textContent = p.label ?? "";
+      if (p.dimColor) el.classList.add("dim");
+      if (p.key === "kite:all") el.setAttribute("aria-expanded", String(p.label === "Hide"));
+      if (p.key === "kite:places") el.setAttribute("aria-expanded", String(p.label === "Hide places"));
+      const nav = { "kite:prev": "Previous memory", "kite:next": "Next memory", "kite:close": "Back to list" };
+      const label = p.key && nav[p.key];
+      if (label) {
+        el.setAttribute("aria-label", label);
+        el.disabled = Boolean(p.dimColor);
+      }
+      el.addEventListener("click", p.onPress);
+      return el;
+    },
+    Svg(p) {
+      const svg = new DOMParser().parseFromString(p.source, "image/svg+xml").documentElement;
+      svg.setAttribute("role", "img");
+      svg.setAttribute("aria-label", p.alt);
+      if (p.width) svg.setAttribute("width", String(p.width));
+      if (p.height) svg.setAttribute("height", String(p.height));
+      return document.importNode(svg, true);
+    }
+  };
+  var table = elements;
+  var asNode = (tree) => tree;
+  function taskItem(card) {
+    return { ...card.item, calls: 1, toolUseIds: [], toolUseId: "" };
+  }
+  var CONTINUE_IN_CLAUDE = "Continue in Claude Code";
+  function claudeParts(view2, onClaude) {
+    if (view2.claude === void 0) return {};
+    const { state, text } = view2.claude;
+    const line2 = state === void 0 || text === void 0 ? void 0 : table.Text({ dimColor: state !== "error", maxLines: 2, children: state === "running" ? `${text}\u2026` : text });
+    return { action: quietAction(table, "kite:claude", CONTINUE_IN_CLAUDE, onClaude), ...line2 ? { line: line2 } : {} };
+  }
+  function render(view2, selected2, expanded2, theme, onSelect, onExpand, placesOpen2 = false, onPlaces = () => {
+  }, onClaude = () => {
+  }) {
+    const width = Math.min(document.documentElement.clientWidth, 600);
+    const colors = palette[theme];
+    const style = document.documentElement.style;
+    style.colorScheme = theme;
+    style.setProperty("--ground", colors.ground);
+    style.setProperty("--ink", colors.ink);
+    style.setProperty("--dim", theme === "light" ? "#707070" : colors.greyText);
+    style.setProperty("--alert-text", theme === "dark" ? "#ff4963" : colors.red);
+    const status = view2.availability ? document.createElement("p") : void 0;
+    if (status) {
+      status.className = "status";
+      status.setAttribute("role", "status");
+      status.textContent = view2.availability;
+      if (view2.model.state === "loading") {
+        status.classList.add("waiting");
+        return status;
+      }
+    }
+    const cards = new Map(view2.cards.map((card2) => [card2.item.id, card2]));
+    let card = selected2 && cards.get(selected2);
+    let members;
+    if (selected2 && !card) {
+      const line2 = view2.model.groups.flatMap((group2) => group2.lines).find((line3) => line3.id === selected2 && line3.isStack);
+      if (line2) {
+        const found = line2.members.flatMap((id) => cards.get(id) ?? []);
+        const first = found[0];
+        if (first) {
+          members = found.map(taskItem);
+          card = { ...first, item: {
+            ...first.item,
+            id: line2.id,
+            title: line2.name,
+            count: line2.count,
+            isStack: true,
+            kind: line2.kind,
+            level: line2.level,
+            destinations: newestDestinations(members.flatMap((item) => item.destinations ?? []))
+          }, reachedProvider: found.some((one) => one.reachedProvider), why: "" };
+        }
+      }
+    }
+    if (card) {
+      const order = walkOrder(view2.model);
+      const at = order.indexOf(selected2);
+      const item = taskItem(card);
+      const text = { full: "Full content", excerpt: "Excerpt", subject: "Subject", name: "Name only", unknown: "Unknown" }[item.depth];
+      return asNode(detailTree(table, {
+        item,
+        title: item.title,
+        location: card.preview?.location ?? card.location,
+        word: item.level === "high" ? card.word : void 0,
+        fields: card.preview?.fields ?? (members || card.caption ? [] : [{ name: "Read", value: text }]),
+        text: card.preview?.text,
+        moreFields: card.preview?.moreFields,
+        messageCount: card.preview?.messageCount,
+        caption: card.preview?.caption ?? card.caption,
+        why: card.why,
+        members,
+        siblings: [],
+        matched: [],
+        provider: card.reachedProvider ? view2.provider : "Provider delivery unconfirmed",
+        isReading: !members && !card.preview && card.previewable === true,
+        hasPrev: at > 0,
+        hasNext: at >= 0 && at < order.length - 1
+      }, width, theme, {
+        close: () => onSelect(),
+        prev: () => onSelect(order[at - 1]),
+        next: () => onSelect(order[at + 1]),
+        open: (id) => () => onSelect(id),
+        toggleDetails: () => {
+        }
+      }));
+    }
+    return asNode(paneTree(table, {
+      model: view2.model,
+      title: view2.title,
+      width,
+      mode: theme,
+      context: null,
+      isExpanded: expanded2,
+      isPlacesOpen: placesOpen2,
+      live: status,
+      handoff: claudeParts(view2, onClaude)
+    }, { open: (id) => () => onSelect(id), toggleAll: onExpand, togglePlaces: onPlaces }));
+  }
+
+  // package.json
+  var version = "0.2.0";
+
+  // src/pane-client.ts
+  var main = document.querySelector("main");
+  var preference = matchMedia("(prefers-color-scheme: dark)");
+  var view;
+  var signature = "";
+  var selected;
+  var expanded = false;
+  var placesOpen = false;
+  var returnFocus = "";
+  var listScroll = 0;
+  var hostTheme;
+  var ready = false;
+  var sequence = 0;
+  var pending;
+  var PATIENCE_MS = 5e3;
+  var READING_PATIENCE_MS = 2e4;
+  var answered = false;
+  var lastWidth = 0;
+  function focusAction(action) {
+    if (action) main.querySelector(`[data-action="${CSS.escape(action)}"]`)?.focus({ preventScroll: true });
+  }
+  function draw2(action) {
+    if (!view) return;
+    const focused = action ?? document.activeElement?.dataset.action;
+    main.replaceChildren(render(view, selected, expanded, hostTheme ?? (preference.matches ? "dark" : "light"), select, toggle, placesOpen, togglePlaces, continueInClaude));
+    focusAction(focused);
+  }
+  function select(id) {
+    if (!selected) {
+      returnFocus = document.activeElement?.dataset.action ?? "";
+      listScroll = window.scrollY;
+    }
+    selected = id;
+    draw2(id ? "kite:close" : returnFocus);
+    window.scrollTo(0, id ? 0 : listScroll);
+    update();
+  }
+  function toggle() {
+    expanded = !expanded;
+    draw2("kite:all");
+  }
+  function togglePlaces() {
+    placesOpen = !placesOpen;
+    draw2("kite:places");
+  }
+  function continueInClaude() {
+    if (ready) request("tools/call", { name: "kite_continue_in_claude", arguments: {} });
+  }
+  function context(value) {
+    if ((value?.theme === "dark" || value?.theme === "light") && value.theme !== hostTheme) {
+      hostTheme = value.theme;
+      draw2();
+    }
+  }
+  function unavailable() {
+    const message = "Live audit unavailable. Waiting for the desktop app.";
+    if (view) {
+      if (view.availability !== message) {
+        view = { ...view, availability: message };
+        signature = "";
+        draw2();
+      }
+    } else {
+      const startup = document.querySelector("#startup");
+      if (startup) startup.textContent = message;
+    }
+  }
+  function request(method, params) {
+    pending = { id: ++sequence, method, tool: params.name, at: Date.now() };
+    parent.postMessage({ jsonrpc: "2.0", id: sequence, method, params }, "*");
+  }
+  function update() {
+    const patience = !answered || view?.model.state === "loading" ? READING_PATIENCE_MS : PATIENCE_MS;
+    if (pending && Date.now() - pending.at < patience) return;
+    if (pending) unavailable();
+    if (!ready) request("ui/initialize", { appInfo: { name: "KITE Memory Console", version }, appCapabilities: {}, protocolVersion: "2026-01-26" });
+    else if (!document.hidden) request("tools/call", { name: "kite_poll", arguments: selected ? { selected } : {} });
+  }
+  window.addEventListener("message", (event2) => {
+    if (event2.source !== parent || event2.data?.jsonrpc !== "2.0") return;
+    const data = event2.data;
+    if (data.method === "ui/notifications/host-context-changed") {
+      context(data.params);
+      return;
+    }
+    if (!pending || data.id !== pending.id) return;
+    const method = pending.method;
+    const tool = pending.tool;
+    pending = void 0;
+    if (data.error || !data.result || data.result.isError) {
+      unavailable();
+      return;
+    }
+    if (tool === "kite_continue_in_claude") {
+      update();
+      return;
+    }
+    if (method === "ui/initialize") {
+      context(data.result.hostContext);
+      parent.postMessage({ jsonrpc: "2.0", method: "ui/notifications/initialized", params: {} }, "*");
+      ready = true;
+      update();
+      return;
+    }
+    const next = data.result._meta?.view;
+    if (!next?.model || !Array.isArray(next.cards)) {
+      unavailable();
+      return;
+    }
+    answered = true;
+    const json = JSON.stringify(next);
+    if (json === signature) return;
+    view = next;
+    signature = json;
+    draw2();
+  });
+  preference.addEventListener("change", () => draw2());
+  window.addEventListener("resize", () => {
+    if (document.documentElement.clientWidth === lastWidth) return;
+    lastWidth = document.documentElement.clientWidth;
+    draw2();
+  });
+  window.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && selected) select();
+  });
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) update();
+  });
+  update();
+  var timer = window.setInterval(update, 1e3);
+  window.addEventListener("pagehide", () => window.clearInterval(timer), { once: true });
+})();
+</script></body></html>

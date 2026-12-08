@@ -1,0 +1,11 @@
+{
+  "name": "kite",
+  "version": "0.2.0",
+  "description": "See which of your memories your agent took, how sensitive each one is, and where it went.",
+  "author": { "name": "Memoket Inc.", "url": "https://github.com/memoket" },
+  "homepage": "https://github.com/memoket/memoket-kite/tree/main/plugins/kite",
+  "repository": "https://github.com/memoket/memoket-kite",
+  "license": "Apache-2.0",
+  "keywords": ["memory", "privacy", "context", "audit"],
+  "types": "./types/index.d.ts"
+}
