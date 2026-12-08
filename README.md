@@ -1,12 +1,12 @@
 <div align="center">
 
-<a href="https://memoket.ai/"><img src="https://raw.githubusercontent.com/memoket/memoket-kite/main/assets/kite-banner.png" width="830" alt="Memoket × KITE: the memory inside Memoket"></a>
+<a href="https://memoket.ai/"><img src="https://raw.githubusercontent.com/memoket/memoket-kite/kite-2.0-readme/assets/kite-banner.png" width="830" alt="Memoket × KITE: the memory inside Memoket"></a>
 
 ### The memory engine that governs itself.
 
 Today an AI agent takes whatever it wants from memory. KITE turns your conversations into **[interoperable context](https://interoperable-context.org/letter)**, one memory every agent can share, and wraps it in Memory governance, so **each agent gets only the context its task needs, and private notes stay private.**
 
-<a href="https://memoket.ai/"><img src="https://raw.githubusercontent.com/memoket/memoket-kite/main/assets/memoket-website-badge-navy.svg" alt="Memoket website"></a>
+<a href="https://memoket.ai/"><img src="https://raw.githubusercontent.com/memoket/memoket-kite/kite-2.0-readme/assets/memoket-website-badge-navy.svg" alt="Memoket website"></a>
 <a href="https://discord.com/invite/tFh4nur4Vn"><img src="https://img.shields.io/badge/-Discord-232B3A?style=for-the-badge&logo=discord&logoColor=white" alt="Join Memoket on Discord"></a>
 <a href="https://x.com/Memoket_AI"><img src="https://img.shields.io/badge/-X-232B3A?style=for-the-badge&logo=x&logoColor=white" alt="Follow Memoket on X"></a>
 <a href="https://www.instagram.com/memoket_ai/"><img src="https://img.shields.io/badge/-Instagram-232B3A?style=for-the-badge&logo=instagram&logoColor=white" alt="Follow Memoket on Instagram"></a>
@@ -15,7 +15,7 @@ Today an AI agent takes whatever it wants from memory. KITE turns your conversat
 </div>
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/memoket/memoket-kite/main/assets/kite-governance-hero.png" width="100%" alt="Two panels. On the left, without KITE: the agent, Claude Code or Codex, reaches into the whole memory, and what it sends to the AI provider mixes private notes with notes that are fine to share. On the right, KITE: the kite string comes up from below and wraps the same memory in one loop, the Memory governance layer; the same notes that are fine to share go out, and the words of private notes never reach the AI provider.">
+  <img src="https://raw.githubusercontent.com/memoket/memoket-kite/kite-2.0-readme/assets/kite-governance-hero.png" width="100%" alt="Two panels. On the left, without KITE: the agent, Claude Code or Codex, reaches into the whole memory, and what it sends to the AI provider mixes private notes with notes that are fine to share. On the right, KITE: the kite string comes up from below and wraps the same memory in one loop, the Memory governance layer; the same notes that are fine to share go out, and the words of private notes never reach the AI provider.">
 </p>
 
 <a id="why"></a>
@@ -48,14 +48,14 @@ went.
 - **[2026-10-26]**: 🎬 Released an **[explainer video](#video)** of how KITE works, from a message to a cited answer.
 - **[2026-08-13]**: 🎉 First public release: **[KITE v0.1.0](https://github.com/memoket/memoket-kite/releases/tag/v0.1.0)** is open source under Apache-2.0 and on **[PyPI](https://pypi.org/project/memoket-kite/)** as `memoket-kite`.
 
-<img src="https://raw.githubusercontent.com/memoket/memoket-kite/main/assets/string-b.svg" width="100%" alt="">
+<img src="https://raw.githubusercontent.com/memoket/memoket-kite/kite-2.0-readme/assets/string-b.svg" width="100%" alt="">
 
 <a id="memory-governance"></a>
 
 ## 📜 Memory governance
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/memoket/memoket-kite/main/assets/memory-protection.png" width="100%" alt="Two panels. Without memory protection, programs A, B and C are each wired into all of a computer's memory. With memory protection, each program reaches memory through the operating system and only its own block; program C reaching into the block of program B is stopped.">
+  <img src="https://raw.githubusercontent.com/memoket/memoket-kite/kite-2.0-readme/assets/memory-protection.png" width="100%" alt="Two panels. Without memory protection, programs A, B and C are each wired into all of a computer's memory. With memory protection, each program reaches memory through the operating system and only its own block; program C reaching into the block of program B is stopped.">
 </p>
 
 The idea comes from operating systems. With memory protection, each program sees only
@@ -133,7 +133,7 @@ Console share one profile and one set of conformance cases (`kite policy test`).
 
 </details>
 
-<img src="https://raw.githubusercontent.com/memoket/memoket-kite/main/assets/string-a.svg" width="100%" alt="">
+<img src="https://raw.githubusercontent.com/memoket/memoket-kite/kite-2.0-readme/assets/string-a.svg" width="100%" alt="">
 
 <a id="symbolic"></a>
 <a id="how-it-works"></a>
@@ -141,7 +141,7 @@ Console share one profile and one set of conformance cases (`kite policy test`).
 ## 🧠 Symbolic memory
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/memoket/memoket-kite/main/assets/symbolic-memory.png" width="100%" alt="Readable at every step, and every answer keeps a line back to what was said. Said: line L1, I moved to Tokyo on July 26. Filed as a fact: topic home, event move, time 2026-07-26, source L1. Asked: where does the user live now? Planned: select facts, where event is move, sort by time, newest first, take 1. The plan reads the facts, and the answer, Tokyo, comes back with its source, L1, on a line back to what was said.">
+  <img src="https://raw.githubusercontent.com/memoket/memoket-kite/kite-2.0-readme/assets/symbolic-memory.png" width="100%" alt="Readable at every step, and every answer keeps a line back to what was said. Said: line L1, I moved to Tokyo on July 26. Filed as a fact: topic home, event move, time 2026-07-26, source L1. Asked: where does the user live now? Planned: select facts, where event is move, sort by time, newest first, take 1. The plan reads the facts, and the answer, Tokyo, comes back with its source, L1, on a line back to what was said.">
 </p>
 
 KITE keeps memory as symbols you can read. **What people say settles into facts under
@@ -254,7 +254,7 @@ and [reproducibility notes](https://github.com/memoket/memoket-kite/blob/main/do
 explain how to rebuild a run locally; the corpora keep their own licences, listed in
 [`LICENSE-DATA.md`](https://github.com/memoket/memoket-kite/blob/main/LICENSE-DATA.md).
 
-<img src="https://raw.githubusercontent.com/memoket/memoket-kite/main/assets/string-b.svg" width="100%" alt="">
+<img src="https://raw.githubusercontent.com/memoket/memoket-kite/kite-2.0-readme/assets/string-b.svg" width="100%" alt="">
 
 <a id="where-it-runs"></a>
 
@@ -265,7 +265,7 @@ explain how to rebuild a run locally; the corpora keep their own licences, liste
 ### Shared memory for Claude Code and Codex
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/memoket/memoket-kite/main/assets/where-it-runs.png" width="100%" alt="Two panels. On the left, without KITE: you use Claude Code and Codex, each keeps its own memory, you copy and paste between them, and physical world memory, meetings and calls, is in no agent's memory. On the right, KITE: one memory under both holds the digital world, agent work and files, and the physical world, meetings and calls, and each agent reads it through Memory governance: the kite string, coming up from Memoket below, wraps that memory in one loop.">
+  <img src="https://raw.githubusercontent.com/memoket/memoket-kite/kite-2.0-readme/assets/where-it-runs.png" width="100%" alt="Two panels. On the left, without KITE: you use Claude Code and Codex, each keeps its own memory, you copy and paste between them, and physical world memory, meetings and calls, is in no agent's memory. On the right, KITE: one memory under both holds the digital world, agent work and files, and the physical world, meetings and calls, and each agent reads it through Memory governance: the kite string, coming up from Memoket below, wraps that memory in one loop.">
 </p>
 
 With KITE, one memory holds both worlds: the digital world of your agents' work and
@@ -327,7 +327,7 @@ Coming back works too: **In Codex** lists this project's Codex conversations, an
 **Continue here** brings one into Claude Code with its keys masked. Every move leaves
 a receipt with counts, never text.
 
-<img src="https://raw.githubusercontent.com/memoket/memoket-kite/main/assets/string-a.svg" width="100%" alt="">
+<img src="https://raw.githubusercontent.com/memoket/memoket-kite/kite-2.0-readme/assets/string-a.svg" width="100%" alt="">
 
 <a id="whats-inside"></a>
 
@@ -402,15 +402,15 @@ your memory stays on disk until you delete it.
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/memoket/memoket-kite/main/assets/memoket-anchor.png">
-    <img src="https://raw.githubusercontent.com/memoket/memoket-kite/main/assets/memoket-anchor-light.png" width="100%" alt="the string ties into Memoket">
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/memoket/memoket-kite/kite-2.0-readme/assets/memoket-anchor.png">
+    <img src="https://raw.githubusercontent.com/memoket/memoket-kite/kite-2.0-readme/assets/memoket-anchor-light.png" width="100%" alt="the string ties into Memoket">
   </picture>
 </p>
 
 <p align="center">
-  <a href="https://apps.apple.com/us/app/memoket/id6758686146"><img src="https://raw.githubusercontent.com/memoket/memoket-kite/main/assets/badge-appstore.png" height="50" alt="Download on the App Store"></a>
+  <a href="https://apps.apple.com/us/app/memoket/id6758686146"><img src="https://raw.githubusercontent.com/memoket/memoket-kite/kite-2.0-readme/assets/badge-appstore.png" height="50" alt="Download on the App Store"></a>
   &nbsp;&nbsp;
-  <a href="https://play.google.com/store/apps/details?id=com.ssheng.memoket"><img src="https://raw.githubusercontent.com/memoket/memoket-kite/main/assets/badge-googleplay.png" height="50" alt="Get it on Google Play"></a>
+  <a href="https://play.google.com/store/apps/details?id=com.ssheng.memoket"><img src="https://raw.githubusercontent.com/memoket/memoket-kite/kite-2.0-readme/assets/badge-googleplay.png" height="50" alt="Get it on Google Play"></a>
 </p>
 
 <a id="memoket"></a>
