@@ -26,6 +26,17 @@ Today an AI agent takes whatever it wants from memory. KITE turns your conversat
 - **[2026-10-26]**: 🎬 Released an **[explainer video](#video)** of how KITE works, from a message to a cited answer.
 - **[2026-08-13]**: 🎉 First public release: **[KITE v0.1.0](https://github.com/memoket/memoket-kite/releases/tag/v0.1.0)** is open source under Apache-2.0 and on **[PyPI](https://pypi.org/project/memoket-kite/)** as `memoket-kite`.
 
+<a id="star"></a>
+
+## ⭐ Stay up to date
+
+Star KITE on GitHub to follow along. To hear about every new version, choose Watch,
+then Custom, then Releases.
+
+<p align="center">
+  <a href="https://github.com/memoket/memoket-kite/stargazers"><img src="https://raw.githubusercontent.com/memoket/memoket-kite/refs/heads/claude/readme-hero-governance/assets/kite-star.gif" width="100%" alt="Starring KITE: on the memoket/memoket-kite page, a click on Star turns the star yellow and the button reads Starred."></a>
+</p>
+
 <a id="memory-engine"></a>
 <a id="symbolic"></a>
 
