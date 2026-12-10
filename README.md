@@ -17,15 +17,6 @@ Today an AI agent takes whatever it wants from memory. KITE turns your conversat
   <img src="https://raw.githubusercontent.com/memoket/memoket-kite/refs/heads/README-update/assets/kite-hero.png" width="100%" alt="KITE memory drawn as a round platform of note cards under a glass dome labelled Memory governance. AI agents sit around it: Claude, Codex, Muse, Grok and Antigravity, with one open slot for your own agent. Their reaches for ordinary notes pass through the glass. Their reaches for three private notes, your ID, your salary and your therapy, stop at the dome, and a dashed line shows the note each one was after.">
 </p>
 
-<a id="news"></a>
-
-## 📢 News
-
-- **[2026-12-11]**: 🪁 For the first time, **KITE governs its own memory**, and it brings **[interoperable context](https://interoperable-context.org/letter)** to your agents: one [shared memory](#shared-memory) over MCP and Agent Skills for Claude Code, Codex, Cursor and 11 more agents, with [built-in rules](#memory-governance) for what each agent may take. [v0.2.0](https://github.com/memoket/memoket-kite/releases/tag/v0.2.0) also adds the [Memory Console](#memory-console) and [switching between Claude Code and Codex](#switch-agents) mid-conversation, all set up with [one command](#install).
-- **[2026-11-02]**: 📄 Our paper **[KITE: Retrieval as a Decision Procedure for Long-Term Conversational Memory](https://arxiv.org/abs/2610.41521)** is now on arXiv.
-- **[2026-10-26]**: 🎬 Released an **[explainer video](#video)** of how KITE works, from a message to a cited answer.
-- **[2026-08-13]**: 🎉 First public release: **[KITE v0.1.0](https://github.com/memoket/memoket-kite/releases/tag/v0.1.0)** is open source under Apache-2.0 and on **[PyPI](https://pypi.org/project/memoket-kite/)** as `memoket-kite`.
-
 <a id="star"></a>
 
 ## ⭐ Stay up to date
