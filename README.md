@@ -1,6 +1,6 @@
 <div align="center">
 
-<a href="https://memoket.ai/"><img src="https://raw.githubusercontent.com/memoket/memoket-kite/main/assets/kite-banner-stack.png" width="100%" alt="KITE: The memory engine that governs itself"></a>
+<a href="https://memoket.ai/"><img src="https://raw.githubusercontent.com/memoket/memoket-kite/refs/heads/claude/readme-hero-governance/assets/kite-banner-stack.png" width="100%" alt="KITE: The memory engine that governs itself"></a>
 
 Today an AI agent takes whatever it wants from memory. KITE turns your conversations into **[interoperable context](https://interoperable-context.org/letter)**, one memory every agent can share, and wraps it in Memory governance, so each agent gets only the context its task needs, and **private notes stay private.**
 
@@ -14,7 +14,7 @@ Today an AI agent takes whatever it wants from memory. KITE turns your conversat
 </div>
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/memoket/memoket-kite/main/assets/kite-hero.png" width="100%" alt="KITE memory drawn as a round platform of note cards under a glass dome labelled Memory governance. AI agents sit around it: Claude, Codex, Muse, Grok and Antigravity, with one open slot for your own agent. Their reaches for ordinary notes pass through the glass. Their reaches for three private notes, your ID, your salary and your therapy, stop at the dome, and a dashed line shows the note each one was after.">
+  <img src="https://raw.githubusercontent.com/memoket/memoket-kite/refs/heads/claude/readme-hero-governance/assets/kite-hero.png" width="100%" alt="KITE memory drawn as a round platform of note cards under a glass dome labelled Memory governance. AI agents sit around it: Claude, Codex, Muse, Grok and Antigravity, with one open slot for your own agent. Their reaches for ordinary notes pass through the glass. Their reaches for three private notes, your ID, your salary and your therapy, stop at the dome, and a dashed line shows the note each one was after.">
 </p>
 
 <a id="news"></a>
@@ -475,7 +475,7 @@ your memory stays on disk until you delete it.
 ## ✨ Experience KITE with Memoket
 
 <p align="center">
-  <a href="https://memoket.ai/"><img src="https://raw.githubusercontent.com/memoket/memoket-kite/main/assets/memoket-logo.png" width="100%" alt="Memoket"></a>
+  <a href="https://memoket.ai/"><img src="https://raw.githubusercontent.com/memoket/memoket-kite/refs/heads/claude/readme-hero-governance/assets/memoket-logo.png" width="100%" alt="Memoket"></a>
 </p>
 
 **The engine you just read about runs inside Memoket.** Gem records the conversation,
