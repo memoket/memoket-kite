@@ -4,7 +4,7 @@
 
 Today an AI agent takes whatever it wants from memory. KITE turns your conversations into **[interoperable context](https://interoperable-context.org/letter)**, one memory every agent can share, and wraps it in Memory governance, so each agent gets only the context its task needs, and **private notes stay private.**
 
-<a href="https://github.com/memoket/memoket-kite/stargazers"><img src="https://img.shields.io/github/stars/memoket/memoket-kite?style=for-the-badge&logo=github&logoColor=white&label=Star&labelColor=232B3A&color=620FF0" alt="Star KITE on GitHub"></a>
+<img src="https://img.shields.io/github/stars/memoket/memoket-kite?style=for-the-badge&logo=github&logoColor=white&label=Star&labelColor=232B3A&color=620FF0" alt="Star KITE on GitHub">
 <a href="https://memoket.ai/"><img src="https://raw.githubusercontent.com/memoket/memoket-kite/main/assets/memoket-website-badge-navy.svg" alt="Memoket website"></a>
 <a href="https://discord.com/invite/tFh4nur4Vn"><img src="https://img.shields.io/badge/-Discord-232B3A?style=for-the-badge&logo=discord&logoColor=white" alt="Join Memoket on Discord"></a>
 <a href="https://x.com/Memoket_AI"><img src="https://img.shields.io/badge/-X-232B3A?style=for-the-badge&logo=x&logoColor=white" alt="Follow Memoket on X"></a>
@@ -34,7 +34,7 @@ Star KITE on GitHub to follow along. To hear about every new version, choose Wat
 then Custom, then Releases.
 
 <p align="center">
-  <a href="https://github.com/memoket/memoket-kite/stargazers"><img src="https://raw.githubusercontent.com/memoket/memoket-kite/refs/heads/claude/readme-hero-governance/assets/kite-star.gif" width="100%" alt="Starring KITE: on the memoket/memoket-kite page, a click on Star turns the star yellow and the button reads Starred."></a>
+  <img src="https://raw.githubusercontent.com/memoket/memoket-kite/refs/heads/claude/readme-hero-governance/assets/kite-star.gif" width="100%" alt="Starring KITE: on the memoket/memoket-kite page, a click on Star turns the star yellow and the button reads Starred.">
 </p>
 
 <a id="memory-engine"></a>
