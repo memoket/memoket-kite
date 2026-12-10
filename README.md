@@ -30,8 +30,7 @@ Today an AI agent takes whatever it wants from memory. KITE turns your conversat
 
 ## ⭐ Stay up to date
 
-Star KITE on GitHub to follow along. To hear about every new version, choose Watch,
-then Custom, then Releases.
+Star KITE on GitHub to stay up to date.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/memoket/memoket-kite/refs/heads/README-update/assets/kite-star.gif" width="100%" alt="Starring KITE: on the memoket/memoket-kite page, a click on Star turns the star yellow and the button reads Starred.">
