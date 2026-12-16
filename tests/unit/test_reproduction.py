@@ -73,6 +73,34 @@ def test_archive_extraction_rejects_parent_traversal(tmp_path):
     assert not (tmp_path / "outside.txt").exists()
 
 
+@pytest.mark.parametrize("kind", [tarfile.FIFOTYPE, tarfile.CHRTYPE, tarfile.BLKTYPE])
+def test_archive_extraction_rejects_special_files(tmp_path, kind):
+    archive = tmp_path / "special.tar.gz"
+    with tarfile.open(archive, "w:gz") as bundle:
+        info = tarfile.TarInfo("artifacts/special")
+        info.type = kind
+        bundle.addfile(info)
+
+    with pytest.raises(RuntimeError, match="only files and folders"):
+        prepare._safe_extract(archive, tmp_path / "target")
+    assert not (tmp_path / "target").exists()
+
+
+def test_archive_extraction_unpacks_files_and_folders(tmp_path):
+    archive = tmp_path / "release.tar.gz"
+    with tarfile.open(archive, "w:gz") as bundle:
+        folder = tarfile.TarInfo("artifacts")
+        folder.type, folder.mode = tarfile.DIRTYPE, 0o755
+        bundle.addfile(folder)
+        info = tarfile.TarInfo("artifacts/result.json")
+        payload = b"{}"
+        info.size = len(payload)
+        bundle.addfile(info, io.BytesIO(payload))
+
+    prepare._safe_extract(archive, tmp_path / "target")
+    assert (tmp_path / "target" / "artifacts" / "result.json").read_bytes() == b"{}"
+
+
 def test_offline_verification_recomputes_manifest_score(corpus, tmp_path, monkeypatch):
     """Verification goes through the judge seal, not around it.
 

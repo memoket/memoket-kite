@@ -519,7 +519,7 @@ def test_check_reports_a_damaged_salt_without_tombstones(memory_as, memory_file)
 def test_check_reads_the_sidecar_even_before_the_first_note(memory_as, memory_file):
     memory_as().overview()
     sidecar = memory_file.with_name("agents.xml.kite")
-    (sidecar / "staging-left.xml").write_text("x")
+    (sidecar / "staging-l3ft0ver.xml").write_text("x")
     report = check_memory(memory_file)
     assert report["exists"] is False and report["staging"] == 1
 
@@ -569,7 +569,7 @@ def test_an_undecodable_memory_file_is_a_storage_problem(memory_file, encoding):
     memory_file.parent.mkdir(parents=True)
     memory_file.write_bytes(f'<?xml version="1.0" encoding="{encoding}"?><codebook/>'.encode())
     (problem,) = check_memory(memory_file)["problems"]
-    assert "not valid XML" in problem
+    assert f"declares the encoding '{encoding}', and KITE reads only UTF-8" in problem
 
 
 def test_a_dated_receipt_with_wrong_types_is_skipped_and_reported(memory_as, memory_file):

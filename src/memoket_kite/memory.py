@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import copy
+import threading
 import typing
 from datetime import date, datetime
 from pathlib import Path
 from typing import Iterable, Mapping, Sequence
 
+from memoket_kite.core.algebra import GovernedCodebookError
 from memoket_kite.defaults import DEFAULT_MEMORY_PROFILE
 from memoket_kite.errors import (
     ConfigurationError,
@@ -22,9 +24,10 @@ from memoket_kite.remember import build_session, extract_facts
 from memoket_kite.research.codebook import Codebook, Reasoner
 from memoket_kite.storage import (
     PathInput,
+    VocabularyConflict,
     append_session,
+    governed_read_error,
     governed_write_error,
-    is_governed,
     source_paths,
 )
 
@@ -82,10 +85,21 @@ class Memory:
     ):
         self._paths = paths
         self._book = book
+        self._book_lock = threading.Lock()
         self._model = model
         self._answer_model = answer_model
         self._reference_date = reference_date
         self._governed = governed
+
+    def __getstate__(self) -> dict:
+        # A lock cannot be pickled; each copy serializes its own reloads.
+        state = self.__dict__.copy()
+        del state["_book_lock"]
+        return state
+
+    def __setstate__(self, state: dict) -> None:
+        self.__dict__.update(state)
+        self._book_lock = threading.Lock()
 
     @classmethod
     def load(
@@ -96,16 +110,23 @@ class Memory:
         answer_model: str | None = None,
         reference_date: str | date | datetime | None = None,
     ) -> "Memory":
-        """Load XML memory from one or more artifacts."""
+        """Load XML memory from one or more artifacts.
+
+        Each path is resolved once, every link and `..` in it included, and
+        the memory keeps that path, so `remember` writes the file that was read.
+        A shared agent memory, governed by a KITE policy, raises
+        `StorageError`: its notes are read with `kite recall` or the
+        `kite_memory` MCP server, which apply the policy.
+        """
         selected_model = str(model or "gpt-4.1-mini").strip()
         try:
             paths = source_paths(source)
             book = Codebook.load(paths)
-            # The legacy loader checks the marker after parsing the codebook.
-            governed = any(is_governed(path) for path in paths)
         except KiteError:
             raise
         except Exception as exc:
+            if isinstance(exc.__cause__, GovernedCodebookError):
+                raise governed_read_error(exc.__cause__) from exc
             raise StorageError(f"could not load memory: {exc}") from exc
         return cls(
             paths,
@@ -113,15 +134,15 @@ class Memory:
             model=selected_model,
             answer_model=str(answer_model or selected_model),
             reference_date=_reference_date(reference_date),
-            governed=governed,
         )
 
     @property
     def governed(self) -> bool:
         """Whether this is a shared agent memory governed by a KITE policy.
 
-        Such a memory can be read here, but only `kite` and `kite mcp` write
-        it, because they enforce the policy; `remember` refuses it.
+        `Memory.load` refuses such a memory, so a loaded memory is never
+        governed. Only `kite` and `kite mcp` read and write it, because they
+        apply the policy.
         """
         return self._governed
 
@@ -138,10 +159,17 @@ class Memory:
 
         One LLM call extracts both Facts and retrieval facets;
         ``include_facets=False`` requests Facts alone, leaving the object,
-        place, event, and duration facets unset. Persisting rewrites the whole
-        artifact and takes no lock, so two writers against the same file are
-        not supported. Everything that reaches disk arrives through a named
-        parameter of this method.
+        place, event, and duration facets unset. Everything that reaches disk
+        arrives through a named parameter of this method.
+
+        Persisting takes an exclusive lock in the `<file name>.kite` folder
+        beside the file and reads the file again under it, so writers in
+        several processes each add their session. If another writer changed
+        the vocabulary after this memory was loaded, nothing is written and
+        `StorageError` is raised; the memory is reloaded first, so calling
+        `remember` again retries against the current file. Threads that share
+        one `Memory` are writers like any other: each call checks against the
+        vocabulary it extracted from.
         """
         if len(self._paths) != 1:
             raise KiteError("remember requires Memory.load() with exactly one XML file")
@@ -157,32 +185,47 @@ class Memory:
                 session_date=date,
                 title=title,
             )
+            # One snapshot of the cached book serves the duplicate check, the
+            # copy and the conflict check, because another thread sharing this
+            # Memory can replace the cache while extraction runs.
+            book = self._book
             # Refuse a duplicate before the extraction call, not after: the
             # storage layer's own check still holds, but discovering the
             # conflict there means a full LLM call was already paid for.
-            if session["id"] in self._book._store.units:
+            if session["id"] in book._store.units:
                 raise StorageError(f"session_id already exists: {session['id']}")
             self._require_provider(self._model)
             # Extraction proposes topics into the vocabulary as it reads. Give
             # it a copy, not the live one: if the write below fails, a live
             # vocabulary keeps the phantom proposals in memory and the next
-            # successful remember() silently persists them.
-            staged_vocab = copy.deepcopy(self._book._vocab)
+            # successful remember() silently persists them. The write is
+            # checked against the vocabulary the copy was taken from.
+            loaded = book._vocab
+            staged_vocab = copy.deepcopy(loaded)
             facts = extract_facts(
                 staged_vocab,
                 session,
                 model=self._model,
                 include_facets=include_facets,
             )
-            append_session(self._paths[0], session, facts, staged_vocab)
+            append_session(self._paths[0], session, facts, staged_vocab, loaded=loaded)
+        except VocabularyConflict:
+            # Take in the other writer's vocabulary so that a retry extracts
+            # against it. If the reload fails too, the error still says to
+            # load the memory again.
+            try:
+                self._reload()
+            except Exception:
+                pass
+            raise
         except KiteError:
             raise
         except Exception as exc:
             _raise_public_error(exc, "could not remember this session")
         try:
-            self._book = Codebook.load(self._paths[0])
+            book = self._reload()
             return [
-                fact_from_stored(self._book.inspect().fact(f"{session['id']}F{i}"))
+                fact_from_stored(book.inspect().fact(f"{session['id']}F{i}"))
                 for i in range(1, len(facts) + 1)
             ]
         except Exception as exc:
@@ -193,6 +236,16 @@ class Memory:
                 f"session {session['id']!r} was persisted, but reloading the memory "
                 f"failed ({exc}); call Memory.load() again"
             ) from exc
+
+    def _reload(self) -> Codebook:
+        """Load the file again and cache it.
+
+        Loads run one at a time, and each reads the file as it is then, so the
+        cache never goes back to a file older than one already cached.
+        """
+        with self._book_lock:
+            self._book = Codebook.load(self._paths[0])
+            return self._book
 
     def recall(
         self,

@@ -173,6 +173,21 @@ async def test_a_running_server_applies_policy_changes_and_reports_errors(client
     assert _json(await client.call_tool("overview", {}))["policy"]["errors"] >= 1
 
 
+async def test_every_tool_refuses_a_damaged_file_and_names_the_repair(client, memory_file):
+    stored = _json(await client.call_tool("remember", {"notes": [{"text": "Beacon uses 7070."}]}))
+    memory_file.write_bytes(memory_file.read_bytes()[:-40])
+    calls = {
+        "overview": {},
+        "recall": {"query": "beacon"},
+        "remember": {"notes": [{"text": "Beacon caches for a minute."}]},
+        "forget": {"ids": [stored["stored"][0]["id"]]},
+    }
+    for name, arguments in calls.items():
+        result = await client.call_tool(name, arguments)
+        assert result.is_error, name
+        assert f"kite memory repair --memory {memory_file}" in result.content[0].text
+
+
 def test_kite_mcp_refuses_the_reserved_name_user(home, capsys):
     assert main(["mcp", "--agent", "user"]) == 1
     assert "not 'user'" in capsys.readouterr().err

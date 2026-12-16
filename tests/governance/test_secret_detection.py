@@ -384,3 +384,21 @@ def test_a_backticked_environment_name_is_a_reference_not_a_value():
         assert holds_note_secret(f'The password is "{name}" from the env file.'), name
     for value in ("Db_Password", "2DB_PASSWORD", "DB-PASSWORD", chosen_passwords()[2]):
         assert holds_note_secret(f"The password is `{value}`."), value
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["Pa55word.", "Pa55word?!", "Pa55word", "..x", "a.b:c", "Q9:..!?", "!?", "x" + "." * 3000],
+)
+def test_a_sentence_end_is_trimmed_from_a_password_as_the_pattern_did(value):
+    import re
+
+    assert value.rstrip(".:!?") == re.sub(r"[.:!?]+\Z", "", value)
+
+
+def test_a_long_run_of_sentence_marks_is_screened_in_linear_time():
+    import time
+
+    started = time.perf_counter()
+    assert not holds_note_secret("the wifi password is " + "." * 200_000 + "x y")
+    assert time.perf_counter() - started < 2

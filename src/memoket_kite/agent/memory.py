@@ -46,6 +46,10 @@ SCOPES = ("project", "everywhere")
 # them: marking a note as another's words can only make its reads stricter.
 NOTE_SPEAKERS = ("self", "other")
 FORGET_REASONS = ("wrong", "outdated", "private", "unspecified")
+ORIGINS = ("agent", "user")
+TRUSTS = ("user", "external")
+# The classes a note outside the field limits is read with: like a secret, never shown.
+OUTSIDE_LIMITS = frozenset({"secret"})
 
 MAX_NOTES = 20
 MAX_TOPICS = 8
@@ -622,7 +626,11 @@ class AgentMemory:
         decided = []
         for note in notes:
             if note not in self._recognized:
-                self._recognized[note], _ = _classify(note.text, note.source, note.topics, policy)
+                if note_problem(note) is None:
+                    found, _ = _classify(note.text, note.source, note.topics, policy)
+                else:  # recognition reads a bounded prefix, so a longer field is never shown
+                    found = OUTSIDE_LIMITS
+                self._recognized[note] = found
             classes = self._recognized[note]
             facts = NoteFacts(
                 classes=classes,
@@ -697,8 +705,8 @@ class AgentMemory:
                     for note in record.get("notes", []):
                         if isinstance(note_id := note.get("id"), str):
                             used[note_id] = max(used.get(note_id, ""), record["at"])
-            since = dated[0]["at"] if dated else None
-            self._usage = (stamp, used, since)
+            # An import brings notes whose use was recorded only as far back as its receipts.
+            self._usage = (stamp, used, receipts.coverage(dated))
         return self._usage
 
     def _answer(
@@ -744,11 +752,16 @@ class AgentMemory:
         return payload
 
     def _record(self, receipt: Receipt) -> None:
-        with self._file.locked():
-            self._account(receipt, self._now(), changed=False)
+        """A read's receipt takes only the receipt log's lock, never the writer lock."""
+        self._file.prepare()
+        self._account(receipt, self._now(), changed=False)
 
     def _account(self, receipt: Receipt, at: str, *, changed: bool) -> None:
-        """Write the receipt; the caller holds the lock. A failure after a change says so."""
+        """Write the receipt under the log's own lock. A failure after a change says so.
+
+        The receipt holds only what the call already decided, so a read needs no note
+        state from under the writer lock to write it.
+        """
         try:
             receipts.append(self._file.receipts, receipt, at)
         except StorageError as error:
@@ -789,6 +802,35 @@ def as_json(value: object) -> str:
 def utf16_length(text: str) -> int:
     """The length of `text` in UTF-16 code units, as JavaScript and the limits count it."""
     return len(text.encode("utf-16-le", "surrogatepass")) // 2
+
+
+def note_problem(note: Note) -> str | None:
+    """What puts a stored note outside the limits every write enforces, or None.
+
+    Import and repair refuse a memory with such a note. Reads withhold it, since
+    recognition reads only the first `NOTE_FIELD_LIMIT` units of a field.
+    """
+    if not NAME.fullmatch(note.id) or not NAME.fullmatch(note.by):
+        return "an id or writer that is not a name"
+    if note.kind not in NOTE_KINDS:
+        return f"the kind {note.kind!r}"
+    if not note.text or utf16_length(note.text) > NOTE_FIELD_LIMIT:
+        return f"text that is empty or longer than {NOTE_FIELD_LIMIT:,} UTF-16 units"
+    if note.source is not None and utf16_length(note.source) > NOTE_FIELD_LIMIT:
+        return f"a source longer than {NOTE_FIELD_LIMIT:,} UTF-16 units"
+    if len(note.topics) > MAX_TOPICS or any(
+        utf16_length(topic) > MAX_TOPIC for topic in note.topics
+    ):
+        return f"more than {MAX_TOPICS} topics, or a topic longer than {MAX_TOPIC} units"
+    if note.scope == "everywhere" and note.kind != "preference":
+        return "scope everywhere on a note that is not a preference"
+    if (
+        note.origin not in ORIGINS
+        or note.trust not in TRUSTS
+        or note.speaker not in (*ORIGINS, "other")
+    ):
+        return "an unknown origin, speaker or trust"
+    return None
 
 
 def _screen(note: NoteInput, policy: Policy) -> _ScreenedNote:

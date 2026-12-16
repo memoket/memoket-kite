@@ -46,14 +46,24 @@ def prepare_datasets(manifest: dict) -> None:
 
 
 def _safe_extract(archive: Path, destination: Path) -> None:
+    """Extract regular files and folders that stay inside `destination`, and nothing else.
+
+    Where `tarfile` has extraction filters, the `data` filter applies its own
+    checks as well.
+    """
     with tarfile.open(archive, "r:gz") as bundle:
         for member in bundle.getmembers():
             if member.issym() or member.islnk():
                 raise RuntimeError(f"archive links are not allowed: {member.name}")
+            if not (member.isreg() or member.isdir()):
+                raise RuntimeError(f"only files and folders are allowed: {member.name}")
             target = (destination / member.name).resolve()
             if not target.is_relative_to(destination.resolve()):
                 raise RuntimeError(f"unsafe archive member: {member.name}")
-        bundle.extractall(destination)
+        if hasattr(tarfile, "data_filter"):
+            bundle.extractall(destination, filter="data")
+        else:
+            bundle.extractall(destination)
 
 
 def prepare_artifacts(manifest: dict) -> None:

@@ -14,11 +14,13 @@ from types import SimpleNamespace
 
 import pytest
 
-from memoket_kite import ConfigurationError, Memory, StorageError
+from memoket_kite import ConfigurationError, StorageError
+from memoket_kite import _durable as durable
 from memoket_kite.agent import PERSON, AgentMemory, Caller, NoteInput, open_memory
 from memoket_kite.agent import memory as memory_module
 from memoket_kite.agent import store as store_module
 from memoket_kite.agent.store import MemoryFile, memory_location
+from memoket_kite.core.algebra import Store
 
 POSIX = pytest.mark.skipif(sys.platform == "win32", reason="POSIX file modes")
 
@@ -135,9 +137,8 @@ def test_the_governed_codebook_stores_one_kite_session_per_note(open_as, memory_
     topics = {t.get("code"): t.get("parents") for t in root.iterfind("vocab/topic")}
     assert topics == {"notes": "", "release": "notes", "beacon": "notes"}
 
-    loaded = Memory.load(memory_file)
-    fact = loaded._book.inspect().fact(first.get("id"))
-    assert fact.text == "Ship the beacon release on Thursdays."
+    store, _ = Store.load([str(memory_file)], allow_governed=True)
+    assert store.facts[first.get("id")].text == "Ship the beacon release on Thursdays."
 
 
 def test_a_write_that_kite_cannot_load_back_leaves_the_old_file(open_as, memory_file, monkeypatch):
@@ -145,7 +146,7 @@ def test_a_write_that_kite_cannot_load_back_leaves_the_old_file(open_as, memory_
     memory.remember([NoteInput("The beacon service listens on port 7070.")])
     before = memory_file.read_bytes()
 
-    def refuse(paths):
+    def refuse(paths, **options):
         raise ValueError("unreadable on purpose")
 
     monkeypatch.setattr(store_module.Store, "load", refuse)
@@ -159,10 +160,130 @@ def test_a_write_that_kite_cannot_load_back_leaves_the_old_file(open_as, memory_
 def test_a_staging_copy_left_by_a_killed_writer_is_removed_by_the_next_write(open_as, memory_file):
     memory = open_as()
     memory.remember([NoteInput("The beacon service listens on port 7070.")])
-    left = _sidecar(memory_file) / "staging-k1ll3d.xml"
+    left = _sidecar(memory_file) / "staging-k1ll3d00.xml"
     left.write_text("<codebook>a plaintext copy of every note</codebook>", "utf-8")
     memory.forget([memory.recall("beacon")["notes"][0]["id"]])
     assert not left.exists()
+
+
+@pytest.mark.parametrize("failure", [PermissionError, FileNotFoundError])
+def test_a_forget_stops_before_it_commits_when_the_sidecar_cannot_be_listed(
+    open_as, memory_file, monkeypatch, failure
+):
+    memory = open_as()
+    memory.remember([NoteInput("The beacon service listens on port 7070.")])
+    (note,) = memory.recall("beacon")["notes"]
+    left = _sidecar(memory_file) / "staging-k1ll3d00.xml"
+    left.write_text("<codebook>a plaintext copy of every note</codebook>", "utf-8")
+    before = memory_file.read_bytes()
+    listing = os.scandir
+
+    def refused(path="."):
+        if Path(path) == _sidecar(memory_file):
+            raise failure(13, "The listing failed", str(path))
+        return listing(path)
+
+    monkeypatch.setattr(os, "scandir", refused)
+    with pytest.raises(StorageError, match="cannot list the folder"):
+        memory.forget([note["id"]])
+    assert memory_file.read_bytes() == before and left.exists()
+
+
+def test_a_forget_flushes_the_removal_of_a_staging_copy_before_it_commits(
+    open_as, memory_file, monkeypatch
+):
+    memory = open_as()
+    memory.remember([NoteInput("The beacon service listens on port 7070.")])
+    (note,) = memory.recall("beacon")["notes"]
+    sidecar = _sidecar(memory_file)
+    left = sidecar / "staging-k1ll3d00.xml"
+    left.write_text("<codebook>a plaintext copy of every note</codebook>", "utf-8")
+    events: list[tuple[str, Path]] = []
+    real_folder, real_replace = durable.fsync_directory, durable._replace
+
+    def flushing(path):
+        events.append(("flush", Path(path)))
+        real_folder(path)
+
+    def replacing(source, target):
+        events.append(("replace", Path(target)))
+        real_replace(source, target)
+
+    monkeypatch.setattr(durable, "fsync_directory", flushing)
+    monkeypatch.setattr(durable, "_replace", replacing)
+    memory.forget([note["id"]])
+    assert not left.exists()
+    assert events.index(("flush", sidecar)) < events.index(("replace", memory_file))
+
+
+def test_a_forget_stops_before_it_commits_when_the_cleanup_cannot_be_flushed(
+    open_as, memory_file, monkeypatch
+):
+    memory = open_as()
+    memory.remember([NoteInput("The beacon service listens on port 7070.")])
+    (note,) = memory.recall("beacon")["notes"]
+    sidecar = _sidecar(memory_file)
+    (sidecar / "staging-k1ll3d00.xml").write_text("<codebook>a copy</codebook>", "utf-8")
+    before = memory_file.read_bytes()
+    real_folder = durable.fsync_directory
+
+    def failing(path):
+        if Path(path) == sidecar:
+            raise OSError(5, "flush failed")
+        real_folder(path)
+
+    monkeypatch.setattr(durable, "fsync_directory", failing)
+    with pytest.raises(StorageError, match="cannot flush the folder"):
+        memory.forget([note["id"]])
+    assert memory_file.read_bytes() == before
+
+
+def test_a_write_leaves_files_in_the_sidecar_that_kite_did_not_stage(open_as, memory_file):
+    memory = open_as()
+    memory.remember([NoteInput("The beacon service listens on port 7070.")])
+    kept = ["staging-notes.txt", "staging-short.xml", "staging-k1ll3d00.xml.bak", "notes.txt"]
+    for name in kept:
+        (_sidecar(memory_file) / name).write_text("someone's file", "utf-8")
+    memory.remember([NoteInput("The beacon service restarts at dawn.")])
+    assert all((_sidecar(memory_file) / name).exists() for name in kept)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="symlinks need extra rights on Windows")
+def test_a_memory_file_that_is_a_symlink_is_refused_for_writes(open_as, memory_file, tmp_path):
+    memory = open_as()
+    memory.remember([NoteInput("The beacon service listens on port 7070.")])
+    real = tmp_path / "real.xml"
+    memory_file.replace(real)
+    memory_file.symlink_to(real)
+    before = real.read_bytes()
+    with pytest.raises(StorageError, match="is a link"):
+        memory.remember([NoteInput("The beacon service restarts at dawn.")])
+    assert memory_file.is_symlink() and real.read_bytes() == before
+
+
+@POSIX
+@pytest.mark.parametrize("duplicate", [True, False], ids=["unchanged", "changed"])
+def test_a_memory_file_that_is_a_symlink_is_refused_before_anything_changes(
+    open_as, memory_file, tmp_path, duplicate
+):
+    memory = open_as()
+    note = NoteInput("The beacon service listens on port 7070.")
+    memory.remember([note])
+    real = tmp_path / "real.xml"
+    memory_file.replace(real)
+    memory_file.symlink_to(real)
+    real.chmod(0o644)
+    sidecar = _sidecar(memory_file)
+    sidecar.chmod(0o755)
+    (sidecar / "salt").unlink()
+    left = sidecar / "staging-k1ll3d00.xml"
+    left.write_text("<codebook>a plaintext copy of every note</codebook>", "utf-8")
+    before = real.read_bytes()
+    with pytest.raises(StorageError, match="is a link"):
+        memory.remember([note if duplicate else NoteInput("The beacon service restarts at dawn.")])
+    assert memory_file.is_symlink() and real.read_bytes() == before
+    assert _mode(real) == 0o644 and _mode(sidecar) == 0o755
+    assert left.exists() and not (sidecar / "salt").exists()
 
 
 def test_a_reader_sees_a_write_made_through_another_handle(open_as, memory_file):
@@ -198,6 +319,24 @@ def test_a_tombstone_of_another_fingerprint_version_stops_every_write(
     assert [note["id"] for note in memory.recall("beacon port")["notes"]] == [kept["id"]]
 
 
+@POSIX
+def test_a_write_to_a_file_without_the_governed_mark_changes_nothing_beside_it(
+    open_as, memory_file
+):
+    memory_file.parent.mkdir(parents=True)
+    memory_file.write_text("<codebook><timeline/></codebook>", "utf-8")
+    memory_file.chmod(0o664)
+    sidecar = _sidecar(memory_file)
+    sidecar.mkdir()
+    sidecar.chmod(0o770)
+    left = sidecar / "staging-k1ll3d00.xml"
+    left.write_text("<codebook>another writer's copy</codebook>", "utf-8")
+    with pytest.raises(StorageError, match="not a shared agent memory"):
+        open_as().remember([NoteInput("The beacon service listens on port 7070.")])
+    assert _mode(memory_file) == 0o664 and _mode(sidecar) == 0o770
+    assert sorted(p.name for p in sidecar.iterdir()) == [left.name]
+
+
 def test_a_file_without_the_governed_mark_is_refused(memory_file):
     memory_file.parent.mkdir(parents=True)
     memory_file.write_text("<codebook><timeline/></codebook>", "utf-8")
@@ -219,7 +358,7 @@ def test_forget_removes_the_note_its_line_its_session_and_unused_topics(open_as,
     ]
     assert root.find("timeline/session/line") is None
     assert {t.get("code") for t in root.iterfind("vocab/topic")} == {"notes", "beacon"}
-    Memory.load(memory_file)
+    Store.load([str(memory_file)], allow_governed=True)
 
 
 def test_tombstones_and_receipts_hold_no_text(open_as, memory_file):
@@ -348,7 +487,33 @@ def test_forgetting_one_fact_preserves_topic_uses_of_other_facts(open_as, memory
         for use in topic.findall("use")
     }
     assert uses == {("lantern", "second"), ("beacon", "first")}
-    Memory.load(memory_file)
+    Store.load([str(memory_file)], allow_governed=True)
+
+
+def test_forgetting_one_of_two_notes_in_a_session_removes_its_source_line(
+    open_as, memory_file, demo
+):
+    memory_file.parent.mkdir(parents=True)
+    memory_file.write_text(
+        f"""<codebook governed="kite-policy/0.1">
+      <vocab><topic code="notes"/></vocab>
+      <timeline>
+        <session id="first" date="2026-12-04" project="{demo.id}">
+          <line id="firstL1">the zircon marigold ticket</line>
+          <fact id="firstF1" src="firstL1">Lantern builds slowly.</fact>
+          <line id="firstL2">the release calendar</line>
+          <fact id="firstF2" src="firstL2">Lantern ships Fridays.</fact>
+        </session>
+      </timeline>
+    </codebook>""",
+        "utf-8",
+    )
+    open_as(caller=PERSON).forget(["firstF1"])
+    data = memory_file.read_bytes()
+    assert b"zircon" not in data and b"the release calendar" in data
+    assert [note.source for note in MemoryFile(memory_file).snapshot().notes] == [
+        "the release calendar"
+    ]
 
 
 def test_a_note_without_a_recorded_speaker_loads_and_reads_as_someone_elses_words(
@@ -381,21 +546,27 @@ def test_a_note_without_a_recorded_speaker_loads_and_reads_as_someone_elses_word
     assert root.get("format") == str(store_module.FORMAT) == "1"
     speakers = {fact.get("id"): fact.get("speaker") for fact in root.iter("fact")}
     assert speakers == {"firstF1": "agent", "firstF2": None, new: "other"}
-    Memory.load(memory_file)
+    Store.load([str(memory_file)], allow_governed=True)
 
 
 @POSIX
-def test_every_receipt_is_appended_under_the_writer_lock(open_as, memory_file, monkeypatch):
+def test_writes_append_receipts_under_the_writer_lock_and_reads_do_not(
+    open_as, memory_file, monkeypatch
+):
     import fcntl
 
-    held = []
+    held = {}
     real_append = memory_module.receipts.append
 
     def checking(path, receipt, at):
         with (_sidecar(memory_file) / "lock").open("r+b") as lock:
-            with pytest.raises(BlockingIOError):
+            try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        held.append(receipt.op)
+            except BlockingIOError:
+                held[receipt.op] = True
+            else:
+                fcntl.flock(lock, fcntl.LOCK_UN)
+                held[receipt.op] = False
         real_append(path, receipt, at)
 
     monkeypatch.setattr(memory_module.receipts, "append", checking)
@@ -403,8 +574,35 @@ def test_every_receipt_is_appended_under_the_writer_lock(open_as, memory_file, m
     (stored,) = memory.remember([NoteInput("The beacon service listens on port 7070.")])["stored"]
     memory.recall("beacon")
     memory.overview()
+    memory.review()
     memory.forget([stored["id"]])
-    assert held == ["remember", "recall", "overview", "forget"]
+    assert held == {
+        "remember": True,
+        "recall": False,
+        "overview": False,
+        "review": False,
+        "forget": True,
+    }
+
+
+def test_a_read_completes_while_a_writer_holds_the_lock(open_as, memory_file):
+    import threading
+
+    memory = open_as()
+    memory.remember([NoteInput("The beacon service listens on port 7070.")])
+    answers = []
+    reader = threading.Thread(target=lambda: answers.append(memory.recall("beacon")))
+    with MemoryFile(memory_file).locked():
+        reader.start()
+        reader.join(timeout=5)
+        finished = not reader.is_alive()
+    reader.join()
+    assert finished, "recall waited for the writer lock"
+    assert [row["text"] for row in answers[0]["notes"]] == [
+        "The beacon service listens on port 7070."
+    ]
+    ops = [json.loads(line)["op"] for line in memory.receipts_path.read_text("utf-8").splitlines()]
+    assert ops == ["remember", "recall"]
 
 
 def test_a_receipt_cut_off_by_a_killed_writer_is_dropped_before_the_next_one(open_as):
@@ -465,4 +663,4 @@ def test_two_first_writers_share_one_salt_and_lose_no_notes(memory_file, home, d
     assert len(notes) == 24 == len({note.id for note in notes})
     assert {note.by for note in notes} == {"codex", "claude-code"}
     assert len((_sidecar(memory_file) / "salt").read_bytes()) == 32
-    Memory.load(memory_file)
+    Store.load([str(memory_file)], allow_governed=True)

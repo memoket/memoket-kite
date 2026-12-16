@@ -17,7 +17,7 @@ from datetime import datetime
 
 from memoket_kite.core.algebra import execute_plan, fact_row, line_row
 from memoket_kite.pipeline import ledger, postproc, verdicts
-from memoket_kite.pipeline.compile_plan import compile_plan
+from memoket_kite.pipeline.compile_plan import PlanCacheError, compile_plan
 from memoket_kite.pipeline.patterns import (
     COUNT_QUESTION as _COUNT_QUESTION,
 )
@@ -1246,6 +1246,10 @@ def _retry_with_recompiled_plan(
             legal_kinds=legal_kinds,
         )
         rows = [row for row in rows if row.get("type") != "count"][: retrieval.budget]
+    except PlanCacheError:
+        # A saved plan the check now refuses stops the answer, as on the first
+        # lookup, rather than reading as a retry that found nothing.
+        raise
     except Exception:
         rows = []
     if not rows:

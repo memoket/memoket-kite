@@ -1,4 +1,7 @@
-"""KITE's model-backed writers refuse the shared memory; only `kite` and `kite mcp` enforce it."""
+"""The conversation memory loaders and writers refuse the shared memory.
+
+Only `kite` and `kite mcp` read or write it, because they apply its policy.
+"""
 
 from __future__ import annotations
 
@@ -8,16 +11,22 @@ import pytest
 
 from memoket_kite import ConfigurationError, Memory, StorageError
 from memoket_kite.agent import NoteInput
+from memoket_kite.core.algebra import GovernedCodebookError, Store
 from memoket_kite.core.vocab import Vocab
 from memoket_kite.mcp.server import create_server, main
-from memoket_kite.storage import append_session, is_governed
+from memoket_kite.research import Codebook, CodebookLoadError
+from memoket_kite.storage import GovernedMemoryError, append_session, is_governed
 
-SEED = Path(__file__).resolve().parents[2] / "examples" / "data" / "mcp_memory.xml"
+ROOT = Path(__file__).resolve().parents[2]
+SEED = ROOT / "examples" / "data" / "mcp_memory.xml"
+DEMO = ROOT / "examples" / "data" / "demo_codebook.xml"
+HELD = "Beacon uses port 7070."
+GOVERNED_WAY = "kite recall or the kite_memory MCP server"
 
 
 @pytest.fixture
 def governed(open_as, memory_file) -> Path:
-    open_as().remember([NoteInput("Beacon uses port 7070.")])
+    open_as().remember([NoteInput(HELD)])
     return memory_file
 
 
@@ -27,6 +36,39 @@ def test_the_shared_memory_is_marked_governed_and_a_plain_codebook_is_not(govern
     assert is_governed(governed)
     assert not is_governed(SEED)
     assert not is_governed(broken)
+
+
+def test_memory_load_refuses_a_governed_file_and_names_the_governed_way_in(governed, monkeypatch):
+    calls = []
+    monkeypatch.setattr("memoket_kite.memory.ensure_configured", lambda model: calls.append(model))
+    for source in (governed, [DEMO, governed]):
+        with pytest.raises(GovernedMemoryError, match="governed by a KITE policy") as refused:
+            Memory.load(source, model="test:model")
+        assert isinstance(refused.value, StorageError)
+        assert GOVERNED_WAY in str(refused.value)
+        assert HELD not in str(refused.value)
+    assert calls == []
+
+
+def test_the_refusal_comes_from_the_load_itself_not_a_separate_marker_check(governed, monkeypatch):
+    monkeypatch.setattr("memoket_kite.storage.is_governed", lambda path: False)
+    with pytest.raises(GovernedMemoryError, match="governed by a KITE policy"):
+        Memory.load(governed)
+
+
+@pytest.mark.parametrize("strict", [False, True])
+def test_the_research_codebook_refuses_a_governed_file(governed, strict):
+    for source in (governed, [DEMO, governed]):
+        with pytest.raises(CodebookLoadError, match="governed by a KITE policy") as refused:
+            Codebook.load(source, strict=strict)
+        assert GOVERNED_WAY in str(refused.value)
+
+
+def test_the_store_opens_a_governed_file_only_for_a_caller_that_applies_the_policy(governed):
+    with pytest.raises(GovernedCodebookError, match="governed by a KITE policy"):
+        Store.load([str(governed)])
+    store, _ = Store.load([str(governed)], allow_governed=True)
+    assert [fact.text for fact in store.facts.values()] == [HELD]
 
 
 @pytest.mark.parametrize(("read_only", "swapped"), [(False, False), (True, False), (True, True)])
@@ -53,7 +95,7 @@ def test_append_session_refuses_a_governed_file_and_leaves_it_unchanged(governed
     assert governed.read_bytes() == before
 
 
-def test_memory_remember_refuses_a_governed_memory_before_any_provider_or_extraction(
+def test_remember_refuses_a_governed_memory_before_any_provider_or_extraction(
     governed, monkeypatch
 ):
     calls = []
@@ -62,9 +104,25 @@ def test_memory_remember_refuses_a_governed_memory_before_any_provider_or_extrac
         "memoket_kite.memory.extract_facts", lambda *args, **kwargs: calls.append("extract") or []
     )
     before = governed.read_bytes()
-    memory = Memory.load(governed, model="test:model")
-    assert memory.governed
+    store, vocab = Store.load([str(governed)], allow_governed=True)
+    memory = Memory(
+        (governed,),
+        Codebook(store, vocab, (governed,)),
+        model="test:model",
+        answer_model="test:model",
+        reference_date="",
+        governed=True,
+    )
     with pytest.raises(StorageError, match="governed by a KITE policy"):
         memory.remember([("alice", "Hello.")], session_id="s1", date="2026-12-05")
     assert calls == []
     assert governed.read_bytes() == before
+
+
+def test_plain_codebooks_load_as_before(tmp_path):
+    memory = Memory.load(DEMO)
+    assert not memory.governed
+    assert Codebook.load(DEMO).inspect().summary().facts == 2
+    copy = tmp_path / "memory.xml"
+    copy.write_bytes(SEED.read_bytes())
+    assert not Memory.load(copy).governed

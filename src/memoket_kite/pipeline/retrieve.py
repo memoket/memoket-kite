@@ -17,6 +17,11 @@ from dataclasses import dataclass
 from datetime import date
 
 from memoket_kite.core.algebra import execute_plan, fact_row, line_row
+from memoket_kite.core.safe_regex import (
+    MAX_PLAN_PATTERN_CHARACTERS,
+    check_pattern,
+    plan_pattern_characters,
+)
 from memoket_kite.pipeline import ledger
 from memoket_kite.pipeline.compile_plan import compile_plan
 from memoket_kite.pipeline.patterns import advice_predicate as _advice_predicate
@@ -382,7 +387,7 @@ def _normalize_grep_filters(queries: list[dict]) -> None:
             continue
         terms = grep.split("|")
         kept = [term for term in terms if term.strip().lower() not in _GREP_MODIFIERS]
-        if kept and len(kept) < len(terms):
+        if kept and len(kept) < len(terms) and _passes_screen("|".join(kept)):
             where["grep"] = "|".join(kept)
 
 
@@ -423,6 +428,10 @@ def _normalize_anchor_queries(
     profile,
     question: str,
 ) -> None:
+    # A grep made here, copied from the plan or built from the question's
+    # keywords, passes the screen and counts toward the plan's pattern budget
+    # first; one that fails either is left out, so the plan stays valid.
+    used = plan_pattern_characters(queries)
     for query in queries:
         where = query.setdefault("where", {})
         heads = [
@@ -440,8 +449,18 @@ def _normalize_anchor_queries(
         if has_topic or has_entity:
             continue
         grep = plan_greps[0] if plan_greps else "|".join(profile.keywords(question)[:6])
-        if grep:
+        if grep and used + len(grep) <= MAX_PLAN_PATTERN_CHARACTERS and _passes_screen(grep):
             where["grep"] = grep
+            used += len(grep)
+
+
+def _passes_screen(pattern: str) -> bool:
+    """Whether plan validation accepts `pattern`: it compiles, and the screen passes it."""
+    try:
+        check_pattern(pattern)
+    except re.error:
+        return False
+    return True
 
 
 def _normalize_enumeration_plan(queries: list[dict]) -> None:

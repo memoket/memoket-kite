@@ -1,34 +1,64 @@
-"""Load and safely update XML memory artifacts."""
+"""Load and safely update conversation memory files."""
 
 from __future__ import annotations
 
+import copy
 import os
-import tempfile
 import xml.etree.ElementTree as ET
+from dataclasses import replace
 from pathlib import Path
 from typing import Iterable
 
-from memoket_kite.core.algebra import Store
+from memoket_kite._durable import (
+    FolderNotFlushed,
+    exclusive_lock,
+    managed_directory,
+    remove_staged,
+    replace_durably,
+    sidecar_folder,
+    writable_target,
+)
+from memoket_kite.core.algebra import (
+    CODEBOOK_FORMAT,
+    FORMAT,
+    GOVERNED,
+    GovernedCodebookError,
+    Store,
+    codebook_format,
+)
+from memoket_kite.core.vocab import Vocab
 from memoket_kite.defaults import DEFAULT_MEMORY_PROFILE
 from memoket_kite.errors import StorageError
 from memoket_kite.pipeline.extract import append_session_to_xml
 
 PathInput = str | os.PathLike[str]
 
-GOVERNED = "governed"
-"""The root attribute that marks a memory file governed by a KITE policy.
 
-The shared agent memory carries it. Only `kite` and `kite mcp` write such a
-file, because they enforce the policy on every write; the writers here refuse
-it rather than bypass that enforcement.
-"""
+class GovernedMemoryError(StorageError):
+    """The file is a shared agent memory, read and written only through its policy.
+
+    Only `kite` and `kite mcp` open such a file, because they apply the policy
+    to every read and write; the loaders and writers here refuse it.
+    """
 
 
-def governed_write_error(path: Path) -> StorageError:
-    return StorageError(
+class VocabularyConflict(StorageError):
+    """Another writer changed the vocabulary after this one loaded it; nothing was written.
+
+    Load the memory again and retry. `Memory.remember` reloads it before
+    raising, so calling it again retries against the current file.
+    """
+
+
+def governed_write_error(path: Path) -> GovernedMemoryError:
+    return GovernedMemoryError(
         f"{path} is a shared agent memory governed by a KITE policy. "
         "Write notes with kite remember or the kite_memory tools."
     )
+
+
+def governed_read_error(error: GovernedCodebookError) -> GovernedMemoryError:
+    return GovernedMemoryError(str(error))
 
 
 def is_governed(path: PathInput) -> bool:
@@ -58,14 +88,25 @@ def _verify_loadable(path: Path) -> None:
 
 
 def source_paths(source: PathInput | Iterable[PathInput]) -> tuple[Path, ...]:
+    """The memory files `source` names, each as its canonical path.
+
+    Every link and `..` is resolved once, here, in the order the file system
+    reads them, so loading, locking, writing and reloading all name the file
+    that was opened.
+    """
     values = (source,) if isinstance(source, (str, os.PathLike)) else tuple(source)
     if not values:
         raise StorageError("at least one XML memory file is required")
     paths = tuple(Path(value).expanduser() for value in values)
+    canonical = []
     for path in paths:
         if not path.exists() or not path.is_file():
             raise StorageError(f"memory file does not exist: {path}")
-    return paths
+        try:
+            canonical.append(Path(os.path.realpath(path, strict=True)))
+        except OSError as error:
+            raise StorageError(f"cannot resolve the memory file {path}: {error}") from error
+    return tuple(canonical)
 
 
 def _symbol_codes(vocab_element) -> set[str]:
@@ -80,66 +121,227 @@ def _refuse_stale_vocab(prior, incoming, path: Path) -> None:
     """Refuse a write whose vocabulary is older than the one on disk."""
     dropped = _symbol_codes(prior) - _symbol_codes(incoming)
     if dropped:
-        raise StorageError(
+        raise VocabularyConflict(
             f"{path} changed since it was loaded: writing would drop "
             f"{len(dropped)} vocabulary symbol(s) another writer added "
             f"(e.g. {sorted(dropped)[:3]}); reload the memory and retry"
         )
 
 
-def append_session(path: Path, session: dict, facts: list[dict], vocabulary) -> None:
-    """Append one encoded session and atomically replace a single XML artifact."""
+def _symbols(vocabulary: Vocab) -> dict[str, tuple]:
+    """Every topic and entity with its definition, leaving out topic uses.
+
+    Each appended session adds uses, so two writers that only appended
+    sessions hold the same symbols.
+    """
+    symbols: dict[str, tuple] = {}
+    for code, topic in vocabulary.topics.items():
+        symbols[f"topic:{code}"] = (
+            topic.status,
+            frozenset(topic.parents),
+            topic.born,
+            frozenset(topic.aliases),
+        )
+    for code, entity in vocabulary.entities.items():
+        symbols[f"entity:{code}"] = (
+            entity.etype,
+            entity.name,
+            frozenset(entity.aliases),
+            frozenset(entity.rels),
+        )
+    return symbols
+
+
+def _refuse_changed_vocab(current: Vocab, loaded: Vocab, path: Path) -> None:
+    """Refuse a write when another writer changed the symbols since `loaded` was read."""
+    theirs, mine = _symbols(current), _symbols(loaded)
+    changed = sorted(
+        code for code in theirs.keys() | mine.keys() if theirs.get(code) != mine.get(code)
+    )
+    if changed:
+        raise VocabularyConflict(
+            f"{path} changed since it was loaded: another writer changed "
+            f"{len(changed)} vocabulary symbol(s) (e.g. {changed[:3]}), so nothing was "
+            "written; load the memory again and retry"
+        )
+
+
+def _with_uses_of(vocabulary: Vocab, current: Vocab) -> Vocab:
+    """`vocabulary` plus the topic uses that sessions appended by other writers added."""
+    merged = copy.copy(vocabulary)
+    merged.topics = {
+        code: (
+            replace(topic, usage={**current.topics[code].usage, **topic.usage})
+            if code in current.topics
+            else topic
+        )
+        for code, topic in vocabulary.topics.items()
+    }
+    return merged
+
+
+def _access(path: Path) -> tuple[int, int, int]:
+    """The permission bits, group and owner of `path`; `OSError` if they cannot be read.
+
+    A write keeps them, so one that cannot read them stops rather than
+    publishing a file with other permissions.
+    """
+    status = os.stat(path)
+    return status.st_mode & 0o7777, status.st_gid, status.st_uid
+
+
+class _Writers:
+    """The accounts that can change a memory file without KITE, whose sidecar a write may use.
+
+    They are the file's owner, the owner of the folder holding it, which can
+    replace the file and the sidecar, every member of the file's group when
+    the group may write the file, and every account when others may.
+    """
+
+    def __init__(self, mode: int, group: int, owners: set[int]) -> None:
+        self._mode, self._group, self._owners = mode, group, owners
+
+    def __contains__(self, account: object) -> bool:
+        if account in self._owners or self._mode & 0o002:
+            return True
+        return (
+            bool(self._mode & 0o020)
+            and isinstance(account, int)
+            and _in_group(account, self._group)
+        )
+
+
+def _in_group(account: int, group: int) -> bool:
+    """Whether `account` belongs to `group`; false when that cannot be told."""
     try:
-        tree = ET.parse(path)
-        root = tree.getroot()
-        if root.get(GOVERNED) is not None:
+        import pwd
+
+        entry = pwd.getpwuid(account)
+        return entry.pw_gid == group or group in os.getgrouplist(entry.pw_name, entry.pw_gid)
+    except (ImportError, AttributeError, KeyError, OSError):
+        return False
+
+
+def _sidecar_modes(mode: int) -> tuple[int, int]:
+    """Folder and lock modes that let every account that can write the file take the lock."""
+    folder, lock = 0o700, 0o600
+    if mode & 0o020:
+        folder, lock = folder | 0o070, lock | 0o060
+    if mode & 0o002:
+        folder, lock = folder | 0o007, lock | 0o006
+    return folder, lock
+
+
+def append_session(
+    path: Path,
+    session: dict,
+    facts: list[dict],
+    vocabulary: Vocab,
+    *,
+    loaded: Vocab | None = None,
+) -> None:
+    """Append one encoded session to a conversation memory file.
+
+    The writer holds an exclusive lock in the file's sidecar folder, named
+    after the full filename plus `.kite`, from the read to the replace, and
+    reads the file again under it, so concurrent writers each add their
+    session and none overwrites another. The new file is staged in that
+    folder and flushed, loaded back the way a reader will, then atomically
+    replaces the old one, and the folder holding it is flushed. A staged copy
+    left by a writer that was killed is removed by the next write, and the
+    folder is flushed; nothing else in the folder is touched. The folder and
+    lock take the group and other write permission of the file, so every
+    account that can write the file can take the lock, and only the account
+    that owns the folder changes its mode. A folder or lock is refused when
+    it belongs to an account that could not change the file anyway: one
+    other than the writer, the file's owner, the owner of the folder holding
+    it, and the accounts the file's group or other write permission lets
+    write it. A folder another account keeps is also refused when it lets
+    more accounts change it than the file does, or a group other than the
+    file's. The new file keeps the mode and group of the old one, and a
+    write that cannot give it them, or the folder and lock theirs, stops
+    with the file unchanged. A `path` is written at the file it names once every link and
+    `..` in it is resolved, with the folder beside that file, so every name
+    for one file shares its lock. Hard links to one file are not supported:
+    each name gets its own lock, and a write replaces only the name it uses.
+
+    `vocabulary` replaces the file's vocabulary, keeping the topic uses of
+    sessions other writers appended. `loaded` is the vocabulary `vocabulary`
+    was extended from: if the file's topics or entities no longer match it,
+    another writer changed them, and `VocabularyConflict` is raised with the
+    file unchanged. Without `loaded`, the write is refused only when it would
+    drop a symbol the file holds.
+
+    The root's `format` attribute records the codebook format; a file written
+    by a newer KITE is refused.
+    """
+    path = Path(path)
+    try:
+        path = writable_target(path)
+        if is_governed(path):
             raise governed_write_error(path)
-        timeline = root.find("timeline")
-        if timeline is None:
-            raise StorageError(f"memory file has no timeline: {path}")
-        store, _ = Store.load([str(path)])
-        if session["id"] in store.units:
-            raise StorageError(f"session_id already exists: {session['id']}")
-        append_session_to_xml(timeline, DEFAULT_MEMORY_PROFILE, session, facts)
-        speakers = set((root.get("speakers") or "").split())
-        speakers.update(session["speakers"])
-        root.set("speakers", " ".join(sorted(speakers)))
-        prior_vocab = root.find("vocab")
-        new_vocab = vocabulary.to_xml()
-        if prior_vocab is not None:
-            # Fail closed on a stale writer. This instance's vocabulary was
-            # loaded from an earlier revision of the file; writing it back
-            # wholesale deletes symbols another writer added in between while
-            # keeping the facts that reference them.
-            _refuse_stale_vocab(prior_vocab, new_vocab, path)
-        if prior_vocab is None:
-            root.insert(0, new_vocab)
-        else:
-            root.insert(list(root).index(prior_vocab), new_vocab)
-            root.remove(prior_vocab)
-        ET.indent(tree, space="  ")
-        with tempfile.NamedTemporaryFile(
-            mode="wb", suffix=".xml", prefix=f".{path.stem}-", dir=path.parent, delete=False
-        ) as handle:
-            temporary = Path(handle.name)
-            tree.write(handle, encoding="utf-8", xml_declaration=True)
-        # Load the completed artifact the way a reader will, before it replaces
-        # the user's only durable copy. Parsing alone accepts a file the loader
-        # then refuses: a symbol the writer allowed but the reader rejects
-        # produces valid XML that can never be opened again. Failing here costs
-        # this remember() call; failing later costs the memory.
-        _verify_loadable(temporary)
-        # NamedTemporaryFile creates 0600; replacing in place would silently
-        # tighten an existing file's permissions. Carry the original mode.
-        try:
-            os.chmod(temporary, os.stat(path).st_mode & 0o7777)
-        except OSError:
-            pass
-        os.replace(temporary, path)
+        sidecar = sidecar_folder(path)
+        mode, group, owner = _access(path)
+        folder_mode, lock_mode = _sidecar_modes(mode)
+        trusted = _Writers(mode, group, {owner, _access(path.parent)[2]})
+        managed_directory(sidecar, folder_mode, repair=False, group=group, owners=trusted)
+        with exclusive_lock(sidecar / "lock", lock_mode, repair=False, group=group, owners=trusted):
+            remove_staged(sidecar)
+            _append_locked(path, sidecar, session, facts, vocabulary, loaded)
     except StorageError:
         raise
+    except FolderNotFlushed as exc:
+        raise StorageError(
+            f"session {session['id']!r} was written to {path}, but the folder holding it "
+            f"could not be flushed to disk: {exc}"
+        ) from exc
     except (OSError, ET.ParseError, TypeError, ValueError) as exc:
         raise StorageError(f"could not update memory file: {exc}") from exc
-    finally:
-        if "temporary" in locals() and temporary.exists():
-            temporary.unlink(missing_ok=True)
+
+
+def _append_locked(
+    path: Path,
+    sidecar: Path,
+    session: dict,
+    facts: list[dict],
+    vocabulary: Vocab,
+    loaded: Vocab | None,
+) -> None:
+    tree = ET.parse(path)
+    root = tree.getroot()
+    if root.get(GOVERNED) is not None:
+        raise governed_write_error(path)
+    codebook_format(root, path)
+    timeline = root.find("timeline")
+    if timeline is None:
+        raise StorageError(f"memory file has no timeline: {path}")
+    store, current = Store.load([str(path)])
+    if session["id"] in store.units:
+        raise StorageError(f"session_id already exists: {session['id']}")
+    prior_vocab = root.find("vocab")
+    # Fail closed on a stale writer. Writing an older vocabulary back wholesale
+    # would delete symbols another writer added while keeping the facts that
+    # reference them.
+    if loaded is not None:
+        _refuse_changed_vocab(current, loaded, path)
+    elif prior_vocab is not None:
+        _refuse_stale_vocab(prior_vocab, vocabulary.to_xml(), path)
+    append_session_to_xml(timeline, DEFAULT_MEMORY_PROFILE, session, facts)
+    speakers = set((root.get("speakers") or "").split())
+    speakers.update(session["speakers"])
+    root.set("speakers", " ".join(sorted(speakers)))
+    new_vocab = _with_uses_of(vocabulary, current).to_xml()
+    if prior_vocab is None:
+        root.insert(0, new_vocab)
+    else:
+        root.insert(list(root).index(prior_vocab), new_vocab)
+        root.remove(prior_vocab)
+    root.set(FORMAT, str(CODEBOOK_FORMAT))
+    ET.indent(tree, space="  ")
+    # The staged copy is loaded the way a reader will before it replaces the
+    # user's only durable copy. Parsing alone accepts a file the loader then
+    # refuses: a symbol the writer allowed but the reader rejects produces
+    # valid XML that can never be opened again. The original mode and group
+    # are carried over, because the staged copy is created 0600 by this account.
+    mode, group, _ = _access(path)
+    replace_durably(path, tree, staging=sidecar, check=_verify_loadable, mode=mode, group=group)

@@ -11,6 +11,12 @@ from datetime import date
 from types import MappingProxyType
 from typing import Any, Literal, Mapping
 
+from memoket_kite.core.safe_regex import (
+    MAX_PLAN_PATTERN_CHARACTERS,
+    UnsafePatternError,
+    check_pattern,
+    plan_pattern_characters,
+)
 from memoket_kite.research.errors import InvalidQueryError
 
 Target = Literal["facts", "lines", "units"]
@@ -139,6 +145,17 @@ def _validate_string_sequence(
             raise InvalidQueryError(f"plan where {name} has an unsupported stage reference")
 
 
+def _validate_pattern(label: str, pattern: str) -> None:
+    """Refuse a pattern that does not compile or whose matching time could run away."""
+    try:
+        check_pattern(pattern)
+        re.compile(pattern)
+    except UnsafePatternError as exc:
+        raise InvalidQueryError(f"unsafe {label}: {exc}") from exc
+    except re.error as exc:
+        raise InvalidQueryError(f"invalid {label}: {exc}") from exc
+
+
 def _validate_plan_entry(entry: dict[str, Any], *, allow_refs: bool = False) -> None:
     allowed_entry_fields = {"select", "where", "pipe"} | ({"name"} if allow_refs else set())
     unexpected_entry_fields = set(entry) - allowed_entry_fields
@@ -203,15 +220,9 @@ def _validate_plan_entry(entry: dict[str, Any], *, allow_refs: bool = False) -> 
         raise InvalidQueryError("plan where conf_min must be 'low', 'med', or 'high'")
     pattern = where.get("grep")
     if pattern:
-        try:
-            re.compile(str(pattern))
-        except re.error as exc:
-            raise InvalidQueryError(f"invalid plan grep pattern: {exc}") from exc
+        _validate_pattern("plan grep pattern", str(pattern))
     for pattern in where.get("grep_all", []):
-        try:
-            re.compile(pattern)
-        except re.error as exc:
-            raise InvalidQueryError(f"invalid plan grep_all pattern: {exc}") from exc
+        _validate_pattern("plan grep_all pattern", pattern)
     topics = where.get("topics", [])
     if not isinstance(topics, list):
         raise InvalidQueryError("plan where topics must be a list")
@@ -398,10 +409,7 @@ class SymbolicQuery:
         elif not isinstance(self.text_pattern, str):
             raise InvalidQueryError("text_pattern must be a string")
         if self.text_pattern:
-            try:
-                re.compile(self.text_pattern)
-            except re.error as exc:
-                raise InvalidQueryError(f"invalid text_pattern: {exc}") from exc
+            _validate_pattern("text_pattern", self.text_pattern)
         fact_filters = any(
             (
                 self.topics,
@@ -520,6 +528,10 @@ class QueryPlan:
             raise InvalidQueryError("every query or stage must be a mapping")
         explicit_stage_names: set[str] = set()
         effective_stage_names: set[str] = set()
+        if plan_pattern_characters(entries) > MAX_PLAN_PATTERN_CHARACTERS:
+            raise InvalidQueryError(
+                f"query plan patterns may total at most {MAX_PLAN_PATTERN_CHARACTERS} characters"
+            )
         for index, entry in enumerate(entries, start=1):
             _validate_plan_entry(entry, allow_refs=has_stages)
             if not has_stages:

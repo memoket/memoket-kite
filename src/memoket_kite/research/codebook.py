@@ -9,7 +9,7 @@ from datetime import date
 from pathlib import Path
 from typing import Iterable
 
-from memoket_kite.core.algebra import Store, execute_plan
+from memoket_kite.core.algebra import GovernedCodebookError, Store, execute_plan
 from memoket_kite.research.errors import (
     CodebookLoadError,
     InvalidQueryError,
@@ -232,6 +232,10 @@ class Codebook:
         structural and provenance validation.  ``strict=True`` also audits the
         merged taxonomy, which is the check a freshly built Codebook is
         expected to pass.
+
+        A shared agent memory, whose root is marked governed by a KITE policy,
+        is refused: its notes are read through ``kite recall`` or the
+        ``kite_memory`` MCP server, which apply the policy.
         """
         normalized = _normalize_paths(paths)
         try:
@@ -242,6 +246,8 @@ class Codebook:
             store, vocab = Store.load([str(path) for path in normalized], strict=strict)
         except CodebookLoadError:
             raise
+        except GovernedCodebookError as exc:
+            raise CodebookLoadError(str(exc)) from exc
         except (OSError, ET.ParseError, AttributeError, TypeError, ValueError) as exc:
             raise CodebookLoadError(f"failed to load codebook: {exc}") from exc
         return cls(store, vocab, normalized)

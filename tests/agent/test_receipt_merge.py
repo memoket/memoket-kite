@@ -1,0 +1,236 @@
+"""Receipt logs: only receipts are kept, and a merge cut short loses none of them."""
+
+from __future__ import annotations
+
+import errno
+import hashlib
+import json
+import os
+import sys
+
+import pytest
+
+from memoket_kite import StorageError
+from memoket_kite import _durable as durable
+from memoket_kite.agent import receipts as receipts_module
+
+LINKS = pytest.mark.skipif(sys.platform == "win32", reason="symbolic and hard links")
+
+
+def _receipt(minute: int, op: str = "recall", **fields) -> dict:
+    record = {"at": f"2026-12-05T08:{minute:02d}:00Z", "agent": "codex", "op": op}
+    return record | {"project": None, "notes": [], "withheld": minute} | fields
+
+
+def _lines(*records) -> bytes:
+    return b"".join(json.dumps(r, separators=(",", ":")).encode() + b"\n" for r in records)
+
+
+def test_merging_the_same_receipts_twice_changes_nothing(tmp_path, monkeypatch):
+    path = tmp_path / "receipts.jsonl"
+    for minute in (1, 3):
+        receipts_module.append_record(path, _receipt(minute))
+    there = tmp_path / "there" / "receipts.jsonl"
+    there.parent.mkdir()
+    for minute in (2, 3):
+        receipts_module.append_record(there, _receipt(minute))
+    logs = [data for _, data in receipts_module.log_bytes(there)]
+    merged = receipts_module.merge(path, logs)
+    assert (merged.kept, merged.skipped, merged.since) == (3, 0, "2026-12-05T08:02:00Z")
+    assert receipts_module.merge(path, logs).kept == 3
+    assert [r["withheld"] for r in receipts_module.read(path)[0]] == [1, 2, 3]
+    monkeypatch.setattr(receipts_module, "ROTATE_BYTES", 400)
+    many = _lines(*(_receipt(n + 10) for n in range(30)))
+    merged = receipts_module.merge(path, [many + b"not a receipt\n" + b'{"at":"2026'])
+    assert merged.skipped == 2  # a line that is no receipt, and an incomplete last line
+    counts = [r["withheld"] for r in receipts_module.read(path)[0]]
+    assert merged.kept == len(counts) < 33 and counts[-1] == 39
+    assert counts == sorted(counts) and not path.with_name("receipts.4.jsonl").exists()
+    assert not path.with_name("receipts.merging").exists()
+
+
+def test_a_merge_cut_short_loses_no_receipt(tmp_path, monkeypatch):
+    path = tmp_path / "receipts.jsonl"
+    monkeypatch.setattr(receipts_module, "ROTATE_BYTES", 300)
+    for minute in range(6):
+        receipts_module.append_record(path, _receipt(minute))
+    local = receipts_module.read(path)[0]
+    incoming = _lines(*(_receipt(minute) for minute in range(30, 36)))
+    placed = []
+    real_place = receipts_module.place
+
+    def full(staged, target, **options):
+        placed.append(target)
+        if len(placed) == 2:
+            raise OSError(28, "No space left on device")
+        return real_place(staged, target, **options)
+
+    monkeypatch.setattr(receipts_module, "place", full)
+    with pytest.raises(StorageError, match="No space left"):
+        receipts_module.merge(path, [incoming])
+    monkeypatch.undo()
+    monkeypatch.setattr(receipts_module, "ROTATE_BYTES", 300)
+    assert receipts_module.read(path)[0] == local  # the merged set was not whole
+    receipts_module.append_record(path, _receipt(50))
+    assert not path.with_name("receipts.merging").exists()
+    real_place, moves = receipts_module.place, []
+
+    def killed(staged, target, **options):
+        real_place(staged, target, **options)
+        if target.parent == path.parent:
+            moves.append(target)
+            if len(moves) == 1:
+                raise KeyboardInterrupt
+
+    monkeypatch.setattr(receipts_module, "place", killed)
+    with pytest.raises(KeyboardInterrupt):
+        receipts_module.merge(path, [incoming])
+    monkeypatch.setattr(receipts_module, "place", real_place)
+    halfway = [r["at"] for r in receipts_module.read(path)[0]]
+    assert halfway == sorted(set(halfway)) and halfway[-1] == "2026-12-05T08:50:00Z"
+    assert "2026-12-05T08:35:00Z" in halfway  # the merged set reads whole while it moves
+    receipts_module.append_record(path, _receipt(59))  # the next writer finishes the move
+    after = [r["at"] for r in receipts_module.read(path)[0]]
+    assert after[-1] == "2026-12-05T08:59:00Z" and set(halfway[-3:]) <= set(after)
+    assert not path.with_name("receipts.merging").exists()
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"text": "a held note"},
+        {"notes": [{"id": "m1F1", "action": "share", "rule": "r", "text": "a held note"}]},
+        {"forgot": ["a held sentence"]},
+        {"agent": "codex says hello"},
+        {"rules": {"kite.read.never": True}},
+        {"at": "yesterday"},
+        {"op": "export"},
+        {"since": "2026-12-05T08:00:00Z"},
+    ],
+)
+def test_a_record_with_anything_but_receipt_fields_is_no_receipt(change):
+    assert receipts_module.well_formed(_receipt(1))
+    assert not receipts_module.well_formed(_receipt(1) | change)
+
+
+def test_an_import_receipt_says_how_far_back_its_history_reaches():
+    record = _receipt(1, op="import", since="2026-11-20T08:00:00Z")
+    assert receipts_module.well_formed(record)
+    assert not receipts_module.well_formed(_receipt(1, op="import"))
+
+
+def test_a_merge_skips_lines_too_short_to_be_receipts_and_counts_each(tmp_path, monkeypatch):
+    path = tmp_path / "receipts.jsonl"
+    shortest = json.dumps({"at": "2026-12-05T08:01:00Z", "op": "move"}, separators=(",", ":"))
+    assert len(shortest) + 1 == receipts_module._SHORTEST
+    parsed = []
+    real = receipts_module._receipt
+    monkeypatch.setattr(receipts_module, "_receipt", lambda line: parsed.append(line) or real(line))
+    merged = receipts_module.merge(path, [b"\n" * 1000 + b"{}\n" + shortest.encode() + b"\n"])
+    assert (merged.kept, merged.skipped) == (1, 1001)
+    assert parsed == [shortest.encode() + b"\n"]
+
+
+def test_a_merged_log_whose_move_fails_stays_until_a_writer_moves_it(tmp_path, monkeypatch):
+    path = tmp_path / "receipts.jsonl"
+    monkeypatch.setattr(receipts_module, "ROTATE_BYTES", 300)
+    for minute in range(4):
+        receipts_module.append_record(path, _receipt(minute))
+    local = [record["at"] for record in receipts_module.read(path)[0]]
+    incoming = _lines(*(_receipt(minute) for minute in range(30, 33)))  # newer: they move it on
+    moves, real = [], durable._replace
+
+    def full(source, target):
+        if target.parent == path.parent:
+            moves.append(target.name)
+            if len(moves) == 2:  # the live log is in place, the log it pushed back is not
+                raise OSError(errno.ENOSPC, "No space left on device")
+        return real(source, target)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(durable, "_replace", full)
+        with pytest.raises(StorageError, match="No space left"):
+            receipts_module.merge(path, [incoming])
+    assert moves == ["receipts.jsonl", "receipts.1.jsonl"]
+    assert (tmp_path / "receipts.merging" / "receipts.1.jsonl").exists()
+    receipts_module.append_record(path, _receipt(59))  # the next writer finishes the move
+    after = [record["at"] for record in receipts_module.read(path)[0]]
+    assert set(local) <= set(after) and after == sorted(after)
+    assert not (tmp_path / "receipts.merging").exists()
+
+
+def test_a_merge_whose_log_was_lost_keeps_its_mark(tmp_path, monkeypatch):
+    path = tmp_path / "receipts.jsonl"
+    monkeypatch.setattr(receipts_module, "ROTATE_BYTES", 300)
+    for minute in range(4):
+        receipts_module.append_record(path, _receipt(minute))
+    moves, real = [], durable._replace
+
+    def killed(source, target):
+        real(source, target)
+        if target.parent == path.parent:
+            moves.append(target)
+            raise KeyboardInterrupt
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(durable, "_replace", killed)
+        with pytest.raises(KeyboardInterrupt):
+            receipts_module.merge(path, [_lines(*(_receipt(m) for m in range(30, 33)))])
+    (tmp_path / "receipts.merging" / "receipts.1.jsonl").unlink()  # lost, as by hand
+    with pytest.raises(StorageError, match="is not the log merged in"):
+        receipts_module.append_record(path, _receipt(59))
+    assert (tmp_path / "receipts.merging" / "generation.json").exists()
+
+
+@LINKS
+@pytest.mark.parametrize("kind", ["symbolic", "hard"])
+def test_a_receipt_log_that_is_a_link_is_never_written_or_exported(tmp_path, kind):
+    path = tmp_path / "receipts.jsonl"
+    other = tmp_path / "notes.txt"
+    other.write_text("someone else's file\n")
+    if kind == "symbolic":
+        path.symlink_to(other)
+    else:
+        os.link(other, path)
+    with pytest.raises(StorageError, match="not a receipt log KITE made"):
+        receipts_module.append_record(path, _receipt(1))
+    with pytest.raises(StorageError, match="not a receipt log KITE made"):
+        receipts_module.log_bytes(path)
+    with pytest.raises(StorageError, match="not a receipt log KITE made"):
+        receipts_module.merge(path, [_lines(_receipt(2))])
+    assert other.read_text() == "someone else's file\n"
+
+
+@LINKS
+def test_a_merged_log_that_is_a_link_is_never_moved_into_place(tmp_path):
+    path = tmp_path / "receipts.jsonl"
+    receipts_module.append_record(path, _receipt(1))
+    before = path.read_bytes()
+    other = tmp_path / "notes.txt"
+    other.write_text("someone else's file\n")
+    folder = tmp_path / "receipts.merging"
+    folder.mkdir(mode=0o700)
+    (folder / "receipts.jsonl").symlink_to(other)
+    data = other.read_bytes()
+    entry = {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+    (folder / "generation.json").write_text(json.dumps({"logs": [entry]}))
+    with pytest.raises(StorageError, match="not a receipt log KITE made"):
+        receipts_module.append_record(path, _receipt(2))
+    assert path.read_bytes() == before and other.read_text() == "someone else's file\n"
+
+
+def test_cleanup_of_a_merge_folder_removes_only_what_a_merge_makes(tmp_path):
+    path = tmp_path / "receipts.jsonl"
+    receipts_module.append_record(path, _receipt(1))
+    folder = tmp_path / "receipts.merging"
+    folder.mkdir(mode=0o700)
+    names = ["notes.jsonl", "readme.txt", "receipts.jsonl", "receipts.3.jsonl"]
+    for name in [*names, "staging-abcdefgh.xml", "generation.json.bak"]:
+        (folder / name).write_text("x\n")
+    receipts_module.append_record(path, _receipt(2))  # no mark: the merge was not whole
+    assert sorted(p.name for p in folder.iterdir()) == [
+        "generation.json.bak",
+        "notes.jsonl",
+        "readme.txt",
+    ]
+    assert [record["withheld"] for record in receipts_module.read(path)[0]] == [1, 2]

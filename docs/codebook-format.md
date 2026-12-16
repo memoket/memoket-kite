@@ -40,6 +40,23 @@ Each `<fact>` is a structured memory primitive. Important Fact attributes:
 - `obj`, `place`, `event`, `dur`: optional parallel facets.
 - `src`: original line IDs supporting the fact.
 
-The format is managed by `Memory.remember` during the alpha period. Advanced
-research users can inspect it through `memoket_kite.research.Codebook`; its
-round-trip behavior is covered by offline regression tests.
+The root's optional `format` attribute is the codebook format version. A file
+without it is format 1. KITE refuses a file with a newer format and writes
+`format="1"` when it appends a session.
+
+The format is managed by `Memory.remember` during the alpha period. Each write
+holds a lock in the folder beside the file named after the full filename plus
+`.kite`, such as `memory.xml.kite`, and stages the new file there before it
+replaces the old one with the same permission bits and, when they give its
+group other access than everyone else, the same group. The folder and its
+lock take the group and other write permission of the memory file, so every
+account that can write the file can take the lock; only the account that owns
+the folder changes its permissions. KITE removes only its own staged copies from the folder, and
+refuses a folder or lock that is a symbolic link or junction, or that belongs
+to an account that could not change the file anyway, and a folder another
+account keeps that lets more accounts change it than the file does. A memory file is
+written at the file its path names once every symbolic link and `..` in it is
+resolved. Hard links to a memory file are not supported.
+Advanced research users can inspect the format through
+`memoket_kite.research.Codebook`; its round-trip behavior is covered by
+offline regression tests.
