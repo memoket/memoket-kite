@@ -10,6 +10,7 @@ import type { On } from 'claude-code'
 import type { TestBody } from 'claude-code/testing'
 
 import { __taskTest } from '../capture'
+import { type StateWrite, watchCapture } from '../fixtures/capture'
 import { HOME, NOW, PROJECT, REPO } from '../fixtures/transcripts'
 import type { FakeFile } from '../fixtures/transcripts'
 import type { MemoryItem } from '../model'
@@ -75,8 +76,6 @@ const calendarResult = JSON.stringify({
 })
 const mailResult = JSON.stringify({ threads: [{ id: 't1', messages: [{ id: 'm1', threadId: 't1', subject: M.mail, from: `${M.person} <p@example.com>` }] }] })
 
-type StateWrite = { plugin: string; key: string; id?: string; value: unknown }
-
 type WorldOptions = {
   /** A call's result text by its tool and input; absent, the defaults below. */
   answers?: (tool: string, input: Record<string, unknown>) => string | undefined
@@ -113,9 +112,9 @@ function world(on: On, files: Record<string, FakeFile> = {}, context: { tokens?:
       return { deny: String((err as Error).message) }
     }
   }
-  on('state.set', (_, e, next) => {
-    sets.push(e as unknown as StateWrite)
-    return next(e)
+  const capture = watchCapture(on, clock, e => sets.push(e), breakdown => {
+    const memoryFiles = (options.memoryFiles ?? []).map(path => ({ path, type: 'AutoMem', tokens: 100 }))
+    return { startedAt: NOW, context: breakdown === undefined ? context : { ...context, breakdown: { memoryFiles } }, rateLimits: [] }
   })
   on('store.get', (_, e) => ({ value: storeWrites.findLast(write => write.key === e.key)?.value }))
   on('store.set', (_, e) => {
@@ -173,12 +172,6 @@ function world(on: On, files: Record<string, FakeFile> = {}, context: { tokens?:
   on('session.id', () => (options.hang?.('id') ? never<{ value: string }>() : { value: SESSION }))
   on('session.info', () => ({ value: { transcriptPath: LIVE, platform: 'linux', isHosted: false } }))
   on('session.surfaces', () => ({ value: options.surfaces ?? ['desktop'] }) as never)
-  // A fresh session: the window known, no fill until the first response.
-  on('session.usage', (_, e) => {
-    const breakdown = (e as { breakdown?: string } | undefined)?.breakdown
-    const memoryFiles = (options.memoryFiles ?? []).map(path => ({ path, type: 'AutoMem', tokens: 100 }))
-    return { value: { startedAt: NOW, context: breakdown === undefined ? context : { ...context, breakdown: { memoryFiles } }, rateLimits: [] } } as never
-  })
   on('session.measure', (_, e) => ({ changed: e.changed }))
   on('command.register', () => ({ value: { command: 'kite' } }))
   on('ui.status', () => ({ value: undefined }))
@@ -196,7 +189,7 @@ function world(on: On, files: Record<string, FakeFile> = {}, context: { tokens?:
   })
   on('prompt.submit', (_, e) => ({ text: e.text }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
-  return { clock, held, writes, sets, storeWrites, ids, identityReads: () => identityReads }
+  return { clock, capture, held, writes, sets, storeWrites, ids, identityReads: () => identityReads }
 }
 
 /** The session's transcript as Claude Code writes it: each call's use and result. */
@@ -278,7 +271,7 @@ test('the task pane: the start frame, the list, an item opened and walked across
   ]
   for (const one of inputs) await $.tool.call({ tool: one.tool, ...one.input } as never)
   await w.clock.advance(2000)
-  await w.clock.settle()
+  await w.capture.call(w.ids.at(-1)!)
   const texts = [calendarResult, mailResult, 'export {}']
   w.held.set(LIVE, { text: transcriptOf(inputs.map((one, i) => ({ id: w.ids[i]!, tool: one.tool, input: one.input, text: texts[i]! }))), mtimeMs: NOW })
   const calId = w.ids[0]!
@@ -461,7 +454,7 @@ for (const [kind, provider] of [['bedrock', 'Amazon Bedrock'], ['vertex', 'Googl
     await $.session.start({ cwd: REPO, surface: 'desktop', isInteractive: true })
     await $.tool.call({ tool: CAL })
     await w.clock.advance(100)
-    await w.clock.settle()
+    await w.capture.call(w.ids.at(-1)!)
     for (const surface of ['desktop', 'terminal'] as const) {
       const pane = await $.ui.mount({ plugin: 'kite', surface, component: 'Pane', requestId: 'kite', props: PANE_PROPS })
       expect(await pane.find({ type: 'Text', text: new RegExp(provider) })).toBeDefined()
@@ -1344,7 +1337,7 @@ test('the context line moves during a turn: each drain reads the fill as it stan
   context.percent = 90
   for (let i = 0; i < 5; i++) await $.tool.call({ tool: 'Read', file_path: `${REPO}/src/f${i}.ts` } as never)
   await w.clock.advance(10)
-  await w.clock.settle()
+  await w.capture.call(w.ids.at(-1)!)
   expect(writes().at(-1)).toEqual({ tokens: 180_000, window: 200_000, percent: 90 })
   // An equal fill writes nothing: a burst of calls is one redraw, not five.
   expect(writes()).toHaveLength(2)
@@ -1360,7 +1353,7 @@ test('the notes the engine put into the context itself are taken: MEMORY.md at f
   const w = world(on, { [MEM]: { text: '- [Alpha](note-alpha.md) one line', mtimeMs: NOW }, [`${REPO}/CLAUDE.md`]: { text: '# rules', mtimeMs: NOW } }, { window: 1_000_000 }, { memoryFiles: [MEM, `${REPO}/CLAUDE.md`] })
   await $.session.start({ cwd: REPO, surface: 'desktop', isInteractive: true })
   await w.clock.advance(10)
-  await w.clock.settle()
+  await w.capture.task(task => task.items === 2)
   const pane = await $.ui.mount({ plugin: 'kite', surface: 'desktop', component: 'Pane', requestId: 'kite', props: PANE_PROPS })
   // Nothing high or sent: the desktop shows the numbers and the route map, the whole list under `Show all`.
   expect((await pane.findAll({ type: 'Button' })).map(b => b.props.label)).toEqual(['Continue in Codex', 'Show all 2 ›'])
@@ -1408,7 +1401,7 @@ test('an opened item stays open when the agent reads it more deeply, and shows t
   await w.clock.settle()
   await $.tool.call({ tool: 'Glob', pattern: '*.md', path: MEM_DIR } as never)
   await w.clock.advance(10)
-  await w.clock.settle()
+  await w.capture.call(w.ids.at(-1)!)
   const globId = w.ids[0]!
   const pane = await $.ui.mount({ plugin: 'kite', surface: 'desktop', component: 'Pane', requestId: 'kite', props: PANE_PROPS })
   await pane.press({ key: 'kite:all' })
@@ -1420,7 +1413,7 @@ test('an opened item stays open when the agent reads it more deeply, and shows t
   const readId = w.ids[1]!
   w.held.set(LIVE, { text: transcriptOf([{ id: globId, tool: 'Glob', input: { pattern: '*.md', path: MEM_DIR }, text: `${alpha}\n${beta}` }, { id: readId, tool: 'Read', input: { file_path: alpha }, text: 'ALPHA-BODY first line' }]), mtimeMs: NOW })
   await w.clock.advance(10)
-  await w.clock.settle()
+  await w.capture.call(readId)
   expect(await pane.find({ type: 'Button', key: 'kite:close' })).toBeDefined()
   // A memory note is drawn as markdown on the desktop.
   expect(String((await pane.find({ type: 'Markdown' }))?.props.text ?? (await pane.find({ type: 'Text', text: /ALPHA-BODY/ }))?.text)).toContain('first line')
@@ -1445,7 +1438,7 @@ test('after a reload, the earlier tool rows carry their chips again: read back w
   const w = world(on, { [LIVE]: { text: transcript, mtimeMs: NOW } })
   await $.session.start({ cwd: REPO, surface: 'desktop', isInteractive: true })
   await w.clock.advance(10)
-  await w.clock.settle()
+  await w.capture.task(task => task.isLoaded && task.items > 0)
   // The Calendar row read back carries its marks and its reason word.
   const chip = await $.ui.mount({ plugin: 'kite', surface: 'desktop', component: 'ToolUse', requestId: calId, props: { tool_use_id: calId, tool: CAL, input: {}, isRunning: false, isErrored: false, isInterrupted: false } })
   expect((await chip.find({ type: 'Svg' }))?.props.alt).toBe('3 memories')
@@ -1514,7 +1507,7 @@ test('mounted on the desktop, the wordmark turns red as a high-risk item arrives
   // The calendar call brings a health appointment.
   await $.tool.call({ tool: CAL, timeMin: '2026-11-26' } as never)
   await w.clock.advance(500)
-  await w.clock.settle()
+  await w.capture.call(w.ids.at(-1)!)
   expect(await pane.find({ type: 'Text', text: 'Health' })).toBeDefined()
   expect((await word())?.props.color).toBe(RED)
   expect(await glyph()).toContain('var(--kr)')
@@ -1597,7 +1590,7 @@ test('an opened item keeps the list\'s column: held to MAX_COLS cells with the s
   await w.clock.settle()
   await $.tool.call({ tool: CAL, timeMin: '2026-11-26' } as never)
   await w.clock.advance(500)
-  await w.clock.settle()
+  await w.capture.call(w.ids.at(-1)!)
   const pane = await $.ui.mount({ plugin: 'kite', surface: 'desktop', component: 'Pane', requestId: 'kite', props: { ...PANE_PROPS, bodyColumns: 160 } })
   expect(((await pane.drawn()) as unknown as Found).props.width).toBe(MAX_COLS)
   const first = (await pane.findAll({ type: 'Button' })).find(b => String(b.key).startsWith('open'))!
@@ -1762,7 +1755,7 @@ test('opening a fifteen-file listing shows the eight folded names and opens its 
   const input = { command: 'ls ' + dir }
   await $.tool.call({ tool: 'Bash', ...input } as never)
   await w.clock.advance(500)
-  await w.clock.settle()
+  await w.capture.call(w.ids.at(-1)!)
   w.held.set(LIVE, { text: transcriptOf([{ id: w.ids[0]!, tool: 'Bash', input, text: listing }]), mtimeMs: NOW })
   for (const surface of ['desktop', 'terminal'] as const) {
     const pane = await $.ui.mount({ plugin: 'kite', surface, component: 'Pane', requestId: 'kite', props: PANE_PROPS })
@@ -1841,6 +1834,7 @@ test('the live line: a main turn makes it under the header; a call reaches in th
   // Its result lands: named as the list line it becomes, its item held out of the list for now.
   release()
   await call
+  await w.capture.call(w.ids.at(-1)!)
   await w.clock.advance(200)
   await w.clock.settle()
   const mailId = w.ids[0]!
@@ -1910,6 +1904,7 @@ async function terminalLists($: Parameters<TestBody>[0], on: On, surfaces: strin
   await w.clock.settle()
   release()
   await call
+  await w.capture.call(w.ids.at(-1)!)
   await w.clock.advance(200)
   await w.clock.settle()
   expect(await pane.find({ type: 'Button', key: `open:${w.ids[0]!}:0` })).toBeDefined()
@@ -1936,6 +1931,7 @@ test('a send through the real hooks: composed with its place, the route map name
   const { pane, alts } = await startLive($, on, w)
   // A memory first: the mail search lands and joins the list.
   await $.tool.call({ tool: GMAIL, query: 'renewal' } as never)
+  await w.capture.call(w.ids.at(-1)!)
   await w.clock.advance(HOLD.private + 1000)
   await w.clock.settle()
   await pane.press({ key: 'kite:all' })
@@ -1972,6 +1968,7 @@ test('a send through the real hooks: composed with its place, the route map name
   // Sent: in flight along its lane, the place still off the route map.
   release()
   await post
+  await w.capture.call(w.ids.at(-1)!)
   await w.clock.advance(200)
   await w.clock.settle()
   expect(await alts()).toContain('Sent')

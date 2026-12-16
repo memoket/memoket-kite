@@ -130,23 +130,29 @@ function overrideErrors(json, base) {
     trust: oneOrMore(oneOf("user", "external")),
     agent: oneOrMore(text(RULE_ID))
   };
-  const read = rule(id, object({ ...conditions, crossing: flag }, { nonempty: true }), ["share", "summary", "ask", "withhold"], "withhold");
+  const read = rule(id, object({ ...conditions, crossing: flag, own: flag }, { nonempty: true }), ["share", "summary", "ask", "withhold"], "withhold");
   const write = rule(id, object({ ...conditions, forgotten: flag }, { nonempty: true }), ["store", "refuse"], "refuse");
-  const edits = wordList(TERM_EDIT);
-  const builtIn = object({ tier, alert: flag, talkOnly: flag, words: edits, context: edits, except: edits }, { nonempty: true });
-  const classes2 = Object.fromEntries(Object.keys(base.classes).map((name) => [name, builtIn]));
+  const builtIn = (cls) => object({
+    tier,
+    alert: flag,
+    talkOnly: flag,
+    words: wordList(cls.words ?? []),
+    context: wordList(cls.context ?? []),
+    except: wordList(cls.except ?? [])
+  }, { nonempty: true });
+  const classes2 = Object.fromEntries(Object.entries(base.classes).map(([name, cls]) => [name, builtIn(cls)]));
   classes2.secret = object({ tier: oneOf("never"), alert: flag }, { nonempty: true });
   const custom = object({
     tier,
     alert: flag,
     talkOnly: flag,
-    words: wordList(TERM, 1),
-    context: wordList(TERM),
-    except: wordList(TERM)
+    words: wordList(void 0, 1),
+    context: wordList(),
+    except: wordList()
   }, { required: ["tier", "words"] });
   const check = object({
     $schema: text(),
-    extends: oneOf("kite-default@0.1"),
+    extends: oneOf("kite-default@0.2", "kite-default@0.1"),
     classes: object(classes2, { names: CLASS_NAME, others: custom }),
     rules: object({ read: list(read, { unique: false }), write: list(write, { unique: false }) }),
     places: object({ trusted: list(text(HOST)) }),
@@ -168,14 +174,24 @@ var oneOf = (...allowed) => scalar((value) => allowed.includes(value));
 var text = (pattern, limit = Infinity) => scalar((value) => typeof value === "string" && value.length <= limit && !UNPAIRED.test(value) && pattern?.test(value) !== false);
 var TERM_LIMIT = 200;
 var LIST_LIMIT = 1e3;
-var wordList = (pattern, least = 0) => list(text(pattern, TERM_LIMIT), { least, most: LIST_LIMIT });
-function list(item, { least = 0, most = Infinity, unique = true } = {}) {
+function wordList(inherited, least = 0) {
+  const pattern = inherited ? TERM_EDIT : TERM;
+  const check = list(text(pattern, TERM_LIMIT), { least });
+  return (value, path, errors) => {
+    const before = errors.size;
+    check(value, path, errors);
+    if (errors.size !== before || !Array.isArray(value)) return;
+    const terms = inherited ? edited(inherited, value) : value;
+    if (terms.length > LIST_LIMIT) errors.add(path);
+  };
+}
+function list(item, { least = 0, unique = true } = {}) {
   return (value, path, errors) => {
     if (!Array.isArray(value)) {
       errors.add(path);
       return;
     }
-    if (value.length < least || value.length > most || unique && new Set(value.map((entry) => JSON.stringify(entry))).size !== value.length) errors.add(path);
+    if (value.length < least || unique && new Set(value.map((entry) => JSON.stringify(entry))).size !== value.length) errors.add(path);
     value.forEach((entry, i) => item(entry, `${path}[${i}]`, errors));
   };
 }
@@ -216,7 +232,7 @@ function rule(id, when, actions, closed) {
 var DEFAULT_POLICY = {
   "$schema": "./policy.schema.json",
   "profile": "kite-default",
-  "version": "0.1",
+  "version": "0.2",
   "classes": {
     "secret": {
       "tier": "never",
@@ -1474,18 +1490,19 @@ var DEFAULT_POLICY = {
         "then": "withhold"
       },
       {
+        "id": "kite.read.own",
+        "if": {
+          "own": true,
+          "place": "same-project"
+        },
+        "then": "share"
+      },
+      {
         "id": "kite.read.sensitive",
         "if": {
           "tier": "ask"
         },
-        "then": "summary"
-      },
-      {
-        "id": "kite.read.others-words",
-        "if": {
-          "speaker": "other"
-        },
-        "then": "summary"
+        "then": "ask"
       },
       {
         "id": "kite.read.default",
@@ -6012,6 +6029,7 @@ function classifySpelled(abs, ctx, mode, rules) {
 }
 function sharedMemoryOp(tool) {
   switch (tool) {
+    case "mcp__kite_memory__request_access":
     case "mcp__kite_memory__recall":
     case "mcp__kite_memory__overview":
       return "read";

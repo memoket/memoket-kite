@@ -521,9 +521,10 @@ def test_the_readable_export_lists_every_note_in_full(open_as, memory_file, tmp_
     memory = open_as()
     for start in range(0, 60, 20):
         memory.remember([NoteInput(f"Beacon runbook step {n}.") for n in range(start, start + 20)])
-    quote = "Mira said the lantern demo slips to Friday."
+    quote = "Mira said her dentist appointment is on Friday."
     memory.remember([NoteInput(quote, speaker="other", source="standup notes", topics=["demo"])])
-    assert memory.recall("lantern demo")["notes"][0]["action"] == "summary"
+    (held,) = open_as("claude-code").recall("health")["notes"]
+    assert (held["action"], held["held"]) == ("summary", "ask")
     out = tmp_path / "notes.jsonl"
     assert export_notes(out, memory_file) == {"path": str(out), "notes": 61}
     rows = [json.loads(line) for line in out.read_text("utf-8").splitlines()]
@@ -751,9 +752,8 @@ def test_import_stops_reading_an_export_that_expands_beyond_any_memory(tmp_path,
 def test_an_export_made_under_other_policy_rules_is_imported_only_when_accepted(
     open_as, memory_file, moved, tmp_path, write_policy, kite
 ):
-    write_policy(
-        {"rules": {"read": [{"id": "codex-none", "if": {"agent": "codex"}, "then": "withhold"}]}}
-    )
+    rule = {"id": "codex-none", "if": {"agent": "codex"}, "then": "withhold"}
+    write_policy({"extends": "kite-default@0.1", "rules": {"read": [rule]}})
     open_as().remember([NoteInput("Beacon uses port 7070.")])
     bundle = export_memory(tmp_path / "kite-backup.tar.gz", memory_file)["path"]
     manifest, files = read_export(Path(bundle))
@@ -786,6 +786,7 @@ def test_an_export_made_under_other_policy_rules_is_imported_only_when_accepted(
     where = ["--memory", str(far), "--home", str(tmp_path / "far-home")]
     code, _, err = kite("memory", "import", str(bundle), *where)
     assert code == 1 and "--accept-policy" in err and "kite policy check --home" in err
+    assert "copy the file into" in err
     assert not far.exists()
 
     def full(self, *args, **kwargs):
@@ -801,6 +802,31 @@ def test_an_export_made_under_other_policy_rules_is_imported_only_when_accepted(
     assert "--accept-policy" in MemoryFile(far).pending_message(record)
     code, out, _ = kite("memory", "import", str(bundle), *where)  # the record holds the choice
     assert code == 0 and "finished an import that was cut short" in out
+
+
+@pytest.mark.parametrize("copied", [False, True])
+def test_import_cannot_restore_other_defaults_by_copying_the_override(
+    open_as, memory_file, moved, tmp_path, write_policy, kite, copied
+):
+    rule = {"id": "my.quotes", "if": {"speaker": "other"}, "then": "summary"}
+    write_policy({"extends": "kite-default@0.1", "rules": {"read": [rule]}})
+    open_as().remember([NoteInput("Use pytest for this project.")])
+    bundle = tmp_path / "export.tar.gz"
+    export_memory(bundle, memory_file)
+    # Fingerprint of this override evaluated under kite-default@0.1.
+    old = "adab536c9a64f8d51360ef7ac8af708734c9303f7247abd31bc590ebb9186e07"
+    legacy = _rewritten(bundle, tmp_path / "legacy.tar.gz", lambda m: _manifest(m, policy=old))
+    dest = moved.path.parent.parent
+    if copied:
+        dest.mkdir()
+        (dest / "policy.json").write_bytes(read_export(legacy)[1]["policy.json"])
+    args = ("memory", "import", str(legacy), "--home", str(dest))
+    code, _, err = kite(*args)
+    assert code == 1 and not moved.path.exists()
+    assert "copy the file into" not in err and "defaults" in err
+    assert "kite policy show" in err and "--accept-policy" in err
+    assert kite(*args, "--accept-policy")[0] == 0
+    assert len(moved().overview()["notes"]) == 1
 
 
 def test_the_policy_refusal_prints_an_extract_command_that_runs_as_shown(tmp_path):

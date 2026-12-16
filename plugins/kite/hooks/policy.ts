@@ -169,21 +169,25 @@ function overrideErrors(json: unknown, base: Policy): string[] {
     trust: oneOrMore(oneOf('user', 'external')),
     agent: oneOrMore(text(RULE_ID)),
   }
-  const read = rule(id, object({ ...conditions, crossing: flag }, { nonempty: true }), ['share', 'summary', 'ask', 'withhold'], 'withhold')
+  const read = rule(id, object({ ...conditions, crossing: flag, own: flag }, { nonempty: true }), ['share', 'summary', 'ask', 'withhold'], 'withhold')
   const write = rule(id, object({ ...conditions, forgotten: flag }, { nonempty: true }), ['store', 'refuse'], 'refuse')
-  const edits = wordList(TERM_EDIT)
-  const builtIn = object({ tier, alert: flag, talkOnly: flag, words: edits, context: edits, except: edits }, { nonempty: true })
-  const classes = Object.fromEntries(Object.keys(base.classes).map(name => [name, builtIn]))
+  const builtIn = (cls: PolicyClass): Check => object({
+    tier, alert: flag, talkOnly: flag,
+    words: wordList(cls.words ?? []),
+    context: wordList(cls.context ?? []),
+    except: wordList(cls.except ?? []),
+  }, { nonempty: true })
+  const classes = Object.fromEntries(Object.entries(base.classes).map(([name, cls]) => [name, builtIn(cls)]))
   classes.secret = object({ tier: oneOf('never'), alert: flag }, { nonempty: true })
   const custom = object({
     tier, alert: flag, talkOnly: flag,
-    words: wordList(TERM, 1),
-    context: wordList(TERM),
-    except: wordList(TERM),
+    words: wordList(undefined, 1),
+    context: wordList(),
+    except: wordList(),
   }, { required: ['tier', 'words'] })
   const check = object({
     $schema: text(),
-    extends: oneOf('kite-default@0.1'),
+    extends: oneOf('kite-default@0.2', 'kite-default@0.1'),
     classes: object(classes, { names: CLASS_NAME, others: custom }),
     rules: object({ read: list(read, { unique: false }), write: list(write, { unique: false }) }),
     places: object({ trusted: list(text(HOST)) }),
@@ -210,17 +214,26 @@ const text = (pattern?: RegExp, limit = Infinity): Check =>
 const TERM_LIMIT = 200
 const LIST_LIMIT = 1000
 
-/** A word list of `words`, `context` or `except`: each word at most TERM_LIMIT UTF-16 units, at most LIST_LIMIT words. */
-const wordList = (pattern: RegExp, least = 0): Check =>
-  list(text(pattern, TERM_LIMIT), { least, most: LIST_LIMIT })
+/** A word list or edits to an inherited list. The limit applies after all edits. */
+function wordList(inherited?: readonly string[], least = 0): Check {
+  const pattern = inherited ? TERM_EDIT : TERM
+  const check = list(text(pattern, TERM_LIMIT), { least })
+  return (value, path, errors) => {
+    const before = errors.size
+    check(value, path, errors)
+    if (errors.size !== before || !Array.isArray(value)) return
+    const terms = inherited ? edited(inherited, value) : value
+    if (terms.length > LIST_LIMIT) errors.add(path)
+  }
+}
 
-function list(item: Check, { least = 0, most = Infinity, unique = true } = {}): Check {
+function list(item: Check, { least = 0, unique = true } = {}): Check {
   return (value, path, errors) => {
     if (!Array.isArray(value)) {
       errors.add(path)
       return
     }
-    if (value.length < least || value.length > most || (unique && new Set(value.map(entry => JSON.stringify(entry))).size !== value.length)) errors.add(path)
+    if (value.length < least || (unique && new Set(value.map(entry => JSON.stringify(entry))).size !== value.length)) errors.add(path)
     value.forEach((entry, i) => item(entry, `${path}[${i}]`, errors))
   }
 }

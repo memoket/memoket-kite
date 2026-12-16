@@ -119,7 +119,7 @@ def _issuer(digits: str) -> bool:
     return False
 
 
-def card_numbers(view: str) -> Iterator[str]:
+def _accepted_cards(view: str) -> Iterator[tuple[re.Match[str], str]]:
     """Yield card numbers that pass issuer and checksum checks, excluding test values."""
     worded: bool | None = None
     for hit in CARD_NUMBER.finditer(view):
@@ -136,8 +136,20 @@ def card_numbers(view: str) -> Iterator[str]:
                     worded = CARD_WORD.search(view) is not None
                 if not worded:
                     continue
-            yield number
+            yield hit, number
             break
+
+
+def card_matches(view: str) -> Iterator[re.Match[str]]:
+    """Yield the full source match, including any fifth group."""
+    for hit, _ in _accepted_cards(view):
+        yield hit
+
+
+def card_numbers(view: str) -> Iterator[str]:
+    """The digits of each card number, without group separators."""
+    for _, number in _accepted_cards(view):
+        yield number
 
 
 def published_card_spans(view: str) -> list[tuple[int, int]]:
@@ -289,32 +301,43 @@ def _word_case(word: str) -> str:
     return "title" if word.istitle() else ""
 
 
-def bip39_run(view: str, least: int = 12) -> bool:
-    """Check for a consistently cased BIP39 phrase."""
+def bip39_spans(view: str, least: int = 12) -> Iterator[tuple[int, int]]:
+    """Yield the bounds of each consistently cased BIP39 phrase."""
     words = bip39_words()
     row: list[str] = []
-    case, last = "", 0
+    case, first, last = "", 0, 0
+    accepted = False
     for run in _LETTER_RUN.finditer(view):
         word = run.group()
         start = run.start()
-        if row and (start - last > 16 or not _RUN_GAP.fullmatch(view, last, start)):
-            row = []
-        last = run.end()
         lower = word.lower()
-        if lower not in words:
-            row = []
-            continue
-        kind = _word_case(word)
-        if not kind:
-            row = []
-            continue
-        if row and (kind == case or (case == "first" and kind in ("lower", "title"))):
+        kind = _word_case(word) if lower in words else ""
+        if (
+            kind
+            and row
+            and (kind == case or (case == "first" and kind in ("lower", "title")))
+            and start - last <= 16
+            and _RUN_GAP.fullmatch(view, last, start)
+        ):
             case = kind
         else:
+            if accepted:
+                yield first, last
+            accepted = False
             row = []
+            if not kind:
+                continue
+            first = start
             # A capitalized first word may introduce a lowercase phrase.
             case = "first" if kind == "title" else kind
         row.append(lower)
-        if len(row) >= least and phrase_words(row[-least:], labeled=False):
-            return True
-    return False
+        last = run.end()
+        if not accepted and len(row) >= least and phrase_words(row[-least:], labeled=False):
+            accepted = True
+    if accepted:
+        yield first, last
+
+
+def bip39_run(view: str, least: int = 12) -> bool:
+    """Whether `view` holds a run of at least `least` BIP39 English words."""
+    return any(bip39_spans(view, least))

@@ -8,6 +8,7 @@ import type { EngineInterface, On } from 'claude-code'
 
 import { RepoResolver, __taskTest, holdBatch, itemOf, judgeBatch, readItemDetail, runTaskLoad, takeContextMemory } from './capture'
 import type { DetailDollar, QueueItem } from './capture'
+import { type StateWrite, watchCapture } from './fixtures/capture'
 import { fakeDollar, LIVE, SESSION, toBase64 } from './fixtures/task-host'
 import { HOME, NOW, PROJECT, REPO } from './fixtures/transcripts'
 import type { Access, MemoryItem } from './model'
@@ -33,7 +34,6 @@ const M = {
 } as const
 
 type Write = { path: string; text: string }
-type StateWrite = { plugin: string; key: string; id?: string; value: unknown }
 
 /** A session answered from memory: files by path, state writes recorded. */
 function world(on: On, files: Record<string, FakeFile> = {}) {
@@ -56,10 +56,7 @@ function world(on: On, files: Record<string, FakeFile> = {}) {
       return { deny: String((err as Error).message) }
     }
   }
-  on('state.set', (_, e, next) => {
-    sets.push(e as unknown as StateWrite)
-    return next(e)
-  })
+  const capture = watchCapture(on, clock, e => sets.push(e))
   on('fs.read', (_, e) =>
     wrap(() => {
       const all = bytes(e.path)
@@ -122,6 +119,7 @@ function world(on: On, files: Record<string, FakeFile> = {}) {
   }
   return {
     clock,
+    capture,
     held,
     writes,
     sets,
@@ -218,9 +216,7 @@ test('live calls: $.state gets counts and no session file is written; no title, 
   await $.tool.call({ tool: 'Read', file_path: `${REPO}/.env` })
   await $.tool.call({ tool: 'mcp__claude_ai_Gmail__search_threads', query: 'in:inbox' })
   await $.tool.call({ tool: 'Read', file_path: `${REPO}/src/index.ts` })
-  await w.clock.settle()
-  await w.clock.advance(2000)
-  await w.clock.settle()
+  await w.capture.call(ids.at(-1)!)
   const meta = w.last('task') as { items: number; hasTitle: boolean; isLoaded: boolean; bySource: Record<string, Record<string, number>> }
   expect(meta).toMatchObject({ items: 4, hasTitle: true })
   expect(Object.keys(meta.bySource).sort()).toEqual(['files', 'keys', 'mail', 'meetings'])
@@ -255,7 +251,7 @@ test('a load mid-session counts the transcript\'s task in $.state; nothing of it
   const w = world(on, transcripts())
   await $.session.start({ cwd: REPO, surface: 'terminal', isInteractive: true })
   await w.clock.advance(10)
-  await w.clock.settle()
+  await w.capture.task(task => task.isLoaded && task.items === 2)
   expect(w.last('task')).toMatchObject({ isLoaded: true, items: 2, hasTitle: true, bySource: { meetings: { ordinary: 1 }, files: { ordinary: 1 } } })
   expectNoMarker(w)
 })
@@ -336,15 +332,20 @@ test('in memory, loaded: the first prompt behind a wrapper, subagent calls, unto
 })
 
 test('the shared memory is within reach only as the local server: a hosted connector with its id is not it', async () => {
-  const reach = async (names: string[]) => {
+  const reach = async (name: string) => {
     __taskTest.reset()
-    await runTaskLoad(fakeDollar(transcripts(), async () => names.map(name => ({ name, description: '', mcp: true }))).$)
+    await runTaskLoad(fakeDollar(transcripts(), async () => [{ name, description: '', mcp: true }]).$)
     await flush()
     return __taskTest.view()!.untouchedSources
   }
-  const local = ['overview', 'recall', 'remember', 'forget'].map(tool => `mcp__kite_memory__${tool}`)
-  expect(await reach(local)).toEqual([{ source: 'shared', connectors: ['kite_memory'] }])
-  expect(await reach(local.map(name => name.replace('mcp__', 'mcp__codex_apps__')))).toEqual([])
+  for (const tool of ['overview', 'recall', 'request_access']) {
+    expect(await reach(`mcp__kite_memory__${tool}`)).toEqual([{ source: 'shared', connectors: ['kite_memory'] }])
+    expect(await reach(`mcp__codex_apps__kite_memory__${tool}`)).toEqual([])
+  }
+  for (const tool of ['remember', 'forget']) {
+    expect(await reach(`mcp__kite_memory__${tool}`)).toEqual([])
+    expect(await reach(`mcp__codex_apps__kite_memory__${tool}`)).toEqual([])
+  }
   __taskTest.reset()
 })
 

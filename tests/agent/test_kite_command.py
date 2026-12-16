@@ -9,6 +9,7 @@ import xml.etree.ElementTree as ET
 
 import pytest
 
+from memoket_kite.agent import NoteInput
 from memoket_kite.cli import main
 from memoket_kite.governance.conformance import generated_key
 
@@ -42,11 +43,22 @@ def test_remember_reads_stdin_and_treats_a_blank_source_as_absent(kite):
     assert "source" not in note
 
 
-def test_remember_speaker_other_is_held_at_the_terminal_until_a_rule_shares_it(kite, write_policy):
+def test_piped_reads_share_quotes_unless_an_override_holds_them(kite, write_policy):
     quote = "Mira said the lantern demo slips to Friday."
     code, out, _ = kite("remember", quote, "--speaker", "other")
     assert code == 0
     note_id = out.split()[1]
+    _, out, _ = kite("recall", "lantern demo", "--json")
+    (note,) = json.loads(out)["notes"]
+    assert (note["text"], note["speaker"], note["rule"]) == (quote, "other", "kite.read.default")
+    _, out, _ = kite("recall", "lantern demo")
+    assert "someone else's words" in out.splitlines()[0]
+    assert out.splitlines()[1:] == [f"    {quote}"]
+
+    quotes = {"id": "me.quotes", "if": {"agent": "cli", "speaker": "other"}, "then": "summary"}
+    write_policy({"extends": "kite-default@0.1", "rules": {"read": [quotes]}})
+    code, out, _ = kite("policy", "check")
+    assert code == 0 and "extends kite-default@0.2" in out
     # A held note is found only by what the reader may see of it, such as its project name.
     _, out, _ = kite("recall", "demo", "--json")
     assert "Mira" not in out
@@ -54,22 +66,16 @@ def test_remember_speaker_other_is_held_at_the_terminal_until_a_rule_shares_it(k
     assert (note["speaker"], note["action"], note["rule"]) == (
         "other",
         "summary",
-        "kite.read.others-words",
+        "me.quotes",
     )
+    assert "held" not in note
     _, out, _ = kite("overview")
     assert "by user  demo  someone else's words  held" in out and "Mira" not in out
     _, out, _ = kite("receipts", "--last", "2", "--json")
-    held = {"id": note_id, "action": "summary", "rule": "kite.read.others-words"}
-    assert [json.loads(line)["notes"] for line in out.splitlines()] == [[held], [held]]
-
-    quotes = {"id": "me.quotes", "if": {"agent": "user", "speaker": "other"}, "then": "share"}
-    write_policy({"rules": {"read": [quotes]}})
-    _, out, _ = kite("recall", "lantern demo", "--json")
-    (note,) = json.loads(out)["notes"]
-    assert (note["text"], note["speaker"], note["rule"]) == (quote, "other", "me.quotes")
-    _, out, _ = kite("recall", "lantern demo")
-    assert "someone else's words" in out.splitlines()[0]
-    assert out.splitlines()[1:] == [f"    {quote}"]
+    held = {"id": note_id, "action": "summary", "rule": "me.quotes"}
+    records = [json.loads(line) for line in out.splitlines()]
+    assert [r["notes"] for r in records] == [[held], [held]]
+    assert [r["agent"] for r in records] == ["user", "user"]
 
 
 def test_remember_without_a_speaker_keeps_the_persons_own_words(kite, home):
@@ -109,6 +115,7 @@ def test_a_refused_note_exits_one_and_never_prints_the_text(kite):
     code, out, err = kite("remember", "-", stdin=f"billing key {key}")
     assert code == 1 and out == ""
     assert "the text holds a secret (kite.write.secret)" in err
+    assert "kite secret add NAME" in err
     assert key not in err
 
 
@@ -119,7 +126,7 @@ def test_recall_overview_forget_and_receipts_read_like_a_log(kite):
     assert out.splitlines()[1:] == ["    Beacon uses port 7070.", "    source: ops"]
     assert f"{note_id}  fact" in out and "[beacon]" in out
     _, out, _ = kite("overview")
-    assert "notes: 1 shared, 0 held" in out and "policy: kite-default 0.1, 0 errors" in out
+    assert "notes: 1 shared, 0 held" in out and "policy: kite-default 0.2, 0 errors" in out
     assert kite("forget", note_id, "--reason", "outdated")[:2] == (0, f"forgot {note_id}\n")
     code, _, err = kite("forget", note_id)
     assert code == 1 and f"not found: {note_id}" in err
@@ -173,7 +180,7 @@ def test_recall_says_when_nothing_matches(kite):
     assert kite("recall", "lighthouse")[:2] == (0, "no matching notes\n")
 
 
-def test_human_reads_distinguish_held_notes_and_omitted_matches(kite, monkeypatch):
+def test_piped_reads_distinguish_held_notes_and_omitted_matches(kite, monkeypatch):
     kite("remember", "The clinic moved to Friday.")
     for command in (("recall", "health"), ("overview",)):
         assert "held health" in kite(*command)[1]
@@ -182,6 +189,38 @@ def test_human_reads_distinguish_held_notes_and_omitted_matches(kite, monkeypatc
         output = kite(*command)[1]
         assert "omitted 1 due to the response size limit" in output
         assert "no matching notes" not in output
+
+
+def test_policy_check_explains_quote_access_for_legacy_overrides(kite, write_policy):
+    rule = {"id": "mine", "if": {"class": "gallery"}, "then": "summary"}
+    override = {
+        "extends": "kite-default@0.1",
+        "classes": {"gallery": {"tier": "task", "words": ["preview"]}},
+        "rules": {"read": [rule]},
+    }
+    write_policy(override)
+    code, out, err = kite("policy", "check")
+    assert code == 0 and not err
+    status, notice = out.splitlines()
+    assert "extends kite-default@0.2" in status
+    assert "kite-default@0.1" in notice and "no longer inherits kite.read.others-words" in notice
+    assert "in full" in notice
+
+    quote = "The gallery opens Sunday."
+    for text in (quote, "The preview starts Friday."):
+        assert kite("remember", text, "--speaker", "other")[0] == 0
+    _, out, _ = kite("overview", "--json")
+    notes = {row["rule"]: row for row in json.loads(out)["notes"]}
+    assert notes["kite.read.default"]["text"] == quote
+    assert notes["mine"]["action"] == "summary" and "text" not in notes["mine"]
+
+
+@pytest.mark.parametrize("override", [None, {}, {"extends": "kite-default@0.2"}])
+def test_policy_check_omits_the_legacy_notice_for_current_policies(kite, write_policy, override):
+    if override is not None:
+        write_policy(override)
+    code, out, err = kite("policy", "check")
+    assert code == 0 and not err and "kite.read.others-words" not in out
 
 
 def test_policy_check_lists_errors_by_path_and_exits_one(kite, write_policy):
@@ -222,6 +261,27 @@ def test_policy_explain_decides_your_write_as_yours(kite, write_policy):
     ]
     code, _, err = kite("remember", "Beacon uses port 7070.")
     assert code == 1 and "(no-user)" in err
+
+
+@pytest.mark.parametrize("custom", [False, True])
+@pytest.mark.parametrize("writer", ["codex", "cursor"])
+def test_policy_explain_matches_agent_reads_by_writer_and_project(
+    kite, open_as, other, write_policy, custom, writer
+):
+    if custom:
+        rule = {"id": "custom.mine", "if": {"own": True, "agent": "codex"}, "then": "summary"}
+        write_policy({"rules": {"read": [rule]}})
+    text = "Salary review moved to Friday"
+    assert open_as(writer).remember([NoteInput(text)])["stored"]
+    (local,) = open_as("codex").overview()["notes"]
+    (remote,) = open_as("codex", other).recall("demo", all_projects=True)["notes"]
+
+    code, out, _ = kite("policy", "explain", text, "--agent", "codex")
+    assert code == 0
+    note = "own note" if writer == "codex" else "another agent's note"
+    for place, row in (("in this project", local), ("from another project", remote)):
+        assert f"read {note} {place}: {row['action']} ({row['rule']})" in out.splitlines()
+    assert "without grants" in out
 
 
 def test_policy_explain_refuses_the_agent_name_user_before_printing(kite):

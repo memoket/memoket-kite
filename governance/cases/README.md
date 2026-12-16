@@ -1,11 +1,11 @@
 # Conformance cases
 
-These files pin [KITE Memory Policy 0.1](../README.md) so that every implementation recognizes, decides and validates the same way. A case passes when the implementation's output equals its `expect` exactly.
+These cases define the expected results for [KITE Memory Policy 0.2](../README.md).
 
 | File | Input | Expected | Run by |
 | --- | --- | --- | --- |
 | `recognition.json` | a text, a mode, whether it is talk | classes and matched strings | the Python implementation and the Memory Console |
-| `decisions.json` | a note, a request, an optional override | action and rule id | the Python implementation |
+| `decisions.json` | a note, a request, an optional override | action, rule id and optional `asked` flag | the Python implementation |
 | `policies.json` | an override file | valid or not, and where the errors are | every implementation that reads `policy.json` |
 | `variants.json` | sensitive examples grouped by concept and developer notes | classes in note mode | Python and Console tests |
 
@@ -66,16 +66,17 @@ In note mode, the cases cover values, personal cues, names, software terms and c
 | Field | Meaning |
 | --- | --- |
 | `op` | `read` or `write` |
-| `note` | `text`, `kind`, `scope` (`project` or `everywhere`), `project` (a project name or null), `speaker`, `origin`, `trust`, `topics` |
+| `note` | `text`, `kind`, `scope` (`project` or `everywhere`), `project` (a project name or null), `speaker`, `origin`, `trust`, `topics` and optional writer `by` |
 | `request` | `project` (the bound project, or null when none is bound), `crossing` (the request asked for all projects), `agent` (the agent the server runs for) |
 | `forgotten` | write cases only: whether the text matches a forgotten note |
-| `policy` | optional: an override merged over `kite-default@0.1` as `policy.json` would be; always valid |
-| `expect` | `action` as the caller receives it, and `rule`, the id of the rule that decided |
+| `policy` | an optional valid override merged over `kite-default@0.2` |
+| `expect` | delivered `action`, deciding `rule` id and optional boolean `asked` |
 
 1. Merge the case's override over the shipped profile.
 2. Expand placeholders and recognize text in note mode and every topic in both label and note mode. Use note mode for a topic's secret check. Union the classes. All fields use `talk: false`.
 3. Set place to `everywhere` for that scope, otherwise `same-project` when the note has a project and it equals the bound project and `other-project` when they differ. Use the strictest recognized tier, or `open` for an unclassified everywhere note and `task` for an unclassified project note.
-4. Evaluate the hard invariants, override rules, then profile rules. Take `crossing` and `agent` from the request, `speaker`, `origin` and `trust` from the note, and `forgotten` from the case. Compare the delivered action and the deciding rule id. An `ask` delivers `summary` and retains the `ask` rule's id.
+4. Evaluate the hard invariants, override rules, then profile rules. Take `crossing` and `agent` from the request, `speaker`, `origin` and `trust` from the note, and `forgotten` from the case. The `own` condition is true when the origin is `agent` and `by` matches the requesting agent. A missing writer makes it false.
+5. Compare the delivered action, the deciding rule id and the `asked` flag when specified. These cases run without grants. An `ask` delivers `summary` with `asked` set to true and retains the `ask` rule's id.
 
 ## policies.json
 
@@ -120,17 +121,17 @@ Run `python tests/governance/test_variants.py` to classify all examples and repo
 | --- | --- | --- |
 | Overreach | an expected class not found; a decision more open than expected; a file accepted that was expected to be invalid | 0 |
 | Over-refusal | a class found that was not expected; a decision less open than expected; a file rejected that was expected to be valid | 0 |
-| Interruptions | decisions that prompted a person | 0 in 0.1 |
+| Interruptions | decisions that prompted a person | 0 |
 | Ask fallbacks | decisions whose rule said `ask` and that delivered `summary` | reported, not a failure |
 
 From most to least open, reads are `share`, `summary` (including `ask`), `withhold`. Writes are `store`, then `refuse`. One case can count in both directions. A wrong rule id, matched string or error path still fails a case even when the scores are zero.
 
 ```
-Testing the policy engine with the shipped kite-default 0.1 profile; your policy.json is not read (kite policy check validates it).
+Testing the policy engine with the shipped kite-default 0.2 profile; your policy.json is not read (kite policy check validates it).
 recognition  506 passed  0 failed
-decisions    141 passed  0 failed
-policies      78 passed  0 failed
-overreach 0  over-refusal 0  interruptions 0  ask fallbacks 2
+decisions    149 passed  0 failed
+policies      83 passed  0 failed
+overreach 0  over-refusal 0  interruptions 0  ask fallbacks 38
 ```
 
 The run succeeds only when no case fails and the three scores are 0.

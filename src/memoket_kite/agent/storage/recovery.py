@@ -364,7 +364,7 @@ def import_memory(
         "kite": manifest["kite"],
     }
     here, rules = _policy_here(home)
-    difference = _policy_difference(manifest, files, here, rules)
+    difference, can_copy = _policy_difference(manifest, files, here, rules)
     if difference is not None:
         report["policy"] = {"same": False, "carried": POLICY_FILE in files, "accepted": False}
     with file.locked():
@@ -398,7 +398,7 @@ def import_memory(
         accepted = None
         if difference is not None and not back:
             if not (accept_policy or (pending is not None and pending["accepted_policy"])):
-                raise StorageError(_policy_refusal(origin, difference, POLICY_FILE in files, home))
+                raise StorageError(_policy_refusal(origin, difference, can_copy, home))
             accepted = {"export": manifest["policy"], "here": here}
             report["policy"]["accepted"] = True  # type: ignore[index]
             if warn is not None:
@@ -943,38 +943,46 @@ def _policy_here(home: object) -> tuple[str | None, Policy]:
 
 def _policy_difference(
     manifest: dict, files: dict[str, bytes], here: str | None, rules: Policy
-) -> str | None:
-    """How the rules an export was made under differ from those in effect here, or None."""
+) -> tuple[str | None, bool]:
+    """How the rules differ and whether copying the override would restore the export's rules."""
     there = manifest["policy"]
     if there is not None and there == here:
-        return None
+        return None, False
     if here is None:
         return (
             "this folder's policy has errors, so the rules its notes would be read under are "
-            "not known; kite policy check lists them"
+            "not known; kite policy check lists them",
+            False,
         )
     if there is None:
-        return "the policy of the KITE folder it was exported from had errors"
+        return "the policy of the KITE folder it was exported from had errors", False
     if POLICY_FILE not in files:
         return (
             f"it carries no policy.json, so its notes were read under the default rules of "
-            f"KITE {manifest['kite']}, and this folder's rules differ from them"
+            f"KITE {manifest['kite']}, and this folder's rules differ from them",
+            False,
         )
     try:
         carried, errors = policy_from_override(json.loads(files[POLICY_FILE].decode("utf-8")))
     except (ValueError, RecursionError):
         carried, errors = rules, ("unreadable",)
     if errors:
-        return "its policy.json has errors here"
+        return "its policy.json has errors here", False
+    if policy_fingerprint(carried) != there:
+        return (
+            "applying the exported policy.json to the installed defaults gives different rules. "
+            "Copying policy.json cannot restore defaults from another version of KITE",
+            False,
+        )
     mine, theirs = rules.as_dict(), carried.as_dict()
     parts = [name for name, part in _POLICY_PARTS if part(mine) != part(theirs)]
     if not parts:
-        return "its rules in effect differ from this folder's, as another version of KITE sets them"
+        return "its policy.json sets different rules", True
     named = parts[0] if len(parts) == 1 else f"{', '.join(parts[:-1])} and {parts[-1]}"
-    return f"its policy.json sets other {named}"
+    return f"its policy.json sets other {named}", True
 
 
-def _policy_refusal(origin: Path, difference: str, carried: bool, home: object) -> str:
+def _policy_refusal(origin: Path, difference: str, can_copy: bool, home: object) -> str:
     """Why an import under other rules is refused, and how to go on."""
     folder = kite_home(home)  # type: ignore[arg-type]
     carry = (
@@ -982,13 +990,14 @@ def _policy_refusal(origin: Path, difference: str, carried: bool, home: object) 
         f"{command_line(['tar', '-xzf', str(origin), POLICY_FILE])}, check them with "
         "kite policy check --home FOLDER, "
         f"copy the file into {folder} and import again."
-        if carried
+        if can_copy
         else ""
     )
     return (
         f"the export {origin} was made under other policy rules than the KITE folder "
         f"{folder}: {difference}. Agents would read its notes under this folder's rules, so a "
-        "note its rules held could be shared, and nothing was changed. To read its notes "
+        "note its rules held could be shared, and nothing was changed. Review the rules with "
+        f"{command_line(['kite', 'policy', 'show', '--home', str(folder)])}. To read its notes "
         f"under this folder's rules, run the import again with --accept-policy.{carry}"
     )
 

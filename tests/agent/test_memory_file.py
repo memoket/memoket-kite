@@ -537,9 +537,10 @@ def test_a_note_without_a_recorded_speaker_loads_and_reads_as_someone_elses_word
     unknown = rows["firstF2"]
     assert (unknown["speaker"], unknown["action"], unknown["rule"]) == (
         "other",
-        "summary",
-        "kite.read.others-words",
+        "share",
+        "kite.read.default",
     )
+    assert unknown["text"] == "Lantern ships Fridays."
     result = open_as().remember([NoteInput("Lantern needs a new icon.", speaker="other")])
     (new,) = [entry["id"] for entry in result["stored"]]
     root = ET.parse(memory_file).getroot()

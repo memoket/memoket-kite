@@ -21,6 +21,8 @@ from memoket_kite.agent.storage import receipts as receipts_module
 from memoket_kite.agent.storage import store as store_module
 from memoket_kite.governance.conformance import generated_key
 
+from .helpers import HOLD_QUOTES, hold_health_notes, secret_refusal
+
 
 def _stored(result) -> list[str]:
     return [entry["id"] for entry in result["stored"]]
@@ -54,7 +56,7 @@ def test_a_shared_note_comes_back_whole_in_the_documented_shape(open_as, demo):
         "by": "codex",
         "at": "2026-12-05T08:01:00Z",
         "action": "share",
-        "rule": "kite.read.default",
+        "rule": "kite.read.own",
     }
 
 
@@ -63,8 +65,23 @@ def test_a_sensitive_note_is_summarized_without_text_topics_or_source(open_as):
     memory.remember(
         [NoteInput("My dentist moved the visit to Friday.", topics=["visits"], source="chat")]
     )
+    (own,) = memory.recall("dentist visit")["notes"]
+    assert own["rule"] == "kite.read.own" and own["text"] == "My dentist moved the visit to Friday."
     (note,) = open_as("claude-code").recall("dentist visit health")["notes"]
-    assert set(note) == {"id", "kind", "classes", "project", "by", "at", "action", "rule"}
+    assert set(note) == {
+        "id",
+        "kind",
+        "classes",
+        "project",
+        "by",
+        "at",
+        "action",
+        "rule",
+        "held",
+        "requestable",
+    }
+    assert note["requestable"] is True
+    assert note["held"] == "ask"
     assert open_as("claude-code").recall("dentist visit")["notes"] == []
     assert note["classes"] == ["health"]
     assert (note["action"], note["rule"]) == ("summary", "kite.read.sensitive")
@@ -82,9 +99,7 @@ def test_remember_reports_stored_refused_and_replaced_notes(open_as):
     )
     assert list(result) == ["stored", "refused", "forgot", "not_found"]
     assert result["stored"][0]["index"] == 0
-    assert result["refused"] == [
-        {"index": 1, "field": "text", "code": "secret", "rule": "kite.write.secret"}
-    ]
+    assert result["refused"] == [secret_refusal(index=1)]
     assert (result["forgot"], result["not_found"]) == ([old], [])
 
 
@@ -123,7 +138,8 @@ def test_a_custom_class_named_forgotten_is_blamed_on_its_own_field(open_as, writ
 
 
 @pytest.mark.parametrize("text", ["Ship the beacon on Thursdays.", "My dentist moved the visit."])
-def test_retry_reuses_the_original_note_id_even_when_held(open_as, text):
+def test_retry_reuses_the_original_note_id_even_when_held(open_as, write_policy, text):
+    hold_health_notes(write_policy)
     memory = open_as()
     note = NoteInput(text)
     (first,) = _stored(memory.remember([note]))
@@ -132,7 +148,8 @@ def test_retry_reuses_the_original_note_id_even_when_held(open_as, text):
         {"index": 0, "id": first, "existing": True},
         {"index": 1, "id": first, "existing": True},
     ]
-    assert len(memory.overview()["notes"]) == 1
+    (row,) = memory.overview()["notes"]
+    assert row["action"] == ("summary" if "dentist" in text else "share")
     receipt = _receipts(memory)[-2]
     assert receipt["notes"][0] == {"id": first, "action": "existing", "rule": "kite.write.default"}
 
@@ -175,7 +192,8 @@ def test_the_person_may_write_the_same_note_twice(open_as):
     assert _stored(person.remember([note])) != _stored(person.remember([note]))
 
 
-def test_marking_words_as_someone_elses_stores_a_held_note_apart_from_the_shared_one(open_as):
+def test_a_quote_held_by_a_rule_is_stored_apart_from_the_shared_note(open_as, write_policy):
+    write_policy({"rules": {"read": [HOLD_QUOTES]}})
     memory = open_as()
     text = "Mira wants the lantern demo moved to Friday."
     (own,) = _stored(memory.remember([NoteInput(text)]))
@@ -185,8 +203,9 @@ def test_marking_words_as_someone_elses_stores_a_held_note_apart_from_the_shared
     retried = memory.remember([NoteInput(text.lower(), speaker="other")])
     assert retried["stored"] == [{"index": 0, "id": quoted, "existing": True}]
     (row,) = memory.overview()["notes"]
-    held = {"id": quoted, "action": "summary", "rule": "kite.read.others-words"}
+    held = {"id": quoted, "action": "summary", "rule": "me.hold-quotes"}
     assert {key: row[key] for key in held} == held and row["speaker"] == "other"
+    assert "held" not in row and "text" not in row
     assert _receipts(memory)[-1]["notes"] == [held]
     (by_other_agent,) = open_as("claude-code").remember([NoteInput(text)])["stored"]
     assert by_other_agent["id"] != quoted and set(by_other_agent) == {"index", "id"}
@@ -203,9 +222,7 @@ def test_a_secret_in_any_field_refuses_the_note_without_echoing_it(open_as, fiel
     }[field]
     memory = open_as()
     result = memory.remember([note, NoteInput("The deploy runs from main.")])
-    assert result["refused"] == [
-        {"index": 0, "field": field, "code": "secret", "rule": "kite.write.secret"}
-    ]
+    assert result["refused"] == [secret_refusal(field=field)]
     assert key not in json.dumps(result)
     assert key not in memory.path.read_text("utf-8")
     assert [n["text"] for n in memory.recall("deploy")["notes"]] == ["The deploy runs from main."]
@@ -221,9 +238,7 @@ def test_a_note_is_screened_by_the_stricter_note_secret_predicate(open_as):
         ]
     )
     assert [entry["index"] for entry in result["stored"]] == [0, 1]
-    assert result["refused"] == [
-        {"index": 2, "field": "text", "code": "secret", "rule": "kite.write.secret"}
-    ]
+    assert result["refused"] == [secret_refusal(index=2)]
     assert "hunter2" not in memory.path.read_text("utf-8")
 
 
@@ -237,9 +252,7 @@ def test_a_password_said_in_prose_is_refused_without_echoing_it(open_as):
         ]
     )
     assert [entry["index"] for entry in result["stored"]] == [1]
-    assert result["refused"] == [
-        {"index": 0, "field": "text", "code": "secret", "rule": "kite.write.secret"}
-    ]
+    assert result["refused"] == [secret_refusal()]
     assert password not in json.dumps(result)
     assert password not in memory.path.read_text("utf-8")
 
@@ -261,9 +274,7 @@ def test_a_secret_value_is_refused_without_echoing_it(open_as, text, value):
     memory = open_as()
     result = memory.remember([NoteInput(text), NoteInput("The deploy runs from main.")])
     assert [entry["index"] for entry in result["stored"]] == [1]
-    assert result["refused"] == [
-        {"index": 0, "field": "text", "code": "secret", "rule": "kite.write.secret"}
-    ]
+    assert result["refused"] == [secret_refusal()]
     assert value not in json.dumps(result, ensure_ascii=False)
     assert value not in memory.path.read_text("utf-8")
     assert value not in memory.receipts_path.read_text("utf-8")
@@ -437,9 +448,7 @@ def test_forgotten_text_with_a_secret_in_its_source_is_refused_for_the_secret(op
     open_as().forget([note_id], reason="wrong")
     source = f"export GITHUB_TOKEN={generated_key('github', 'forgotten-source#0')}"
     result = open_as().remember([NoteInput(text, source=source)])
-    assert result["refused"] == [
-        {"index": 0, "field": "source", "code": "secret", "rule": "kite.write.secret"}
-    ]
+    assert result["refused"] == [secret_refusal(field="source")]
 
 
 @pytest.mark.parametrize(
@@ -517,7 +526,8 @@ def test_changing_only_protected_words_leaves_recall_identical(tmp_path, demo, h
             NoteInput("Booking pages cache results for five minutes."),
             NoteInput("Night deploys follow the release checklist.", kind="decision"),
         ]
-        ids = _stored(memory.remember(notes))
+        writer = AgentMemory(tmp_path / name, caller=PERSON, project=demo, home=home)
+        ids = _stored(writer.remember(notes))
         found = memory.recall("appointment booking night deploys health")["notes"]
         return [(ids.index(note["id"]), note["action"]) for note in found]
 
@@ -571,7 +581,7 @@ def test_a_note_too_large_to_fit_is_skipped_and_counted_while_later_ones_are_sho
     # Hundreds of classes found in the newer note make its summary row longer than the cap.
     names = [f"sample{number:026}" for number in range(540)]
     write_policy({"classes": {name: {"tier": "ask", "words": ["harbor"]} for name in names}})
-    seen = memory.overview()
+    seen = open_as("claude-code").overview()
     assert [note["id"] for note in seen["notes"]] == [small] and seen["omitted"] == 1
     assert list(seen["totals"]["classes"]) == names[:TOTALS_LIMIT]
     assert _payload_bytes(seen) <= PAYLOAD_LIMIT
@@ -580,8 +590,7 @@ def test_a_note_too_large_to_fit_is_skipped_and_counted_while_later_ones_are_sho
 
 
 def test_overview_counts_only_what_the_reader_may_see(open_as, write_policy):
-    memory = open_as()
-    memory.remember(
+    open_as("claude-code").remember(
         [
             NoteInput("Beacon uses port 7070.", kind="decision", topics=["beacon"]),
             NoteInput("My doctor wants a follow-up.", topics=["clinic-visits"]),
@@ -591,7 +600,7 @@ def test_overview_counts_only_what_the_reader_may_see(open_as, write_policy):
     write_policy(
         {"rules": {"read": [{"id": "no-money", "if": {"class": "money"}, "then": "withhold"}]}}
     )
-    seen = memory.overview()
+    seen = open_as().overview()
     assert seen["totals"] == {
         "shared": 1,
         "summarized": 1,
@@ -599,7 +608,7 @@ def test_overview_counts_only_what_the_reader_may_see(open_as, write_policy):
         "classes": {"health": 1},
         "topics": {"beacon": 1},
     }
-    assert seen["policy"] == {"profile": "kite-default", "version": "0.1", "errors": 0}
+    assert seen["policy"] == {"profile": "kite-default", "version": "0.2", "errors": 0}
     assert [n["action"] for n in seen["notes"]] == ["summary", "share"]
 
 
@@ -657,6 +666,7 @@ def test_a_tighter_policy_applies_to_a_memory_already_open(open_as, write_policy
     write_policy({"rules": {"read": [summaries]}})
     (note,) = memory.recall("beacon fact")["notes"]
     assert (note["action"], note["rule"]) == ("summary", "codex-summaries")
+    assert "held" not in note
     nothing = {"id": "codex-nothing", "if": {"agent": "codex"}, "then": "withhold"}
     write_policy({"rules": {"read": [nothing]}})
     assert memory.recall("beacon fact")["notes"] == []
@@ -667,7 +677,9 @@ def test_a_tighter_policy_applies_to_a_memory_already_open(open_as, write_policy
 def test_every_call_leaves_a_receipt_of_ids_actions_and_rules(open_as, demo):
     memory = open_as("codex")
     (shared,) = _stored(memory.remember([NoteInput("Beacon uses port 7070.")]))
-    (held,) = _stored(memory.remember([NoteInput("Beacon on-call doctor rota is private.")]))
+    (held,) = _stored(
+        open_as("claude-code").remember([NoteInput("Beacon on-call doctor rota is private.")])
+    )
     memory.recall("beacon health")
     memory.forget([shared])
     remember, _, recall, forget = _receipts(memory)
@@ -683,10 +695,10 @@ def test_every_call_leaves_a_receipt_of_ids_actions_and_rules(open_as, demo):
         "rules": {"kite.write.default": 1},
     }
     assert sorted(recall["notes"], key=lambda entry: entry["action"]) == [
-        {"id": shared, "action": "share", "rule": "kite.read.default"},
+        {"id": shared, "action": "share", "rule": "kite.read.own"},
         {"id": held, "action": "summary", "rule": "kite.read.sensitive"},
     ]
-    assert recall["rules"] == {"kite.read.default": 1, "kite.read.sensitive": 1}
+    assert recall["rules"] == {"kite.read.own": 1, "kite.read.sensitive": 1}
     assert forget["forgot"] == [shared] and forget["op"] == "forget"
 
 
@@ -725,3 +737,94 @@ def test_a_receipt_that_cannot_be_written_returns_an_error_instead_of_notes(open
         memory.recall("beacon")
     with pytest.raises(StorageError, match="memory was changed, but could not write"):
         memory.remember([NoteInput("Beacon uses port 7071.")])
+
+
+def test_only_disclosed_ask_cards_count_towards_the_held_summary(open_as, write_policy):
+    writer = open_as("cursor")
+    writer.remember(
+        [
+            NoteInput("My dentist moved the appointment to Friday."),
+            NoteInput("My salary review is next week."),
+            NoteInput("The harbor release is on schedule."),
+        ]
+    )
+    # Repeating these class names in the hint puts the card over the payload limit.
+    names = [f"example{n:024}" for n in range(248)]
+    write_policy(
+        {
+            "classes": {name: {"tier": "ask", "words": ["harbor"]} for name in names},
+            "rules": {"read": [{"id": "hold-pay", "if": {"class": "salary"}, "then": "summary"}]},
+        }
+    )
+    reader = open_as()
+    for result in (reader.overview(), reader.recall("cursor")):
+        assert _payload_bytes(result) <= PAYLOAD_LIMIT
+        assert result["omitted"] == 1 and len(result["notes"]) == 2
+        assert result["held"] == {
+            "count": 1,
+            "classes": ["health"],
+            "how": "If needed, call request_access with only the ids marked requestable and a reason.",
+        }
+    assert "held" not in reader.recall("salary")
+
+
+def test_overview_counts_each_held_card_once_including_review_only_cards(open_as):
+    from datetime import timedelta
+
+    owner = open_as(caller=PERSON)
+    owner.remember([NoteInput("My dentist called.", kind="todo")])
+    reader = open_as()
+    reader._clock = lambda: owner._clock() + timedelta(days=35)
+    first = reader.overview()
+    assert first["held"]["count"] == 1
+    assert first["notes"][0]["id"] == first["review"]["notes"][0]["id"]
+    assert first["review"]["notes"][0]["requestable"] is True
+    owner.remember([NoteInput(f"Build number {i} is ready.") for i in range(8)])
+    later = reader.overview()
+    assert all("held" not in row for row in later["notes"])
+    assert later["held"] == first["held"]
+
+
+def test_cross_project_only_holds_cannot_be_requested_locally(open_as, write_policy):
+    (key,) = _stored(open_as("cursor").remember([NoteInput("Ship on Thursday.")]))
+    write_policy({"rules": {"read": [{"id": "across", "if": {"crossing": True}, "then": "ask"}]}})
+    reader = open_as()
+    cross = reader.recall("cursor", all_projects=True)
+    assert cross["held"]["count"] == 1 and "request_access" not in cross["held"]["how"]
+    assert cross["notes"][0]["requestable"] is False
+    assert reader.access_request([key]).excluded == (key,)
+
+
+def test_a_refused_replacement_never_removes_a_subset_of_its_targets(open_as):
+    reader = open_as()
+    (own,) = _stored(reader.remember([NoteInput("Send the release notes on Monday.")]))
+    (held,) = _stored(open_as("cursor").remember([NoteInput("My dentist called.")]))
+    result = reader.remember(
+        [
+            NoteInput("The deadline moved to Friday.", replaces=[own, held]),
+            NoteInput("Use Python for the build script."),
+        ]
+    )
+    assert result["refused"] == [
+        {"index": 0, "field": "replaces", "code": "policy", "rule": "kite.write.replaces"}
+    ]
+    assert result["not_found"] == [held] and not result["forgot"]
+    (stored,) = result["stored"]
+    assert stored["index"] == 1
+    record = _receipts(reader)[-1]
+    assert record["refused"] == record["rules"]["kite.write.replaces"] == 1
+    assert {row["id"] for row in reader.overview()["notes"]} == {own, held, stored["id"]}
+
+
+@pytest.mark.parametrize("retry_first", [True, False])
+def test_a_retry_and_a_conflicting_replacement_keep_only_the_original(open_as, retry_first):
+    reader = open_as()
+    original = NoteInput("Ship on Friday.")
+    (key,) = _stored(reader.remember([original]))
+    replacement = NoteInput("Ship on Monday.", replaces=[key])
+    notes = [original, replacement] if retry_first else [replacement, original]
+    result = reader.remember(notes)
+    assert result["stored"] == [{"index": notes.index(original), "id": key, "existing": True}]
+    assert result["refused"][0]["index"] == notes.index(replacement)
+    assert result["not_found"] == [key] and not result["forgot"]
+    assert [row["id"] for row in reader.overview()["notes"]] == [key]

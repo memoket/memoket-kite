@@ -183,7 +183,7 @@ def test_the_documented_api_examples_use_the_exported_interfaces(home, demo, mon
             assert re.search(rf"\b{name}\b", section), name
         example = section.split("```python\n", 1)[1].split("```", 1)[0]
         context = {}
-        exec(compile(example, "api.md", "exec"), context)
+        exec(compile(example, "<api.md>", "exec"), context)
         if module is agent:
             assert context["memory"].recall("Thursday")["notes"]
         else:

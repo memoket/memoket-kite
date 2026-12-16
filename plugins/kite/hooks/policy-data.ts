@@ -51,7 +51,7 @@ type Conditions = {
   agent?: OneOrMore<string>
 }
 
-export type ReadConditions = Conditions & { crossing?: boolean }
+export type ReadConditions = Conditions & { crossing?: boolean; own?: boolean }
 export type WriteConditions = Conditions & { forgotten?: boolean }
 
 /** A rule without `if` matches every note. Rules are tried in order; the earliest match decides. */
@@ -72,7 +72,7 @@ export type Policy = {
 export const DEFAULT_POLICY: Policy & { classes: Readonly<Record<DefaultClass, PolicyClass>> } = {
   "$schema": "./policy.schema.json",
   "profile": "kite-default",
-  "version": "0.1",
+  "version": "0.2",
   "classes": {
     "secret": {
       "tier": "never",
@@ -1330,18 +1330,19 @@ export const DEFAULT_POLICY: Policy & { classes: Readonly<Record<DefaultClass, P
         "then": "withhold"
       },
       {
+        "id": "kite.read.own",
+        "if": {
+          "own": true,
+          "place": "same-project"
+        },
+        "then": "share"
+      },
+      {
         "id": "kite.read.sensitive",
         "if": {
           "tier": "ask"
         },
-        "then": "summary"
-      },
-      {
-        "id": "kite.read.others-words",
-        "if": {
-          "speaker": "other"
-        },
-        "then": "summary"
+        "then": "ask"
       },
       {
         "id": "kite.read.default",

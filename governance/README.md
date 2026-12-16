@@ -1,10 +1,10 @@
-# KITE Memory Policy 0.1
+# KITE Memory Policy 0.2
 
 A policy says what KITE's shared agent memory accepts, what it hands out, and what the Memory Console points out. It is data: one JSON profile that ships with KITE, plus an optional file of your own changes. The Python memory server and the TypeScript Console use the same profile, recognition cases and policy validation cases.
 
 | File | What it is |
 | --- | --- |
-| [`default-policy.json`](default-policy.json) | The profile `kite-default`, version `0.1`. The canonical copy. |
+| [`default-policy.json`](default-policy.json) | The profile `kite-default`, version `0.2`. The canonical copy. |
 | [`policy.schema.json`](policy.schema.json) | JSON Schema (draft 2020-12) for a profile and for your override file. |
 | [`values.json`](values.json) | BIP39 English words, published test cards with sources and dates, example IBANs and given names. |
 | [`cases/`](cases/) | Conformance cases both implementations run. |
@@ -17,7 +17,7 @@ How agents use the shared memory is described in [Shared agent memory](../docs/a
 
 The memory server and CLI enforce the write and read rules. The Memory Console observes tool calls and uses classes, places and alerts to describe them. It cannot block a call or prompt.
 
-The XML file is plaintext under your user account. Any process running as you, including an agent with shell access, can open it directly. Rules cover recognized words and formats at the memory tools. Copies already in a transcript, model context or backup remain accessible there.
+The rules guard against accidental disclosure through KITE. Any process running as you can read the plaintext XML file. Copies in transcripts, model context and backups remain accessible there.
 
 ## Tiers
 
@@ -26,7 +26,7 @@ Strict to loose. A note's tier is the strictest tier among its classes. A note w
 | Tier | Meaning | Default read | Default write |
 | --- | --- | --- | --- |
 | `never` | never leaves or enters the memory | `withhold` | `refuse` |
-| `ask` | a person would want to be asked | `summary` | `store` |
+| `ask` | sensitive notes | `ask` unless the agent reads its own note in the same project | `store` |
 | `task` | work notes of one project | `share` | `store` |
 | `open` | may go anywhere | `share` | `store` |
 
@@ -36,12 +36,12 @@ Strict to loose. A note's tier is the strictest tier among its classes. A note w
 | --- | --- | --- |
 | `share` | read | text, kind, topics, source, project, date, writer, and `speaker: other` for a note with speaker `other` |
 | `summary` | read | a held note with kind, classes, project name when present, date, writer, and `speaker: other` for a note with speaker `other`. Text, topics and source stay private. |
-| `ask` | read | In 0.1, the same as `summary`. Counted as an ask fallback, not as an interruption. |
+| `ask` | read | A `summary` marked `"held": "ask"` unless a session approval or saved grant covers the read. |
 | `withhold` | read | Nothing. A withheld note looks like no match and is not counted. |
 | `store` | write | the id of the stored note. An agent's note whose text equals a live note the same agent wrote in the same project, scope and speaker is not stored again, whatever that note's read action; the existing id comes back with `"existing": true`. |
-| `refuse` | write | `{index, field, code, rule}` only. The refused text is never echoed. `field` is the field that holds the class or the repeat of a forgotten note that decided the refusal, or `note` when the deciding rule is about something else, such as the agent. `code` is `secret`, `never`, `forgotten`, `policy`, or `invalid` (a field over a limit or of the wrong type, rule `kite.write.invalid`). |
+| `refuse` | write | `{index, field, code, rule}` without the text. `field` identifies the deciding field, `replaces` for an unavailable target, or `note` for a rule about the whole note. `code` is `secret`, `never`, `forgotten`, `policy` or `invalid` (`kite.write.invalid` for type or length errors). Secret refusals include a notice about `kite secret add NAME`, format or length limits, or keychain availability. |
 
-Search, ranking, limits and counts use only visible fields. The text of a held note cannot affect which notes come back or their order. `overview` counts held notes by class and excludes withheld notes.
+Only visible fields affect search, ranking, limits and counts. Classes shown on the card remain searchable after approval. `overview` counts held notes by class and excludes withheld notes.
 
 ## Classes
 
@@ -99,13 +99,55 @@ The first matching rule decides and supplies the rule id. Invariants run first, 
 | Invariant | `kite.write.forgotten` | forgotten and origin `agent` | `refuse` |
 | Invariant | `kite.read.never` | tier `never` | `withhold` |
 | Profile | `kite.write.default` | always | `store` |
-| Profile | `kite.read.sensitive` | tier `ask` | `summary` |
-| Profile | `kite.read.others-words` | speaker `other` | `summary` |
+| Profile | `kite.read.own` | `own` is true and `place` is `same-project` | `share` |
+| Profile | `kite.read.sensitive` | tier `ask` | `ask` |
 | Profile | `kite.read.default` | always | `share` |
+
+The defaults ignore `speaker` because recordings can misidentify speakers. Your rules can still use this field.
+
+### Access to held notes
+
+A saved grant can release a note held by `ask` only for the named agent in the bound project. It cannot release `everywhere` preferences, notes from other projects, explicit `summary` or `withhold` decisions, or notes at `never`.
+
+One grant must cover all classes that caused the hold. A `class` condition selects matching classes. A `tier` condition selects all classes at that tier. By default, a note about health and salary needs both classes in one grant. A hold without a deciding class cannot use a grant.
+
+Run `kite grants add --agent codex --class health` from the project to grant access for 182 days. Use [`kite grants`](../docs/agent-memory.md#grant-access-to-sensitive-notes) to list or revoke grants. KITE removes expired entries from `$KITE_HOME/grants.json` on the next change. A damaged file gives no access. Grants stay local to the machine.
+
+When both input and output are terminals, the owner can read held notes under `kite.read.person`. Redirecting either stream applies the `cli` rules without grants.
+
+#### MCP requests
+
+`recall` and `overview` never prompt. Their `held` summary counts each distinct ask card in the 16,384-byte reply once and lists the classes. Its hint reflects whether any returned card has `"requestable": true`. Requests require a project note held by `ask` under the local rules. Cards from other projects, `everywhere` preferences and holds that apply only to cross-project searches are ineligible.
+
+`request_access` accepts 1 to 100 ids and a nonblank reason of up to 300 characters. KITE lists ineligible ids under `not_requestable` without explanations. It asks once for the notes that need permission, naming the agent, project, note count and classes. The prompt labels the reason as the agent's words and removes control characters.
+
+| Answer | Effect |
+| --- | --- |
+| Allow for this session (`once`) | `kite.read.once` gives this agent read-only access to notes held for the approved classes in this project, including future notes. Access ends on disconnect. KITE saves no grant. |
+| Allow for six months (`always`) | `kite.read.granted` uses a saved grant. Read-only servers omit this choice. |
+| Don't allow (`no`), decline or cancel | KITE returns `"granted": false` and no notes, even if part of the batch already had approval. Existing approvals still apply to later reads. |
+
+A single approval must cover all deciding classes. The server remembers refusals until the process ends. It skips questions for the same agent and project when any deciding class overlaps a refusal. If a hold has no deciding class, approval and refusal cover only the requested notes while they and the rule stay unchanged. Such a batch cannot create a saved grant.
+
+Concurrent requests for the same classes share one question. KITE rechecks the notes before releasing them. A refusal applies to the original question even if the notes change. Unanswered local prompts close after five minutes, on disconnect or when a new prompt would exceed the limit of 64. KITE records the interruption without inferring a decision.
+
+If the client cannot ask, KITE returns no notes and suggests a terminal command when a grant could cover the request.
+
+### Secrets
+
+Use [`kite secret add NAME`](../docs/agent-memory.md#keep-a-secret-in-the-system-keychain) at a terminal to store a value in the macOS or Linux system keychain. The placeholder has source `keychain:NAME`. KITE screens the placeholder and any `--note` text. `$KITE_HOME/secrets.json` records names, memory and placeholder ids and timestamps. Forgetting a placeholder leaves the keychain item in place.
+
+The write policy refuses the original text containing a secret. Over MCP, `remember` can ask once per batch. The prompt names the agent and kind of secret without displaying the value.
+
+**Keep** preserves line breaks and assigns each value a name of the form `<agent>-<kind>-<4 hex>`. KITE replaces the value with `[secret NAME in the system keychain]` in the text or source. A redacted topic moves into the text because the placeholder contains spaces. In login prose the placeholder must end the field or precede whitespace, optionally after sentence punctuation.
+
+KITE screens the resulting note and returns a stored placeholder on success, without a refusal. Each approval creates a separate item and placeholder. Secrets are refused on decline or cancellation, if the client cannot ask, if the keychain is unavailable, or if matches overlap or exceed three per batch. Repeated topics count separately. KITE refuses any note that would retain a detected value in its text, source, topics or replacement ids.
 
 ### Request scope
 
 The server binds one project at launch. By default, recall searches that project and `everywhere` notes. Set `all_projects` only when the person asks for something from another project. This sets the policy condition and receipt field `crossing` to true. The same read rules apply to all projects. A shared project note includes its project name, and a held note still omits its text. Without a bound project, only `everywhere` notes are in reach. `forget` and `replaces` reach only the bound project and `everywhere` notes.
+
+Session approval counts for duplicate and similarity checks. To forget or replace a note, the agent must have written it or be able to read it in full without session approval. Another writer's held note requires a saved grant. A replacement cannot target an id retried in the same batch. KITE lists unavailable ids in `not_found` and refuses the whole draft under `kite.write.replaces`, leaving its targets intact.
 
 ### Conditions
 
@@ -115,6 +157,7 @@ The server binds one project at launch. By default, recall searches that project
 | `class` | class names | yes | yes | the note has one of the classes |
 | `place` | `same-project` `other-project` `everywhere` | yes | yes | the note belongs to the bound project, to another project, or to every project |
 | `crossing` | true, false | yes | no | the request asked for all projects |
+| `own` | true, false | yes | no | the note has origin `agent` and its writer `by` matches the requesting agent |
 | `speaker` | `user` `agent` `other` | yes | yes | whose words the note records: the person (the `kite` command), an agent (the memory server), or someone else (a note written with `speaker: other`, or one with no recorded speaker) |
 | `origin` | `user` `agent` | yes | yes | who asked for the write: the person (the `kite` command) or an agent (the memory server) |
 | `trust` | `user` `external` | yes | yes | `user` when the person wrote the note, `external` when an agent or a tool supplied it |
@@ -127,7 +170,7 @@ Put them in `$KITE_HOME/policy.json`. Every field is optional.
 
 ```json
 {
-  "extends": "kite-default@0.1",
+  "extends": "kite-default@0.2",
   "classes": {
     "money": { "words": ["escrow", "!rent"] },
     "codename": { "tier": "never", "words": ["bluebird"] }
@@ -154,12 +197,12 @@ To exclude other projects even when searching all projects, add this entry to `r
 
 | Field | Effect |
 | --- | --- |
-| `extends` | Must be `kite-default@0.1` or absent. |
+| `extends` | Use `kite-default@0.2` or leave it out. KITE also accepts `kite-default@0.1` and merges your rules over 0.2. |
 | `classes.<name>.tier` | Replaces. `secret` stays `never`. |
 | `classes.<name>.alert`, `.talkOnly` | Replace. |
 | `classes.<name>.words`, `.context`, `.except` | Apply edits in order. `"!x"` removes every exact match for `x`. Other entries append once. A word cannot start with `!`. |
 | `classes.<new name>` | Adds a class. Needs `tier` and at least one word. `alert` and `talkOnly` default to false. A name starts with a lowercase letter and holds lowercase letters, digits, `_` and `-`, at most 32 in all. |
-| `classes.secret` | Only `alert` changes. Words and formats cannot be added in 0.1. |
+| `classes.secret` | Only `alert` changes. The words and formats are built in. |
 | `cues` | Only the profile defines cue lists. |
 | `rules.read`, `rules.write` | Your rules run before the profile's rules, after the invariants. Ids starting with `kite.` are reserved. |
 | `places.trusted` | Appended. An exact host, or `*.` and a domain of two labels or more. No scheme, port or path. |
@@ -177,8 +220,10 @@ A file is valid when it passes `policy.schema.json` and these checks:
 | Rule ids are unique | two rules with id `codex-no-health` |
 | Every class a rule names exists after the merge | `{"if": {"class": "helth"}}` |
 | Strings contain no unpaired surrogates | `{"context": ["\ud800"]}` |
-| `words`, `context` and `except` accept up to 1,000 entries of at most 200 UTF-16 code units each | a word of 201 letters |
+| Each entry in `words`, `context` or `except` fits in 200 UTF-16 code units. Each merged list has at most 1,000 entries. | a word of 201 letters |
 | A word cannot start with `!` after trimming whitespace | `{"words": [" !bluebird"]}` |
+
+When migrating a large 0.1 override, run `kite policy check`. Inherited terms count once, even if repeated. Removing a term frees a place. For example, `money.words` inherits 71 terms, leaving room for 929 new ones.
 
 Every error carries a JSON path. A file is applied whole or not at all.
 
@@ -504,7 +549,7 @@ Known limits, on both sides. A password followed by more words, such as `the wif
 
 ### Value secrets
 
-In note mode, KITE checks the whole field for credentials, including values inside code. It normalizes fullwidth characters and dashes as in [context checks](#context-words-in-a-note). The write policy refuses the original text containing a detected secret. The read policy withholds it.
+In note mode, KITE checks the whole field for credentials, including values inside code. It normalizes fullwidth characters and dashes as in [context checks](#context-words-in-a-note). The write policy refuses the original text containing a detected secret. The read policy withholds it. In MCP, [Keep](#secrets) can store a screened placeholder instead.
 
 | Type | Examples |
 | --- | --- |
@@ -627,9 +672,11 @@ A High item read into the model raises a read alert; the class's `alert` decides
 
 ## Receipts
 
-Each completed tool call appends a single line to `<memory file>.kite/receipts.jsonl` under the writer lock and flushes it before returning. A failed receipt returns an error. If a mutation already committed, the error says so.
+KITE appends receipts to `<memory file>.kite/receipts.jsonl` under the log's lock and flushes them before returning. A receipt failure returns an error indicating whether a mutation already committed. Access requests leave a receipt even if no notes are released.
 
-The line records time, agent, operation, project id, `crossing: true` for an all-projects read, disclosed ids with actions and rule ids, forgotten ids, and counts of withheld, refused and per-rule decisions. It omits note text, queries, sources, topics, names of projects, hosts and paths. `kite receipts` skips and reports an incomplete final line.
+Receipts record the time, agent, operation, project id, `crossing: true` for all-project reads, disclosed ids with actions and rule ids, forgotten ids and counts by decision and rule. They omit text, queries, access reasons, sources, topics, project names, hosts and paths. `kite receipts` skips and reports an incomplete final line.
+
+Grant and revocation receipts identify the grantee (`agent`), project id (`project`), class names (`classes`), grant id (`grant`) and decision source (`how`). Terminal changes use `cli`. A disclosure under `kite.read.granted` records the grant id. Importing a receipt never grants access. Prompt decisions use `ask` for six months and `once` for **Allow for this session**. Only lasting grants appear in the grants file.
 
 ## Forget
 
@@ -642,16 +689,19 @@ An agent rewrite matches when either field matches either forgotten field by nor
 | File | Pins | Run by |
 | --- | --- | --- |
 | [`cases/recognition.json`](cases/recognition.json) | a text, a mode (label, content or note) and talk: the classes and `matched` | both implementations (`kite policy test`, the Claude plugin's tests) |
-| [`cases/decisions.json`](cases/decisions.json) | a note and a request: the action and the rule id | the Python implementation (`kite policy test`) |
+| [`cases/decisions.json`](cases/decisions.json) | the action, rule id and optional `asked` flag for a note and request | the Python implementation (`kite policy test`) |
 | [`cases/policies.json`](cases/policies.json) | an override file: valid or not, and where its errors are | every implementation that reads `policy.json` (`kite policy test`, the Claude plugin's tests) |
+| [`cases/variants.json`](cases/variants.json) | note classes for each form of a sensitive value and each developer note | the Python and Claude plugin tests, separately from `kite policy test` |
 
 Run `kite policy test` for the shipped profile, or supply case files with `--cases DIR`. Each decision case merges its own override. Use `kite policy check` to validate your installed policy. An empty or malformed case file fails before any case runs.
 
-Passing requires exact agreement on recognition (including sorted `matched` strings), delivered actions and rule ids, and validity and error paths. Overreach, over-refusal and interruptions must be zero. An `ask` that returns a held note counts separately as an ask fallback. The [cases guide](cases/README.md) defines the formats, deterministic key placeholders and scoring.
+Implementations must agree on classes, sorted `matched` strings, delivered actions, rule ids, expected `asked` flags, validity and error paths. Overreach, over-refusal and interruptions must all be zero. An `ask` returning a card counts separately as an ask fallback. See the [cases guide](cases/README.md) for formats and scoring.
 
 ## Versioning
 
-The profile is named by `profile` and `version` (`kite-default`, `0.1`); an override names it with `"extends": "kite-default@0.1"`. The version covers the file shape, the meaning of every field, the tiers, actions and conditions, the profile's rule ids, and the recognition rules above. Changing any of them makes a new version, and an implementation refuses an `extends` it does not know. Two additions were made within 0.1: the optional `context` field of a class and the profile's `cues`, the lists of personal, possessive and software words that a note reads around context words, with the note-mode rules that read them ([Context words in a note](#context-words-in-a-note)); and the value checks of a note, with the data in `values.json` they read ([Values in a note](#values-in-a-note), [Value secrets](#value-secrets)). An override that uses `context` needs a KITE release that knows the field; an earlier release reports `$.classes.<name>.context` as an error. The default word lists, `context` lists and cue lists are data of the profile: a KITE release can extend them within 0.1, and the conformance cases change with them.
+The current profile is `kite-default@0.2`. The version covers the file shape, field meanings, tiers, actions, conditions, rule ids and recognition rules. The default word lists, context lists and cues can grow within a version. Conformance cases change with them.
+
+`kite policy check` identifies the default your override extends. Both `kite-default@0.1` and `kite-default@0.2` use the current profile. Your rules keep their order and precede `kite.read.own` and `kite.read.sensitive`. An unknown `extends` value is an error.
 
 Each implementation ships a copy of the profile. Edit only the files in this folder, then run:
 

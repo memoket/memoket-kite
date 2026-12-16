@@ -6,6 +6,7 @@ import { MadeHere, RealPaths, RepoResolver, __taskTest, __test as queueTest, che
 import { LISTED_CHECKS } from './items'
 import type { QueueItem } from './capture'
 import { judge, targetsOf } from './classify'
+import { type StateWrite, watchCapture } from './fixtures/capture'
 import {
   AGENT,
   AGENT_ID,
@@ -122,8 +123,6 @@ class FakeFs {
   }
 }
 
-type StateWrite = { plugin: string; key: string; id?: string; value: unknown }
-
 /** Everything beneath the plugin a session would answer, from memory. */
 function world(
   on: On,
@@ -168,11 +167,10 @@ function world(
       return { deny: String((err as Error).message) }
     }
   }
-  on('state.set', (_, e, next) => {
-    sets.push(e as unknown as StateWrite)
+  const capture = watchCapture(on, clock, e => {
+    sets.push(e)
     if (e.key === 'scan' && ['done', 'failed', 'interrupted'].includes((e.value as { value: { status: string } }).value.status)) scanEnd?.()
-    return next(e)
-  })
+  }, options.usage)
   on('fs.read', (_, e) => wrap(() => fs.read(e.path, e.as, e.offset, e.length)) as never)
   on('fs.stat', (_, e) => wrap(() => fs.stat(e.path, e.resolve === true)) as never)
   const commands: string[][] = []
@@ -193,7 +191,6 @@ function world(
   on('session.surfaces', () => ({ value: typeof options.surfaces === 'function' ? options.surfaces() : (options.surfaces ?? ['terminal']) }))
   if (options.answersPrompts === true) on('prompt.submit', (_, e) => ({ text: e.text }))
   on('command.register', () => (options.refusesCommand === true ? { deny: '/kite is held by another plugin' } : { value: { command: 'kite' } }))
-  if (options.usage !== undefined) on('session.usage', () => ({ value: options.usage!() }) as never)
   on('session.attach', (_, e) => ({ clientId: e.clientId }))
   on('ui.open', (_, e) => {
     opened.push(e.id)
@@ -207,6 +204,7 @@ function world(
   return {
     nextScanEnd: () => new Promise<void>(resolve => { scanEnd = resolve }),
     clock,
+    capture,
     fs,
     commands,
     gitEnvs,
@@ -256,7 +254,10 @@ test('tool.call hands back exactly what next returned', async ($, on) => {
     { result: { ok: 1 }, text: '' },
   ]
   let i = 0
-  on('tool.call', () => answers[i++] ?? { deny: 'none left' })
+  on('tool.call', (_, e) => {
+    w.ids.push(e.tool_use_id)
+    return answers[i++] ?? { deny: 'none left' }
+  })
   for (const expected of answers) {
     const got = await $.tool.call({ tool: 'Bash', command: 'echo hi' })
     // The engine keeps `isReadOnly` from the caller's copy of a result (a
@@ -265,7 +266,7 @@ test('tool.call hands back exactly what next returned', async ($, on) => {
     const { isReadOnly: _engineOnly, ...asAnswered } = expected as typeof expected & { isReadOnly?: true }
     expect(got).toEqual(asAnswered)
   }
-  await w.clock.settle()
+  await w.capture.call(w.ids.at(-1)!)
   // Three calls ran (the denied one is not judged); none of it touched them.
   expect((w.last('rows') as Access[] | undefined)?.length ?? 0).toBe(3)
 })
@@ -304,8 +305,7 @@ test('tool.call hands back its result when judging fails off the call path', asy
     const got = await $.tool.call({ tool: 'Read', file_path: `${REPO}/README.md` })
     expect(got).toEqual({ result: { file: 'x' }, text: 'contents' })
   }
-  await w.clock.settle()
-  const health = w.last('health') as { errors: number; byStage: Record<string, number> }
+  const health = await w.capture.health(value => (value.byStage.drain ?? 0) > 0)
   expect(health.errors).toBeGreaterThan(0)
   expect(health.byStage.drain).toBeGreaterThan(0)
   expect(w.last('rows')).toBeUndefined()
@@ -396,7 +396,7 @@ test('the live tracker turns the completing send red, through the real classifie
   await $.tool.call({ tool: 'Bash', command: 'git push origin main', agentId: 'a1' })
   // A fresh subagent that sends with nothing read stays as the classifier said.
   await $.tool.call({ tool: 'Bash', command: 'git push origin main', agentId: 'a2' })
-  await w.clock.settle()
+  await w.capture.call(w.ids.at(-1)!)
   const chips = w.ids.map(id => w.last('chip', id) as { color: string; completesCombo?: boolean } | undefined)
   expect(chips[2]).toMatchObject({ color: 'red', completesCombo: true })
   expect(chips[5]?.color).toBe('red')
@@ -419,7 +419,7 @@ test('nothing the plugin writes holds content, output or a message', async ($, o
   await $.tool.call({ tool: 'Write', file_path: `${REPO}/out.txt`, content: `file body ${MARKER}` })
   await $.tool.call({ tool: 'WebFetch', url: 'https://example.com/a', prompt: `question ${MARKER}` })
   await $.tool.call({ tool: 'Bash', command: 'cat README.md' })
-  await w.clock.settle()
+  await w.capture.call(w.ids.at(-1)!)
   // Time for any late write, then a backfill over the fixture.
   await w.clock.advance(2000)
   const completed = w.nextScanEnd()
@@ -459,7 +459,7 @@ test('the pane and the chip draw on the terminal and the desktop', async ($, on)
   const w = world(on)
   answerCalls(on, w.ids, () => 'pane preview line one\nline two')
   await $.tool.call({ tool: 'Read', file_path: `${REPO}/src/index.ts` })
-  await w.clock.settle()
+  await w.capture.call(w.ids.at(-1)!)
   const id = w.ids[0]!
   for (const surface of ['terminal', 'desktop'] as const) {
     const pane = await $.ui.mount({ plugin: 'kite', surface, component: 'Pane', requestId: 'kite', props: PANE_PROPS })
@@ -722,12 +722,11 @@ test('the 30-day aggregate counts calls by when they ran, not by the file they s
 })
 
 test('a live Read through a link to a key file is red, and its preview masks every value', async ($, on) => {
-  // No chosen password in what came back: its slow print would outlast the test clock's settle.
   const w = world(on, { ...FILES, [`${HOME}/.aws/credentials`]: { text: '[default]\nregion = us-east-1\n', mtimeMs: NOW } })
   w.fs.links.set(`${REPO}/creds`, `${HOME}/.aws/credentials`)
   answerCalls(on, w.ids, () => '[default]\nregion = us-east-1')
   await $.tool.call({ tool: 'Read', file_path: `${REPO}/creds` })
-  await w.clock.settle()
+  await w.capture.call(w.ids.at(-1)!)
   const rows = w.last('rows') as Access[]
   expect(rows.at(-1)).toMatchObject({ category: 'secret', finalColor: 'red', ruleId: 'secret.file.aws', target: expect.stringMatching(/^folder#[0-9a-f]{8}:[0-9a-f]{8}$/) })
   // The preview of a key-file row masks values under names no list knows, too.
@@ -745,7 +744,7 @@ test('Git metadata queries suppress inherited trace files', async ($, on) => {
   const w = world(on)
   answerCalls(on, w.ids)
   await $.tool.call({ tool: 'Bash', command: 'git push origin main' })
-  await w.clock.settle()
+  await w.capture.call(w.ids.at(-1)!)
   expect(w.gitEnvs.length).toBeGreaterThan(0)
   for (const env of w.gitEnvs) {
     const trace = `${HOME}/orchard-trace`
@@ -761,7 +760,7 @@ test('a later send in a completed context is yellow, marked as after the combo',
   await $.tool.call({ tool: 'Read', file_path: `${REPO}/.env` })
   await $.tool.call({ tool: 'Bash', command: 'git push origin main' })
   await $.tool.call({ tool: 'Bash', command: 'git push origin main' })
-  await w.clock.settle()
+  await w.capture.call(w.ids.at(-1)!)
   const chips = w.ids.map(id => w.last('chip', id) as { color: string; completesCombo?: boolean; isAfterCombo?: boolean } | undefined)
   expect(chips[2]).toMatchObject({ color: 'red', completesCombo: true })
   expect(chips[3]).toMatchObject({ color: 'yellow', isAfterCombo: true })
@@ -788,7 +787,7 @@ test('the pane previews a key-file read with every value masked', async ($, on) 
   answerCalls(on, w.ids, () => body)
   await $.tool.call({ tool: 'Read', file_path: `${REPO}/.env` })
   await $.tool.call({ tool: 'Read', file_path: `${HOME}/Documents/notes.txt` })
-  await w.clock.settle()
+  await w.capture.call(w.ids.at(-1)!)
   const [keyId, plainId] = [w.ids[0]!, w.ids[1]!]
   const line = (id: string) => JSON.stringify({ type: 'user', uuid: `r-${id}`, sessionId: LIVE_SESSION, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: body }] } })
   w.fs.files.set(LIVE, { text: `${line(keyId)}\n${line(plainId)}\n`, mtimeMs: NOW })

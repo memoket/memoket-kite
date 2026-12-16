@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "KITE Memory Policy 0.1",
+  "title": "KITE Memory Policy 0.2",
   "description": "A policy profile (a file with \"profile\", such as default-policy.json) or a person's override file ($KITE_HOME/policy.json). See README.md in this folder for what each field means.",
   "type": "object",
   "if": { "required": ["profile"] },
@@ -8,14 +8,14 @@
   "else": { "$ref": "#/$defs/override" },
   "$defs": {
     "profile": {
-      "description": "A complete profile. Every implementation ships kite-default@0.1.",
+      "description": "A complete profile. Every implementation ships kite-default@0.2.",
       "type": "object",
       "additionalProperties": false,
       "required": ["profile", "version", "classes", "rules", "places", "alerts"],
       "properties": {
         "$schema": { "type": "string" },
         "profile": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,63}$" },
-        "version": { "const": "0.1" },
+        "version": { "const": "0.2" },
         "classes": {
           "type": "object",
           "required": ["secret"],
@@ -48,12 +48,12 @@
       }
     },
     "override": {
-      "description": "A person's changes to kite-default@0.1. Every field is optional; an empty object changes nothing.",
+      "description": "A person's changes to kite-default@0.2. Every field is optional. An empty object changes nothing.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
         "$schema": { "type": "string" },
-        "extends": { "const": "kite-default@0.1" },
+        "extends": { "enum": ["kite-default@0.2", "kite-default@0.1"] },
         "classes": {
           "type": "object",
           "propertyNames": { "$ref": "#/$defs/className" },
@@ -91,7 +91,7 @@
     },
 
     "secretClass": {
-      "description": "Key material, found by format rather than by words. Its tier is always never.",
+      "description": "Built-in checks recognize keys, credentials and other secret values. The tier is always never.",
       "type": "object",
       "additionalProperties": false,
       "required": ["tier", "alert"],
@@ -109,7 +109,7 @@
         "alert": { "type": "boolean" },
         "talkOnly": { "type": "boolean" },
         "words": { "$ref": "#/$defs/terms", "minItems": 1 },
-        "context": { "$ref": "#/$defs/terms", "description": "Entries of words that count in a note only when a value follows them or their field does not read as work. A class whose tier is never ignores them." },
+        "context": { "$ref": "#/$defs/terms", "description": "Entries of words checked against values, personal cues, named people and software terms in notes. A class whose tier is never ignores this list." },
         "except": { "$ref": "#/$defs/terms" }
       }
     },
@@ -147,12 +147,12 @@
         "alert": { "type": "boolean" },
         "talkOnly": { "type": "boolean" },
         "words": { "$ref": "#/$defs/terms", "minItems": 1 },
-        "context": { "$ref": "#/$defs/terms", "description": "Entries of words that count in a note only when a value follows them or their field does not read as work. A class whose tier is never ignores them." },
+        "context": { "$ref": "#/$defs/terms", "description": "Entries of words checked against values, personal cues, named people and software terms in notes. A class whose tier is never ignores this list." },
         "except": { "$ref": "#/$defs/terms" }
       }
     },
     "cues": {
-      "description": "What a note says around a class's context words. Only a profile sets them in 0.1.",
+      "description": "What a note says around a class's context words. Only a profile sets them.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -263,6 +263,7 @@
         "class": { "$ref": "#/$defs/classCondition" },
         "place": { "$ref": "#/$defs/placeCondition" },
         "crossing": { "type": "boolean" },
+        "own": { "type": "boolean", "description": "True when the requesting agent wrote this note." },
         "speaker": { "$ref": "#/$defs/speakerCondition" },
         "origin": { "$ref": "#/$defs/originCondition" },
         "trust": { "$ref": "#/$defs/trustCondition" },

@@ -21,6 +21,8 @@ from memoket_kite.agent.memory import (
 from memoket_kite.cli import main
 from memoket_kite.governance.conformance import generated_key
 
+from .helpers import HOLD_QUOTES, assert_absent_from_files, secret_refusal
+
 pytest.importorskip("mcp")
 from mcp import Client  # noqa: E402
 from mcp.client.stdio import StdioServerParameters  # noqa: E402
@@ -47,15 +49,19 @@ def _json(result) -> dict:
     return json.loads(content.text)
 
 
-async def test_the_server_offers_four_tools_and_two_when_read_only(open_as, client):
+async def test_read_only_servers_offer_access_requests_but_no_writes(open_as, client):
     tools = {tool.name: tool for tool in (await client.list_tools()).tools}
-    assert set(tools) == {"overview", "recall", "remember", "forget"}
+    assert set(tools) == {"overview", "recall", "remember", "forget", "request_access"}
     assert tools["recall"].annotations.read_only_hint is True
     assert tools["forget"].annotations.destructive_hint is True
     read_only = create_server(open_as(), read_only=True)
     assert read_only.name == SERVER_NAME == "kite_memory"
     async with Client(read_only) as reader:
-        assert {tool.name for tool in (await reader.list_tools()).tools} == {"overview", "recall"}
+        assert {tool.name for tool in (await reader.list_tools()).tools} == {
+            "overview",
+            "recall",
+            "request_access",
+        }
         rejected = await reader.call_tool("remember", {"notes": [{"text": "Beacon uses 7070."}]})
         assert rejected.is_error and "Unknown tool: remember" in rejected.content[0].text
 
@@ -106,7 +112,7 @@ async def test_schema_violations_reject_the_whole_call(client, memory_file, inva
     assert result.is_error and not memory_file.exists()
 
 
-async def test_someone_elses_words_are_held_from_every_agent_the_writer_included(
+async def test_a_quote_rule_can_hold_notes_even_from_the_writer(
     client, open_as, memory_file, write_policy
 ):
     quote = "Mira said the lantern demo slips to Friday."
@@ -120,6 +126,12 @@ async def test_someone_elses_words_are_held_from_every_agent_the_writer_included
     assert facts[quoted].get("origin") == "agent" and facts[quoted].get("by") == "codex"
 
     async with Client(create_server(open_as("claude-code"))) as other_agent:
+        for reader, rule in ((client, "kite.read.own"), (other_agent, "kite.read.default")):
+            seen = _json(await reader.call_tool("overview", {}))
+            rows = {row["id"]: row for row in seen["notes"]}
+            assert rows[quoted]["text"] == quote and rows[quoted]["speaker"] == "other"
+            assert rows[quoted]["rule"] == rows[own]["rule"] == rule
+        write_policy({"rules": {"read": [HOLD_QUOTES]}})
         for reader in (client, other_agent):
             seen = await reader.call_tool("overview", {})
             assert "Mira" not in seen.content[0].text
@@ -133,15 +145,14 @@ async def test_someone_elses_words_are_held_from_every_agent_the_writer_included
                 "by": "codex",
                 "at": "",
                 "action": "summary",
-                "rule": "kite.read.others-words",
+                "rule": "me.hold-quotes",
             }
             assert rows[own]["action"] == "share" and "speaker" not in rows[own]
 
-    # The default profile holds the words from the person too; a rule of theirs opens them.
     (held,) = [row for row in open_as(caller=PERSON).overview()["notes"] if row["id"] == quoted]
-    assert (held["action"], held["rule"]) == ("summary", "kite.read.others-words")
-    quotes = {"id": "me.quotes", "if": {"agent": "user", "speaker": "other"}, "then": "share"}
-    write_policy({"rules": {"read": [quotes]}})
+    assert (held["action"], held["rule"]) == ("summary", "me.hold-quotes")
+    quotes = {"id": "me.quotes", "if": {"agent": "cli", "speaker": "other"}, "then": "share"}
+    write_policy({"rules": {"read": [quotes, HOLD_QUOTES]}})
     (shown,) = [row for row in open_as(caller=PERSON).overview()["notes"] if row["id"] == quoted]
     assert (shown["text"], shown["speaker"], shown["rule"]) == (quote, "other", "me.quotes")
     still = _json(await client.call_tool("overview", {}))["notes"]
@@ -155,9 +166,12 @@ async def test_a_refusal_never_echoes_the_text_and_keeps_valid_peers(client, cod
     result = await client.call_tool("remember", {"notes": notes})
     assert not result.is_error and text not in result.content[0].text
     answer = _json(result)
-    assert answer["refused"] == [
-        {"index": 0, "field": "text", "code": code, "rule": f"kite.write.{code}"}
-    ]
+    refused = (
+        secret_refusal()
+        if code == "secret"
+        else {"index": 0, "field": "text", "code": code, "rule": f"kite.write.{code}"}
+    )
+    assert answer["refused"] == [refused]
     assert [entry["index"] for entry in answer["stored"]] == [1]
 
 
@@ -181,7 +195,9 @@ async def test_every_tool_refuses_a_damaged_file_and_names_the_repair(client, me
         "recall": {"query": "beacon"},
         "remember": {"notes": [{"text": "Beacon caches for a minute."}]},
         "forget": {"ids": [stored["stored"][0]["id"]]},
+        "request_access": {"ids": [stored["stored"][0]["id"]], "reason": "Check the port."},
     }
+    assert set(calls) == {tool.name for tool in (await client.list_tools()).tools}
     for name, arguments in calls.items():
         result = await client.call_tool(name, arguments)
         assert result.is_error, name
@@ -266,6 +282,7 @@ async def test_kite_mcp_binds_its_launch_project_over_stdio(home, demo, other, b
             assert {tool.name for tool in (await client.list_tools()).tools} == {
                 "recall",
                 "overview",
+                "request_access",
             }
             seen = await client.call_tool("overview", {})
             assert _json(seen)["project"] == {"name": demo.name, "id": demo.id}
@@ -274,3 +291,18 @@ async def test_kite_mcp_binds_its_launch_project_over_stdio(home, demo, other, b
         found = await client.call_tool("recall", {"query": "beacon"})
     (note,) = _json(found)["notes"]
     assert (note["by"], note["project"]) == ("codex", "demo")
+
+
+@pytest.mark.parametrize("mode", ["auto", "legacy"])
+async def test_malformed_note_values_stay_out_of_errors_logs_and_storage(
+    open_as, mode, caplog, capsys, home
+):
+    marker = "juniper-B472"
+    value = f"Password: {marker}"
+    async with Client(create_server(open_as()), mode=mode) as client:
+        for note in ({"source": value}, {"text": [value]}, {"text": "Build.", value: True}):
+            result = await client.call_tool("remember", {"notes": [note]})
+            assert result.is_error and marker not in result.model_dump_json()
+            assert "notes.0" in result.content[0].text
+    assert marker not in caplog.text and marker not in str(capsys.readouterr())
+    assert_absent_from_files(home, marker)

@@ -6,21 +6,69 @@ import hashlib
 import os
 import re
 import subprocess
+import unicodedata
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 # ${workspaceFolder}, ${env:NAME}, ${COPILOT_SESSION_CWD} and the like, left as written.
 PLACEHOLDER = re.compile(r"\$\{[^{}]*\}")
 
 
+def _fold_name(name: str) -> str:
+    return unicodedata.normalize("NFD", name).casefold()
+
+
+def _same_entry(left: Path, right: Path) -> bool:
+    if str(left) == str(right):
+        return True
+    if _fold_name(left.name) != _fold_name(right.name):
+        return False
+    try:
+        return os.path.samestat(left.lstat(), right.lstat())
+    except OSError:
+        return False
+
+
+def disk_spelling(path: Path) -> Path:
+    """Use on-disk names where possible, preserving exact matches between hard links."""
+    result = Path(path.anchor)
+    parts = path.parts[1:] if path.anchor else path.parts
+    for part in parts:
+        try:
+            names = os.listdir(result)
+            if part not in names:
+                # Case and Unicode aliases must also identify the same file.
+                folded = _fold_name(part)
+                for name in names:
+                    if _fold_name(name) == folded and _same_entry(result / part, result / name):
+                        part = name
+                        break
+        except OSError:
+            # The path can still be usable without permission to list its parent.
+            pass
+        result /= part
+    return result
+
+
+def _project_id(root: Path) -> str:
+    return hashlib.sha256(str(root).encode("utf-8")).hexdigest()[:12]
+
+
 @dataclass(frozen=True)
 class Project:
     root: Path
+    ids: frozenset[str] = field(init=False, compare=False, repr=False)
+
+    def __post_init__(self) -> None:
+        # Notes and grants may use either spelling of this path.
+        supplied = _project_id(self.root)
+        object.__setattr__(self, "root", disk_spelling(self.root))
+        object.__setattr__(self, "ids", frozenset((self.id, supplied)))
 
     @property
     def id(self) -> str:
-        return hashlib.sha256(str(self.root).encode("utf-8")).hexdigest()[:12]
+        return _project_id(self.root)
 
     @property
     def name(self) -> str:
@@ -59,7 +107,7 @@ def find_project(directory: str | os.PathLike[str], home: Path | None = None) ->
         return None
     root = start
     for folder in (start, *start.parents):
-        if folder == home:
+        if _same_entry(folder, home):
             break
         marker = folder / ".git"
         if marker.is_dir():
@@ -68,7 +116,7 @@ def find_project(directory: str | os.PathLike[str], home: Path | None = None) ->
         if marker.is_file():
             root = _main_worktree(marker) or folder
             break
-    return None if root in (home, Path(root.anchor)) else Project(root)
+    return None if _same_entry(root, home) or root == Path(root.anchor) else Project(root)
 
 
 def _main_worktree(marker: Path) -> Path | None:

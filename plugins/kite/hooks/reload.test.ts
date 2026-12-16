@@ -29,19 +29,16 @@ test('the host can provide the transcript path after the first load', async () =
   expect(__taskTest.view()?.sources[0]?.items[0]?.title).toBe('Fictional workshop')
 })
 
-test('a startup check before the transcript exists recovers its meeting on the next live prompt', async (_, on) => {
+test('a startup check before the transcript exists recovers its meeting on the next live prompt', async () => {
   __taskTest.reset()
   queueTest.reset()
-  const clock = mock.clock(on, { now: NOW })
   const fake = fakeDollar({})
   await runTaskLoad(fake.$)
   expect(__taskTest.view()?.status).toBe('empty')
 
   fake.held.set(LIVE, { text: meeting, mtimeMs: NOW })
   noteMessage(fake.$, 'Review the workshop')
-  await Promise.resolve()
-  await queueTest.draining()
-  await clock.settle()
+  await fake.waitForTask(task => task.items > 0)
   expect(__taskTest.view()?.sources[0]?.items.map(item => item.title)).toEqual(['Fictional workshop'])
 })
 
@@ -70,7 +67,7 @@ test('opening an old session reads it back with no tool call: a client attaching
 
   fake.held.set(LIVE, { text: meeting, mtimeMs: NOW })
   ensureTaskLoaded(fake.$)
-  await clock.settle()
+  await fake.waitForTask(task => task.items > 0)
   expect(__taskTest.view()?.sources[0]?.items.map(item => item.title)).toEqual(['Fictional workshop'])
   // Done: asking again reads nothing more.
   ensureTaskLoaded(fake.$)

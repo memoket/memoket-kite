@@ -1,7 +1,7 @@
 {
   "$schema": "./policy.schema.json",
   "profile": "kite-default",
-  "version": "0.1",
+  "version": "0.2",
   "classes": {
     "secret": {
       "tier": "never",
@@ -1259,18 +1259,19 @@
         "then": "withhold"
       },
       {
+        "id": "kite.read.own",
+        "if": {
+          "own": true,
+          "place": "same-project"
+        },
+        "then": "share"
+      },
+      {
         "id": "kite.read.sensitive",
         "if": {
           "tier": "ask"
         },
-        "then": "summary"
-      },
-      {
-        "id": "kite.read.others-words",
-        "if": {
-          "speaker": "other"
-        },
-        "then": "summary"
+        "then": "ask"
       },
       {
         "id": "kite.read.default",

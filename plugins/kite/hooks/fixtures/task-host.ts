@@ -1,3 +1,5 @@
+import type { TaskMeta } from '../../types'
+import { observation } from './capture'
 import { HOME, NOW, PROJECT, REPO } from './transcripts'
 import type { FakeFile } from './transcripts'
 
@@ -12,6 +14,7 @@ export function toBase64(bytes: Uint8Array): string {
 
 /** The `$` the load takes, from memory: files, the session, the clock, state, the tool list. */
 export function fakeDollar(files: Record<string, FakeFile>, listTools?: () => Promise<{ name: string; description: string; mcp: boolean }[]>) {
+  const task = observation<TaskMeta>()
   const w = { held: new Map(Object.entries(files)) }
   const state = new Map<string, { value: unknown; version: number }>()
   const keyOf = (ref: { plugin: string; key: string; id?: string }): string => `${ref.plugin}/${ref.key}/${ref.id ?? ''}`
@@ -71,9 +74,10 @@ export function fakeDollar(files: Record<string, FakeFile>, listTools?: () => Pr
         const held = state.get(keyOf(ref)) ?? { value: undefined, version: 0 }
         if (options?.ifVersion !== undefined && options.ifVersion !== held.version) return { isSet: false, version: held.version }
         state.set(keyOf(ref), { value, version: held.version + 1 })
+        if (ref.key === 'task') task.publish((value as { value: TaskMeta }).value)
         return { isSet: true, version: held.version + 1 }
       },
     },
   }
-  return { $: $ as never, held: w.held, state }
+  return { $: $ as never, held: w.held, state, waitForTask: task.waitFor }
 }

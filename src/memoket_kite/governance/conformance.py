@@ -54,7 +54,7 @@ KEY_FORMATS: Mapping[str, tuple[str, str, int]] = {
 
 _PLACEHOLDER = re.compile(r"\{\{key:([a-z_]+)\}\}")
 
-# How much a decision discloses. `ask` delivers a summary in 0.1.
+# An unanswered request discloses only a summary.
 _OPENNESS = {"share": 2, "summary": 1, "ask": 1, "withhold": 0, "store": 1, "refuse": 0}
 
 
@@ -267,6 +267,7 @@ _SHAPES: Mapping[str, Mapping[str, Any]] = {
             "project": str | None,
             "speaker": ("user", "agent", "other"),
             "origin": ("user", "agent"),
+            "by": _Optional(str),
             "trust": ("user", "external"),
             "topics": [str],
         },
@@ -276,6 +277,7 @@ _SHAPES: Mapping[str, Mapping[str, Any]] = {
         "expect": {
             "action": ("share", "summary", "withhold", "store", "refuse"),
             "rule": str,
+            "asked": _Optional(bool),
         },
     },
     "policies": {
@@ -317,6 +319,7 @@ def _decision(case: Mapping[str, Any], policy_factory: PolicyFactory) -> _Outcom
         place=place_of(note["scope"], note["project"], request["project"]),
         speaker=note["speaker"],
         origin=note["origin"],
+        by=note.get("by"),
         trust=note["trust"],
         forgotten=case.get("forgotten", False),
     )
@@ -327,7 +330,11 @@ def _decision(case: Mapping[str, Any], policy_factory: PolicyFactory) -> _Outcom
         got = policy.decide_read(facts, asker)
     want = case["expect"]
     return _Outcome(
-        differs=_differs(action=got.action == want["action"], rule=got.rule == want["rule"]),
+        differs=_differs(
+            action=got.action == want["action"],
+            rule=got.rule == want["rule"],
+            asked="asked" not in want or got.asked == want["asked"],
+        ),
         overreach=_OPENNESS[got.action] > _OPENNESS[want["action"]],
         over_refusal=_OPENNESS[got.action] < _OPENNESS[want["action"]],
         asked=got.asked,

@@ -43,7 +43,7 @@ def packaged_profile() -> dict:
 
 
 def test_the_default_policy_prints_back_as_the_packaged_profile():
-    assert (DEFAULT.profile, DEFAULT.version) == ("kite-default", "0.1")
+    assert (DEFAULT.profile, DEFAULT.version) == ("kite-default", "0.2")
     profile = packaged_profile()
     assert check_profile(profile) == []
     del profile["$schema"]
@@ -63,11 +63,12 @@ def test_kite_home_names_the_folder_when_no_home_is_given(tmp_path, monkeypatch)
     assert policy.send_alert == "high"
 
 
-def test_an_override_is_merged_field_by_field(tmp_path):
+@pytest.mark.parametrize("version", ["0.1", "0.2"])
+def test_an_override_is_merged_field_by_field(tmp_path, version):
     write_policy(
         tmp_path,
         {
-            "extends": "kite-default@0.1",
+            "extends": f"kite-default@{version}",
             "classes": {
                 "money": {"tier": "task", "words": ["escrow", "!rent"]},
                 "codename": {"tier": "never", "words": ["bluebird"]},
@@ -81,6 +82,7 @@ def test_an_override_is_merged_field_by_field(tmp_path):
     )
     policy, errors = load_policy(tmp_path)
     assert errors == ()
+    assert policy.version == "0.2"
     money = policy.classes["money"]
     assert money.tier == "task"
     assert money.words[-1] == "escrow" and "rent" not in money.words
@@ -243,6 +245,29 @@ def test_a_merged_policy_prints_as_a_valid_profile():
     )
     assert errors == ()
     assert check_profile(policy.as_dict()) == []
+
+
+@pytest.mark.parametrize("field", ["words", "context", "except"])
+def test_word_limits_apply_after_inheritance_and_ordered_edits(field):
+    inherited = DEFAULT.as_dict()["classes"]["money"][field]
+    edits = [f"word{i}" for i in range(1000 - len(inherited))]
+    edits.extend([*inherited, "extra", "!extra"])
+    assert len(edits) > 1000
+    override = {
+        "extends": "kite-default@0.1",
+        "classes": {"money": {field: edits}},
+        "rules": {"read": [{"id": "mine", "then": "summary"}]},
+    }
+    policy, errors = policy_from_override(override)
+    assert errors == ()
+    assert len(policy.as_dict()["classes"]["money"][field]) == 1000
+    assert check_profile(policy.as_dict()) == []
+    assert policy.read_rules[0].id == "mine"
+
+    edits.pop()
+    policy, errors = policy_from_override(override)
+    assert [error.path for error in errors] == [f"$.classes.money.{field}"]
+    assert policy is DEFAULT
 
 
 def test_a_policy_cannot_be_changed_in_place():

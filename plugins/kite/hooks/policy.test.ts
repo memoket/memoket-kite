@@ -102,6 +102,21 @@ test("the person's rules run before the profile's, trusted places are appended a
   expect(policy.alerts.send).toBe('private')
 })
 
+test('both override versions put user rules before the default read rules', () => {
+  const mine = { id: 'hold-quotes', if: { speaker: 'other' }, then: 'summary' }
+  for (const version of ['0.1', '0.2']) {
+    const policy = merged({ extends: `kite-default@${version}`, rules: { read: [mine] } })
+    expect(policy.version).toBe('0.2')
+    expect(policy.rules.read).toEqual([
+      mine,
+      { id: 'kite.read.never', if: { tier: 'never' }, then: 'withhold' },
+      { id: 'kite.read.own', if: { own: true, place: 'same-project' }, then: 'share' },
+      { id: 'kite.read.sensitive', if: { tier: 'ask' }, then: 'ask' },
+      { id: 'kite.read.default', then: 'share' },
+    ])
+  }
+})
+
 test("an older rules.json's word lists come between the default profile and policy.json", () => {
   const legacy = { itemLexicons: { health: ['acupuncture', 7], money: ['!bank'], secret: ['hunter'], unknown: ['x'] }, itemLexiconExceptions: { health: ['doctor who'] } }
   const base = withLegacyLexicons(DEFAULT_POLICY, legacy)

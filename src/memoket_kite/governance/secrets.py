@@ -13,9 +13,9 @@ from memoket_kite.governance.values import SQL_INSERT as _SQL_INSERT
 from memoket_kite.governance.values import (
     TEST_CONTEXT,
     VALUE_CHARS,
-    bip39_run,
+    bip39_spans,
     bip39_words,
-    card_numbers,
+    card_matches,
     phrase_words,
     published_card_spans,
 )
@@ -122,28 +122,64 @@ def _random_after(prefix_length: int) -> Callable[[str], bool]:
     return lambda key: looks_random(key[prefix_length:], key)
 
 
+_Span = tuple[int, int, str]
+
 _FORMATS = (
-    (_bounded(r"sk-ant-[A-Za-z0-9_-]{32,}"), _anthropic),
-    (_bounded(r"sk-or-v1-[0-9a-f]{64}"), _random_after(9)),
+    ("anthropic", _bounded(r"sk-ant-[A-Za-z0-9_-]{32,}"), _anthropic),
+    ("openrouter", _bounded(r"sk-or-v1-[0-9a-f]{64}"), _random_after(9)),
     (
+        "openai",
         _bounded(r"sk-(?!ant-)(?:proj-|svcacct-|admin-|None-)?[A-Za-z0-9_-]{20,}"),
         _openai,
     ),
-    (_bounded(r"(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36,}"), _random_after(4)),
-    (_bounded(r"github_pat_[A-Za-z0-9_]{60,}"), _random_after(11)),
-    (_bounded(r"(?:AKIA|ASIA)[A-Z0-9]{16}"), _aws),
-    (_bounded(r"xox[abposr]-[A-Za-z0-9-]{10,}"), _slack),
-    (_bounded(r"AIza[0-9A-Za-z_-]{35}"), _random_after(4)),
-    (_bounded(r"(?:sk|rk)_live_[0-9A-Za-z]{24,}"), _random_after(8)),
+    ("github", _bounded(r"(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36,}"), _random_after(4)),
+    ("github", _bounded(r"github_pat_[A-Za-z0-9_]{60,}"), _random_after(11)),
+    ("aws", _bounded(r"(?:AKIA|ASIA)[A-Z0-9]{16}"), _aws),
+    ("slack", _bounded(r"xox[abposr]-[A-Za-z0-9-]{10,}"), _slack),
+    ("google", _bounded(r"AIza[0-9A-Za-z_-]{35}"), _random_after(4)),
+    ("stripe", _bounded(r"(?:sk|rk)_live_[0-9A-Za-z]{24,}"), _random_after(8)),
     (
+        "slack-webhook",
         re.compile(
             r"(https://hooks\.slack\.com/(?:services|workflows|triggers)/[A-Za-z0-9_/-]{20,})"
         ),
         _slack_webhook,
     ),
-    (_bounded(r"glpat-[A-Za-z0-9_-]{20,}"), _random_after(6)),
-    (_bounded(r"npm_[A-Za-z0-9]{36}"), _random_after(4)),
+    ("gitlab", _bounded(r"glpat-[A-Za-z0-9_-]{20,}"), _random_after(6)),
+    ("npm", _bounded(r"npm_[A-Za-z0-9]{36}"), _random_after(4)),
 )
+
+# Only a complete keychain reference is safe to ignore. Attached text can contain a secret.
+_KEYCHAIN_KINDS = {kind for kind, _, _ in _FORMATS} | {
+    "password",
+    "token",
+    "pin",
+    "card-code",
+    "card",
+    "private-key",
+    "security-answer",
+    "seed-phrase",
+}
+_KEYCHAIN_MARKER = re.compile(
+    r"\[secret [A-Za-z0-9][A-Za-z0-9._-]{0,63}-(?:"
+    + "|".join(sorted(_KEYCHAIN_KINDS))
+    + r")-[0-9a-f]{4} in the system keychain\]"
+)
+_MARKER_END = re.compile(rf"""[.,;:!?)\]}}"'\u201d\u2019\u3001\u3002]*(?:{SPACE}|\Z)""")
+_MARKER_SUFFIX = re.compile(rf"[^{SPACE_CHARS}]+")
+
+
+def _unquoted_password(view: str, at: int, value: str) -> _Span | None:
+    """Do not mistake the first word of a reference for a password."""
+    marker = _KEYCHAIN_MARKER.match(view, at)
+    if marker:
+        if _MARKER_END.match(view, marker.end()):
+            return None
+        suffix = _MARKER_SUFFIX.match(view, marker.end())
+        if suffix:
+            return at, suffix.end(), "password"
+    return at, at + len(value), "password"
+
 
 _KEY_BLOCK_HEADER = re.compile(r"-----BEGIN ((?:[A-Z0-9]+ )*)PRIVATE KEY( BLOCK)?-----")
 _BASE64 = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=")
@@ -181,16 +217,22 @@ def _key_block_spans(text: str) -> Iterator[tuple[int, int]]:
                 yield first, end
 
 
+def _format_spans(view: str) -> Iterator[_Span]:
+    for start, end in _key_block_spans(view):
+        yield start, end, "private-key"
+    for kind, pattern, accepts in _FORMATS:
+        for match in pattern.finditer(view):
+            if accepts(match.group(1)):
+                yield match.start(1), match.end(1), kind
+
+
 def find_secrets(text: str) -> list[str]:
     """Return distinct keys in reading order. Prefer the longest match at each start."""
     view = utf16_view(text)
-    spans = list(_key_block_spans(view))
-    for pattern, accepts in _FORMATS:
-        spans.extend(match.span(1) for match in pattern.finditer(view) if accepts(match.group(1)))
-
+    spans = _format_spans(view)
     keys = {}
     last_end = 0
-    for start, end in sorted(spans, key=lambda span: (span[0], -span[1])):
+    for start, end, _ in sorted(spans, key=lambda span: (span[0], -span[1])):
         if start >= last_end:
             keys[from_utf16_view(view[start:end])] = None
             last_end = end
@@ -279,41 +321,56 @@ def _has_strong_part(snake: str) -> bool:
     return False
 
 
-def _assignments(view: str) -> Iterator[tuple[str, str, bool]]:
+def _assignments(view: str) -> Iterator[re.Match[str]]:
     """Each name and the value `view` gives it, in every assignment shape the Console reads."""
     for pattern in _ASSIGNMENTS:
-        for match in pattern.finditer(view):
-            yield match["name"], match["value"], pattern is _ASSIGNMENTS[1]
+        yield from pattern.finditer(view)
     for match in _BARE_ASSIGNMENT.finditer(view):
         value = match["value"]
         if _MEMBER_ACCESS.match(value) and not re.search("[0-9]", value):
             continue
-        yield match["name"], value, False
+        yield match
+
+
+def _is_reference(value: str) -> bool:
+    return bool(
+        _PLACEHOLDER.search(value)
+        or _ENV_REFERENCE.fullmatch(value)
+        or _KEYCHAIN_MARKER.fullmatch(value)
+    )
+
+
+def _assignment_spans(view: str, *, note: bool) -> Iterator[tuple[int, int, str, bool]]:
+    """Keep source offsets even when an assignment holds escaped JSON."""
+    for match in _assignments(view):
+        name, raw = match["name"], match["value"]
+        value = js_trim(raw)
+        snake = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", name).lower()
+        if len(value) < 4 or _NOT_A_VALUE.fullmatch(value) or not _SECRET_NAME.search(snake):
+            continue
+        if note and _is_reference(value):
+            continue
+        if not note or _has_strong_part(snake) or (looks_random(value) and _kinds(value) >= 2):
+            start = match.start("value") + raw.index(value)
+            yield start, start + len(value), name, match.re is _ASSIGNMENTS[1]
+    for match in _AUTHORIZATION.finditer(view):
+        if not _NOT_A_VALUE.fullmatch(match[1]):
+            yield match.start(1), match.end(1), "Authorization", False
+    for match in _USERINFO.finditer(view):
+        yield match.start(1), match.end(1), "password", False
 
 
 def assigned_values(text: str, *, note: bool) -> Iterator[tuple[str, str]]:
     """Yield each credential name and its full value using the Console's assignment rules."""
     view = utf16_view(text)
-    for name, raw, quoted_json in _assignments(view):
-        value = js_trim(raw)
-        snake = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", name).lower()
-        if len(value) < 4 or _NOT_A_VALUE.fullmatch(value) or not _SECRET_NAME.search(snake):
-            continue
-        if note and (_PLACEHOLDER.search(value) or _ENV_REFERENCE.fullmatch(value)):
-            continue
-        if not note or _has_strong_part(snake) or (looks_random(value) and _kinds(value) >= 2):
-            value = from_utf16_view(value)
-            if quoted_json and "\\" in value:
-                try:
-                    value = json.loads('"' + value + '"')
-                except ValueError:
-                    pass  # Incomplete JSON can still contain an actual credential.
-            yield name, value
-    for match in _AUTHORIZATION.finditer(view):
-        if not _NOT_A_VALUE.fullmatch(match[1]):
-            yield "Authorization", from_utf16_view(match[1])
-    for match in _USERINFO.finditer(view):
-        yield "password", from_utf16_view(match[1])
+    for start, end, name, quoted_json in _assignment_spans(view, note=note):
+        value = from_utf16_view(view[start:end])
+        if quoted_json and "\\" in value:
+            try:
+                value = json.loads('"' + value + '"')
+            except ValueError:
+                pass  # Incomplete JSON can still contain an actual credential.
+        yield name, value
 
 
 def has_assigned_value(text: str) -> bool:
@@ -364,11 +421,7 @@ def _proves_password(value: str, *, quoted: bool) -> bool:
     """Whether the value after a password word in prose is more than an ordinary word."""
     if not 4 <= len(value) <= 400:
         return False
-    if (
-        _NOT_A_VALUE.fullmatch(value)
-        or _PLACEHOLDER.search(value)
-        or _ENV_REFERENCE.fullmatch(value)
-    ):
+    if _NOT_A_VALUE.fullmatch(value) or _is_reference(value):
         return False
     if quoted:
         return True
@@ -384,43 +437,32 @@ def _proves_password(value: str, *, quoted: bool) -> bool:
     )
 
 
-def _said_password(view: str, at: int) -> bool:
-    """Check the quoted or unquoted password after a separator."""
-    match = _SAID_VALUE.match(view, at)
-    if match is None:
-        return False
-    if match[2] is not None:
-        value = js_trim(match[2])
-        return not (match[1] == "`" and _ENV_NAME.fullmatch(value)) and _proves_password(
-            value, quoted=True
-        )
-    # A sentence's own full stop is not part of the value: "is stored." stays a plain word.
-    value = match[3].rstrip(_SENTENCE_END)
-    if not _CLAUSE_END.match(view, match.start(3) + len(value)):
-        return False
-    return _proves_password(value, quoted=False)
+def _password_span(view: str, match: re.Match[str], group: int, kind: str) -> _Span | None:
+    """Return the password span using `group` as the opening quote capture."""
+    if match[group] is not None:
+        raw = match[group + 1]
+        value = js_trim(raw)
+        if match[group] == "`" and _ENV_NAME.fullmatch(value):
+            return None
+        if _proves_password(value, quoted=True):
+            start = match.start(group + 1) + raw.index(value)
+            return start, start + len(value), kind
+    else:
+        value = match[group + 2].rstrip(_SENTENCE_END)
+        start = match.start(group + 2)
+        if _CLAUSE_END.match(view, start + len(value)) and _proves_password(value, quoted=False):
+            return start, start + len(value), kind
+    return None
 
 
-def _holds_prose_password(view: str) -> bool:
-    """Whether a password word in the UTF-16 view is followed by a value that counts."""
+def _prose_spans(view: str) -> Iterator[_Span]:
     for match in _PROSE_PASSWORD.finditer(view):
         # Lowercase pin is the version pin of code notes; the personal number is written PIN.
         if match[1].lower() == "pin" and match[1] != "PIN":
             continue
-        if match[3] is not None:
-            value = js_trim(match[3])
-            if match[2] == "`" and _ENV_NAME.fullmatch(value):
-                continue
-            if _proves_password(value, quoted=True):
-                return True
-            continue
-        # A sentence's own full stop is not part of the value: "is stored." stays a plain word.
-        value = match[4].rstrip(_SENTENCE_END)
-        if not _CLAUSE_END.match(view, match.start(4) + len(value)):
-            continue
-        if _proves_password(value, quoted=False):
-            return True
-    return False
+        kind = "pin" if match[1] == "PIN" else "password"
+        if span := _password_span(view, match, 2, kind):
+            yield span
 
 
 _LABEL_PASSWORD = re.compile(
@@ -686,95 +728,120 @@ def _is_mixed(value: str) -> bool:
     )
 
 
-def _digits(view: str, at: int, explicit: bool, pattern: re.Pattern[str]) -> bool:
+def _digits(
+    view: str, at: int, explicit: bool, pattern: re.Pattern[str], kind: str
+) -> _Span | None:
     """Reject all-zero codes and years without an explicit separator."""
     found = pattern.match(view, at)
-    if found is None:
-        return False
-    if not re.search("[1-9]", found.group()):
-        return False
-    return explicit or not _YEAR.fullmatch(found.group())
+    if found is None or not re.search("[1-9]", found.group()):
+        return None
+    if not explicit and _YEAR.fullmatch(found.group()):
+        return None
+    return at, found.end(), kind
 
 
-def _password_after(view: str, label: str, end: int) -> bool:
-    """Whether a password label that ends at `end` is followed by a password."""
+def _said_password(view: str, at: int) -> _Span | None:
+    match = _SAID_VALUE.match(view, at)
+    return _password_span(view, match, 1, "password") if match else None
+
+
+def _password_after(view: str, label: str, end: int) -> _Span | None:
     at, explicit = _after_label(view, end)
-    if _digits(view, at, explicit, _CREDENTIAL_DIGITS):
-        return True
+    if digits := _digits(view, at, explicit, _CREDENTIAL_DIGITS, "password"):
+        return digits
     if label[0] >= "\u3000" or not explicit:
         found = _token_at(view, at)
         if not found or _ordinary(found[0]):
-            return False
+            return None
         value, spaced = found
         # Only a CJK label with a separator can introduce a plain word.
         if not explicit and _DESCRIBED.search(value):
-            return False
-        return (explicit and not spaced) or _is_mixed(value)
+            return None
+        if (not explicit or spaced) and not _is_mixed(value):
+            return None
+        return at, at + len(value), "password"
     # A path after `pwd` is likely shell output.
     if label.lower() == "pwd" and view[at : at + 1] in ("/", "~", "."):
-        return False
+        return None
     # The separator can consume the opening quote.
     if view[at - 1 : at] in ("\x22", "\x27", "`"):
         at -= 1
     return _said_password(view, at)
 
 
-def _answer(view: str, at: int, explicit: bool) -> bool:
+def _answer(view: str, at: int, explicit: bool) -> _Span | None:
     """Match a short security answer at the end of a clause."""
     found = _ANSWER_VALUE.match(view, at)
     if found is None:
-        return False
+        return None
     if not (_CREDENTIAL_END.match(view, found.end()) or _SPACED_END.match(view, found.end())):
-        return False
+        return None
     words = found.group()
     if words[0] >= "\u3000":
-        return words[0] not in _NOT_AN_ANSWER_CJK and not _NOT_AN_ANSWER_CJK_WORDS.match(words)
-    if not explicit and not ("A" <= words[0] <= "Z"):
-        return False
-    parts = words.lower().split()
-    return not any(part in _NOT_AN_ANSWER for part in parts) and not _PLACEHOLDER.search(words)
+        if words[0] in _NOT_AN_ANSWER_CJK or _NOT_AN_ANSWER_CJK_WORDS.match(words):
+            return None
+    else:
+        if not explicit and not ("A" <= words[0] <= "Z"):
+            return None
+        if any(part in _NOT_AN_ANSWER for part in words.lower().split()) or _PLACEHOLDER.search(
+            words
+        ):
+            return None
+    return at, found.end(), "security-answer"
 
 
-def _seed_phrase(view: str, at: int) -> bool:
-    """Check for twelve labeled seed words with at most one unfamiliar English word."""
+def _seed_phrase(view: str, at: int, previous_end: int) -> _Span | None:
+    """Check the first twelve words and include the rest of the same phrase."""
     words = bip39_words()
-    misses = 0
     found: list[str] = []
-    for count in range(12):
+    misses = 0
+    first = end = at
+    while True:
         gap = _PHRASE_GAP.match(view, at)
         if gap:
             at = gap.end()
-        elif count:
-            return False
+        elif found:
+            break
         word = _PHRASE_WORD.match(view, at)
         if word is None:
-            return False
+            break
         text = word.group().lower()
         if text[0] < "\u4e00" and text not in words:
             misses += 1
-            if misses > 1:
-                return False
+            if misses > 1 or len(found) >= 12:
+                break
+        if not found:
+            first = at
         found.append(text)
-        at = word.end()
-    return phrase_words(found, labeled=True)
+        at = end = word.end()
+        if len(found) == 12:
+            if not phrase_words(found, labeled=True):
+                return None
+            # Nested labels can share a long phrase. Reuse its end to avoid a second scan.
+            if end <= previous_end:
+                end = previous_end
+                break
+    return (first, end, "seed-phrase") if len(found) >= 12 else None
 
 
-def _login_pair(view: str, at: int) -> bool:
+def _login_pair(view: str, at: int) -> _Span | None:
     """Check the password in a username and password pair."""
     pair = _LOGIN_PAIR.match(view, at)
     if pair is None or pair.group(1).lower() in _HTTP_METHOD:
-        return False
+        return None
     value = pair.group(2).rstrip(_VALUE_END)
     if len(value) < 4 or "/" in value:
-        return False
+        return None
     # Exclude host and port pairs.
     if view[pair.end(1) : pair.end(1) + 1] == ":" and value.isdigit():
-        return False
+        return None
     if _ordinary(value) or _DESCRIBED.search(value):
-        return False
+        return None
     if _PROTOCOL_NAME.fullmatch(value) or _VERSIONED_WORD.fullmatch(value):
-        return False
-    return bool(re.search("[0-9]", value) or _SYMBOL.search(value))
+        return None
+    if re.search("[0-9]", value) or _SYMBOL.search(value):
+        return _unquoted_password(view, pair.start(2), value)
+    return None
 
 
 _LABELS = (
@@ -793,7 +860,9 @@ _LABELS = (
 _NEEDS_DIGIT = frozenset({"digits", "said digits", "card code", "codes", "totp"})
 
 
-def _value_after(kind: str, view: str, label: str, end: int, test_cards: bool) -> bool:
+def _value_after(
+    kind: str, view: str, label: str, end: int, test_cards: bool, previous_end: int = 0
+) -> _Span | None:
     """Match a credential using the format expected for its label."""
     if kind == "password":
         return _password_after(view, label, end)
@@ -801,27 +870,32 @@ def _value_after(kind: str, view: str, label: str, end: int, test_cards: bool) -
     if kind == "digits":
         # `Pin #2024` can refer to an issue.
         if label in ("pin", "Pin") and view[end:at].strip(" \t") == "#":
-            return False
-        return _digits(view, at, explicit, _CREDENTIAL_DIGITS)
+            return None
+        return _digits(view, at, explicit, _CREDENTIAL_DIGITS, "pin")
     if kind == "said digits":
-        return explicit and _digits(view, at, True, _CREDENTIAL_DIGITS)
-    if kind == "card code":
-        return not test_cards and _digits(view, at, explicit, _CARD_CODE_DIGITS)
+        return _digits(view, at, True, _CREDENTIAL_DIGITS, "pin") if explicit else None
+    if kind == "card code" and not test_cards:
+        return _digits(view, at, explicit, _CARD_CODE_DIGITS, "card-code")
     if kind == "answer":
         return _answer(view, at, explicit)
     if kind == "phrase":
-        return _seed_phrase(view, at)
+        return _seed_phrase(view, at, previous_end)
     if kind == "key":
-        return bool(_KEY_HEX.match(view, at) or _KEY_BYTES.match(view, at))
+        if key := _KEY_HEX.match(view, at) or _KEY_BYTES.match(view, at):
+            return at, key.end(), "private-key"
     if kind == "login":
         return _login_pair(view, at)
-    if kind == "user pass":
-        return explicit and _said_password(view, at)
+    if kind == "user pass" and explicit:
+        return _said_password(view, at)
     if kind == "codes":
         found = _CODE_LIST.match(view, at)
-        return found is not None and (explicit or not _YEAR.fullmatch(found.group()))
-    found = _BASE32.match(view, at)
-    return found is not None and re.search("[2-7]", found.group()) is not None
+        if found is not None and (explicit or not _YEAR.fullmatch(found.group())):
+            return at, found.end(), "pin"
+    if kind == "totp":
+        found = _BASE32.match(view, at)
+        if found is not None and re.search("[2-7]", found.group()):
+            return at, found.end(), "token"
+    return None
 
 
 def _label_of(words: str) -> tuple[str, str] | None:
@@ -833,8 +907,8 @@ def _label_of(words: str) -> tuple[str, str] | None:
     return None
 
 
-def _holds_question_answer(view: str) -> bool:
-    """Whether a security question is followed in its line by an answer label and an answer."""
+def _question_answers(view: str) -> Iterator[_Span]:
+    """Yield answers on the same line as a security question."""
     for question in _LABEL_QUESTION.finditer(view):
         start = question.end()
         stop = min(start + 160, len(view))
@@ -844,9 +918,8 @@ def _holds_question_answer(view: str) -> bool:
         for answer in _ANSWER_AFTER.finditer(view[start : stop + 40]):
             if answer.start() >= stop - start:
                 break
-            if _answer(view, *_after_label(view, start + answer.end())):
-                return True
-    return False
+            if span := _answer(view, *_after_label(view, start + answer.end())):
+                yield span
 
 
 def _cell_words(cell: str) -> str:
@@ -855,16 +928,26 @@ def _cell_words(cell: str) -> str:
     return _CAMEL_PARTS.sub(r"\1 \2", name).replace("_", " ")
 
 
-def _cell_value(kind: str, label: str, cell: str, test_cards: bool) -> bool:
-    """Whether a table cell holds a value of a label's kind, read as if `: ` came first."""
+def _cells(line: str, mark: str, start: int = 0) -> Iterator[tuple[int, str]]:
+    """Keep each cell's offset in the original field."""
+    for cell in line.split(mark):
+        yield start, cell
+        start += len(cell) + 1
+
+
+def _cell_value(kind: str, label: str, start: int, cell: str, test_cards: bool) -> _Span | None:
+    """Read a cell after a synthetic separator and map it back to the source."""
     value = js_trim(cell).strip("\x22\x27`")
-    return bool(value) and _value_after(kind, ": " + value, label, 0, test_cards)
+    if value and (span := _value_after(kind, ": " + value, label, 0, test_cards)):
+        offset = start + cell.index(value) - 2
+        return offset + span[0], offset + span[1], span[2]
+    return None
 
 
-def _holds_table_value(view: str, test_cards: bool, has_digit: bool) -> bool:
-    """Check credentials under Markdown, CSV, TSV and SQL column names."""
-    lines = view.split("\n")
-    for at, line in enumerate(lines):
+def _table_spans(view: str, test_cards: bool, has_digit: bool) -> Iterator[_Span]:
+    """Read credentials under Markdown, CSV, TSV and SQL column names."""
+    lines = list(_cells(view, "\n"))
+    for at, (_, line) in enumerate(lines):
         for mark in ("|", "\t", ","):
             if mark not in line:
                 continue
@@ -878,26 +961,28 @@ def _holds_table_value(view: str, test_cards: bool, has_digit: bool) -> bool:
                     columns.append((index, found))
             if not columns:
                 continue
-            for row in lines[at + 1 : at + 1 + _TABLE_ROWS]:
+            for start, row in lines[at + 1 : at + 1 + _TABLE_ROWS]:
                 if mark not in row:
                     break
                 if mark == "|" and _MARKDOWN_RULE.fullmatch(row):
                     continue
-                values = row.split(mark)
+                values = list(_cells(row, mark, start))
                 for index, (kind, label) in columns:
-                    if index < len(values) and _cell_value(kind, label, values[index], test_cards):
-                        return True
+                    if index < len(values) and (
+                        span := _cell_value(kind, label, *values[index], test_cards)
+                    ):
+                        yield span
     for insert in _SQL_INSERT.finditer(view):
-        names, values = insert.group(1).split(","), insert.group(2).split(",")
-        for name, value in zip(names[:_TABLE_COLUMNS], values):
+        names = insert.group(1).split(",")
+        values = _cells(insert.group(2), ",", insert.start(2))
+        for name, (start, cell) in zip(names[:_TABLE_COLUMNS], values):
             found = _label_of(_cell_words(name))
-            if found is not None and _cell_value(*found, value, test_cards):
-                return True
-    return False
+            if found and (span := _cell_value(*found, start, cell, test_cards)):
+                yield span
 
 
-def _holds_labeled_value(view: str, has_digit: bool) -> bool:
-    """Check prose, field names and tables for a matching credential."""
+def _labeled_spans(view: str, has_digit: bool) -> Iterator[_Span]:
+    """Yield labeled credentials from prose, field names and tables."""
     test_cards = has_digit and (
         bool(_TEST_CARD_WORDS.search(view))
         or (bool(published_card_spans(view)) and TEST_CONTEXT.search(view) is not None)
@@ -905,40 +990,78 @@ def _holds_labeled_value(view: str, has_digit: bool) -> bool:
     for label, kind in _LABELS:
         if not has_digit and kind in _NEEDS_DIGIT:
             continue
+        previous_end = 0
         for hit in label.finditer(view):
-            if _value_after(kind, view, hit.group(), hit.end(), test_cards):
-                return True
+            if span := _value_after(kind, view, hit.group(), hit.end(), test_cards, previous_end):
+                previous_end = span[1]
+                yield span
+    previous_end = 0
     for name in _CAMEL_NAME.finditer(view):
         found = _label_of(_cell_words(name.group()))
-        if found is not None and _value_after(found[0], view, found[1], name.end(), test_cards):
-            return True
-    return _holds_question_answer(view) or _holds_table_value(view, test_cards, has_digit)
+        if found and (
+            span := _value_after(found[0], view, found[1], name.end(), test_cards, previous_end)
+        ):
+            if found[0] == "phrase":
+                previous_end = span[1]
+            yield span
+    yield from _question_answers(view)
+    yield from _table_spans(view, test_cards, has_digit)
 
 
-def _holds_value_secret(view: str) -> bool:
-    """Check the normalized field for secret values."""
-    view = view.translate(VALUE_CHARS)
-    has_digit = re.search("[0-9]", view) is not None
-    if has_digit and any(card_numbers(view)):
-        return True
-    if any(looks_random(hit.group()) for hit in _WALLET_KEY.finditer(view)):
-        return True
-    if _OTPAUTH.search(view) or _EMPTY_USERINFO.search(view):
-        return True
+def _note_spans(view: str) -> Iterator[_Span]:
+    """Yield secret spans in UTF-16 units with fixed kind names."""
+    yield from _format_spans(view)
+    yield from _prose_spans(view)
+    normalized = view.translate(VALUE_CHARS)
+    has_digit = re.search("[0-9]", normalized) is not None
+    if has_digit:
+        for hit in card_matches(normalized):
+            yield hit.start(), hit.end(), "card"
+    for hit in _WALLET_KEY.finditer(normalized):
+        if looks_random(hit.group()):
+            yield hit.start(), hit.end(), "private-key"
+    for pattern, kind in ((_OTPAUTH, "token"), (_EMPTY_USERINFO, "password")):
+        for hit in pattern.finditer(normalized):
+            yield hit.start(1), hit.end(1), kind
     for pattern in (_PASSWORD_VARIABLE, _MYSQL_PASSWORD):
-        for hit in pattern.finditer(view):
+        for hit in pattern.finditer(normalized):
             value = hit.group(1)
             if not _TECH_TOKEN.fullmatch(value) and _proves_password(value, quoted=False):
-                return True
-    return _holds_labeled_value(view, has_digit) or bip39_run(view)
+                if span := _unquoted_password(normalized, hit.start(1), value):
+                    yield span
+    yield from _labeled_spans(normalized, has_digit)
+    for start, end in bip39_spans(normalized):
+        yield start, end, "seed-phrase"
+    for start, end, name, _ in _assignment_spans(view, note=True):
+        kind = (
+            "password" if _LABEL_PASSWORD.search(name) or name.lower().endswith("pass") else "token"
+        )
+        yield start, end, kind
+
+
+def note_secret_spans(text: str) -> list[tuple[int, int, str]]:
+    """Return each secret's start, exclusive end and kind in the original string.
+
+    Exact matches keep the first kind. Preserve distinct overlaps so callers
+    can reject ambiguous replacements.
+    """
+    view = utf16_view(text)
+    spans: dict[tuple[int, int], str] = {}
+    for start, end, kind in _note_spans(view):
+        spans.setdefault((start, end), kind)
+    if len(view) == len(text):
+        return [(start, end, spans[start, end]) for start, end in sorted(spans)]
+
+    # A non-BMP character occupies two UTF-16 positions.
+    offsets = []
+    for index, char in enumerate(text):
+        offsets.append(index)
+        if ord(char) > 0xFFFF:
+            offsets.append(index)
+    offsets.append(len(text))
+    return [(offsets[start], offsets[end], spans[start, end]) for start, end in sorted(spans)]
 
 
 def holds_note_secret(text: str) -> bool:
     """Check for credentials in note text, including prose and tables."""
-    view = utf16_view(text)
-    return (
-        bool(find_secrets(text))
-        or _holds_prose_password(view)
-        or any(assigned_values(text, note=True))
-        or _holds_value_secret(view)
-    )
+    return any(_note_spans(utf16_view(text)))

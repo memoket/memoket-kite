@@ -353,6 +353,20 @@ export function hasAssignedValue(text: string, rules: Rules = RULES): boolean {
 
 const ENV_REFERENCE = /^(?:process\.env\.[A-Za-z_$][A-Za-z0-9_$]*|os\.environ\[[^\]]+\]|env\.[A-Za-z_][A-Za-z0-9_]*|\$\{[A-Za-z_][A-Za-z0-9_]*\}|\$[A-Za-z_][A-Za-z0-9_]*)$/
 
+// Ignore only complete references. Attached text can contain a secret.
+const KEYCHAIN_MARKER = /\[secret [A-Za-z0-9][A-Za-z0-9._-]{0,63}-(?:anthropic|aws|card|card-code|github|gitlab|google|npm|openai|openrouter|password|pin|private-key|security-answer|seed-phrase|slack|slack-webhook|stripe|token)-[0-9a-f]{4} in the system keychain\]/y
+
+function isReference(value: string): boolean {
+  return PLACEHOLDER.test(value) || ENV_REFERENCE.test(value) || matchAt(KEYCHAIN_MARKER, value, 0)?.[0] === value
+}
+
+const MARKER_END = /[.,;:!?)\]}"'\u201d\u2019\u3001\u3002]*(?:\s|$)/y
+
+function isUnquotedMarker(view: string, at: number): boolean {
+  const marker = matchAt(KEYCHAIN_MARKER, view, at)
+  return marker !== null && matchAt(MARKER_END, view, at + marker[0].length) !== null
+}
+
 // Try overlapping parts: "key_secret" still has a strong name after its weak first part.
 function hasStrongPart(name: string, rules: Rules): boolean {
   const part = new RegExp(rules.secretNamePattern, 'iy')
@@ -383,7 +397,7 @@ const ENV_NAME = /^[A-Z][A-Z0-9_]*$/
 /** The value after a password word in prose counts unless it reads like an ordinary word. */
 function provesPassword(value: string, quoted: boolean): boolean {
   if (value.length < 4 || value.length > 400) return false
-  if (NOT_A_VALUE.test(value) || PLACEHOLDER.test(value) || ENV_REFERENCE.test(value)) return false
+  if (NOT_A_VALUE.test(value) || isReference(value)) return false
   if (quoted) return true
   // `bcrypt.hash` in `password = bcrypt.hash(raw)` is code, not a value.
   if (MEMBER_ACCESS.test(value) && !/[0-9]/.test(value)) return false
@@ -575,6 +589,7 @@ function seedPhraseAt(view: string, at: number): boolean {
 function loginPairAt(view: string, at: number): boolean {
   const pair = matchAt(LOGIN_PAIR, view, at)
   if (pair === null || HTTP_METHOD.has(pair[1]!.toLowerCase())) return false
+  if (isUnquotedMarker(view, at + pair[0].length - pair[2]!.length)) return false
   const value = trimEnd(pair[2]!, '.,;:!?)]')
   if (value.length < 4 || value.includes('/')) return false
   // Exclude host and port pairs.
@@ -719,6 +734,7 @@ function holdsValueSecret(text: string): boolean {
   for (const pattern of [PASSWORD_VARIABLE, MYSQL_PASSWORD]) {
     for (const hit of view.matchAll(pattern)) {
       const value = hit[1]!
+      if (isUnquotedMarker(view, hit.index + hit[0].length - value.length)) continue
       if (!TECH_TOKEN.test(value) && provesPassword(value, false)) return true
     }
   }
@@ -734,7 +750,7 @@ export function holdsNoteSecret(text: string, rules: Rules = RULES): boolean {
     return assignmentSpans(text, rules).some(span => {
       if (span.name === undefined) return true
       const value = text.slice(span.start, span.end)
-      if (PLACEHOLDER.test(value) || ENV_REFERENCE.test(value)) return false
+      if (isReference(value)) return false
       if (hasStrongPart(snake(span.name), rules)) return true
       return looksRandom(value) && Object.values(classes(value)).filter(Boolean).length >= 2
     })

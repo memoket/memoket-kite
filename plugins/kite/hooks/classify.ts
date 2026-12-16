@@ -215,6 +215,7 @@ export const SHARED_MEMORY_SERVER = 'kite_memory'
 /** Match the full local tool name, since a hosted connector can have the same server id. */
 export function sharedMemoryOp(tool: string): 'read' | 'store' | 'forget' | undefined {
   switch (tool) {
+    case 'mcp__kite_memory__request_access':
     case 'mcp__kite_memory__recall':
     case 'mcp__kite_memory__overview': return 'read'
     case 'mcp__kite_memory__remember': return 'store'

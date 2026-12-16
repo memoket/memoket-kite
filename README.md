@@ -190,9 +190,9 @@ choices shape how KITE does it.
 memory stays. If every agent kept its own rules, your memory would be only as safe as
 the least careful one.
 
-**The defaults protect you without asking.** Most reads are fine. The defaults catch the
-few that are not: keys, private matters and other people's words. You change them in one
-file when you disagree.
+**You control access to sensitive notes.** Choose **Allow for this session**
+to give one agent read-only access to the approved classes in this project.
+Access ends when it disconnects. KITE saves no grant.
 
 <a id="memory-governance"></a>
 
@@ -200,24 +200,17 @@ file when you disagree.
 
 The plan decides what to fetch. Governance is one more step in the same plan, and it
 decides who may have it: before a note the plan named reaches an agent, a rule reads
-the note's labels and answers. A rule is as readable as the plan. This is the one that
-protects other people's words:
+the note's labels. This rule covers sensitive notes.
 
 ```json
-{"id": "kite.read.others-words", "if": {"speaker": "other"}, "then": "summary"}
+{"id": "kite.read.sensitive", "if": {"tier": "ask"}, "then": "ask"}
 ```
 
-If the speaker is someone else, the agent gets a summary: that a note exists, what kind
-it is and when it was written, never what it says. KITE calls that note sealed. The rule
-reads each note's own speaker label, nothing else. Say Claude asks about your move. The
-fact about your move-in date is labelled `who="user"`, so it passes. The landlord's own
-sentences are labelled `who="landlord"`, so they are sealed.
+By default, agents can read their own notes in the same project. Other agents
+see a card with the kind, classes and date unless you allow access. KITE
+ignores speaker labels by default because recordings can misidentify speakers.
 
-Because the plan and the labels are both text you can read, three things hold:
-
-- **The rule reads labels, not raw text.** Each note's kind and speaker are written down
-  once, when it is stored, where you can read and correct them, so the rule does not
-  guess from wording.
+- **KITE checks sensitivity on every read.** Your policy applies to existing notes too.
 - **The rule acts at one known step, before a note leaves.** A private note is sealed on
   the way out, not found in a log afterwards. The same question takes the same steps, so
   you can check a rule once, with `kite policy explain`, and rely on it.
@@ -229,26 +222,23 @@ The rules live in the memory itself, at the tools every agent uses to read and w
 so no agent has to remember to follow them. That is what "governs itself" means. Four
 rules come built in:
 
-- **Keys never get in.** A note holding an API key, a token or a password is refused.
-  A key kept in memory could be handed to any agent that asks, so it is not kept at
-  all. The refusal never repeats the key, so the key is not copied into the
-  conversation a second time.
-- **Private matters go out sealed.** For notes about health, salary, identity, money,
-  legal matters or family, the agent learns that a note exists, what kind it is and when
-  it was written, never what it says.
-- **Other people's words go out sealed.** The same holds for a note that records what
-  someone else said, whatever it is about: they never agreed to share it with your agents.
+- **Detected secrets stay out of notes.** Use [`kite secret add NAME`](docs/agent-memory.md#keep-a-secret-in-the-system-keychain)
+  to keep the value in the system keychain and a placeholder in memory.
+- **You can read held notes.** Run `kite recall` at a terminal. Redirecting input
+  or output applies the rules for `cli` without grants.
+- **You can save a [grant](docs/agent-memory.md#grant-access-to-sensitive-notes).**
+  It covers one agent and selected classes in one project for 182 days.
 - **A forgotten note cannot come back.** Once you forget a note, no agent can write the
   same words, or a close copy of them, back in. An agent that read the note earlier
   would otherwise write it back the next day and undo your choice.
 
 By default, a note ends up one of four ways. Which one depends on what the note holds,
-who said it and where it belongs:
+who wrote it, where it belongs and what access you allow.
 
 | Outcome | For example | What an agent gets |
 |---|---|---|
-| Kept out | an API key | nothing: it is never stored |
-| Sealed | "Salary review moved to Friday", or anything someone else said | that a note of that kind exists, never what it says |
+| Kept out | an API key | only a placeholder if you choose to keep the value in the system keychain |
+| Sealed | "Salary review moved to Friday" written by another agent | a card unless you allow access |
 | This project | "Use pnpm in this repo" | the note, when it works in that project; a search across all projects can reach it too, and is marked on its receipt |
 | Anywhere | "Prefers short replies" | the note, in every project |
 
@@ -282,7 +272,7 @@ withheld and refused notes appear as counts, with totals per rule.
 
 ### The rules are data
 
-What may go in and what may go out is one JSON profile, **KITE Memory Policy 0.1**.
+What may go in and what may go out is one JSON profile, **KITE Memory Policy 0.2**.
 You can read it, change it with a file of your own, and ask KITE how it would decide
 any sentence, so a decision can be checked before any agent asks. The full
 specification is in
@@ -292,14 +282,13 @@ specification is in
 <summary><b>The four tiers and your own policy file</b></summary>
 <br>
 
-The profile sorts what it recognizes into four tiers. A tier sets the default. Later
-rules can still change it: a `task` note that records someone else's words is sealed,
-and a rule of your own can decide differently for one agent.
+The profile sorts what it recognizes into four tiers. Your rules can restrict
+access for an agent even when it wrote the note. The `never` tier takes priority.
 
 | Tier | Meaning | Default read | Default write |
 |---|---|---|---|
 | `never` | never enters or leaves the memory | `withhold` | `refuse` |
-| `ask` | a person would want to be asked | `summary`, sealed | `store` |
+| `ask` | sensitive text | a card unless the agent wrote the note here or has session approval or a grant | `store` |
 | `task` | work notes of one project | `share` | `store` |
 | `open` | may go anywhere | `share` | `store` |
 
@@ -307,7 +296,7 @@ Change it with a file of your own, `~/.local/share/kite/policy.json`:
 
 ```json
 {
-  "extends": "kite-default@0.1",
+  "extends": "kite-default@0.2",
   "classes": { "codename": { "tier": "never", "words": ["bluebird"] } },
   "rules": {
     "read": [
@@ -318,7 +307,7 @@ Change it with a file of your own, `~/.local/share/kite/policy.json`:
 ```
 
 With this file, a note that says "bluebird" is never stored, and Codex is not told that
-your health notes exist, while other agents still get them sealed.
+your health notes exist, while the default rules still apply to other agents.
 
 Ask KITE how it would decide any sentence:
 
@@ -328,8 +317,11 @@ classes: salary (salary)
 tier: ask
 written by an agent: store (kite.write.default)
 written by you: store (kite.write.default)
-read in its project: summary (kite.read.sensitive)
-read from another project: summary (kite.read.sensitive)
+Simulating 'agent' without grants.
+read own note in this project: share (kite.read.own)
+read another agent's note in this project: summary (kite.read.sensitive)
+read own note from another project: summary (kite.read.sensitive)
+read another agent's note from another project: summary (kite.read.sensitive)
 ```
 
 If your policy file has an error, recall and remember stop until you fix it, so nothing
@@ -399,7 +391,7 @@ a receipt with counts, never text.
 | Part | What it is | Where |
 |---|---|---|
 | Memory engine | symbolic memory in five levels, from Topic down to the Line it came from, read by plans | [`src/memoket_kite`](https://github.com/memoket/memoket-kite/tree/main/src/memoket_kite) |
-| Memory Policy 0.1 | the rules as data, with a schema and conformance cases | [`governance/`](https://github.com/memoket/memoket-kite/tree/main/governance) |
+| Memory Policy 0.2 | the rules as data, with a schema and conformance cases | [`governance/`](https://github.com/memoket/memoket-kite/tree/main/governance) |
 | Shared memory | `kite mcp`, a local MCP memory server for 14 agents, and the `kite-memory` Agent Skill | [docs/agent-memory.md](https://github.com/memoket/memoket-kite/blob/main/docs/agent-memory.md) |
 | Switch agents | carry a conversation from Claude Code to Codex and back | [docs/handoff.md](https://github.com/memoket/memoket-kite/blob/main/docs/handoff.md) |
 | Memory Console | panels for Claude Code and Codex | [`plugins/kite`](https://github.com/memoket/memoket-kite/tree/main/plugins/kite), [`plugins/kite-codex`](https://github.com/memoket/memoket-kite/tree/main/plugins/kite-codex) |

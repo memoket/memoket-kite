@@ -504,6 +504,27 @@ test("a note's field is read for words up to 2,000 units, and for secrets to its
   expect(recognize(`${' '.repeat(2000)}${key}`, DEFAULT_POLICY, 'note', false).classes).toEqual(['secret'])
 })
 
+test('only a whole keychain reference counts as a placeholder in note mode', () => {
+  const marker = '[secret Agent_1.0-claude-code-private-key-09af in the system keychain]'
+  const assignment = `DB_PASSWORD="${marker}"`
+  expect(noteSecret(assignment)).toBe(false)
+  expect(noteSecret(assignment, 'content')).toBe(true)
+  for (const prefix of ['login is sam / ', 'DB_PASSWORD=', 'mysql -p']) {
+    for (const suffix of ['', '.', ').', ', then continue', ' today', '\n', '。']) {
+      expect(noteSecret(prefix + marker + suffix)).toBe(false)
+    }
+    for (const suffix of ['example1', '_more', '!more', '.more', '密码', ' PIN: 1234']) {
+      expect(noteSecret(prefix + marker + suffix)).toBe(true)
+    }
+  }
+  expect(noteSecret('login is sam / ' + marker.replace('09af', 'bad'))).toBe(true)
+  expect(noteSecret(`The password is '${marker}'.`)).toBe(false)
+  expect(noteSecret(`{"api_key":"${marker}"}`)).toBe(false)
+  expect(noteSecret(`{"api_key":"${marker} more123"}`)).toBe(true)
+  expect(noteSecret(assignment.replace('09af', 'bad'))).toBe(true)
+  expect(noteSecret(assignment + ' PIN: 1234')).toBe(true)
+})
+
 test('sensitive variants and developer notes match their recorded classes', () => {
   expect(variants.version).toBe('0.1')
   const forms = variants.concepts.flatMap(concept => concept.forms)

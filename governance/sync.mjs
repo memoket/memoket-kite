@@ -33,7 +33,7 @@ const MIRRORED = {
   cues: ['personal', 'possessive', 'software', 'except'],
   readRule: ['id', 'if', 'then'],
   writeRule: ['id', 'if', 'then'],
-  readConditions: ['tier', 'class', 'place', 'crossing', 'speaker', 'origin', 'trust', 'agent'],
+  readConditions: ['tier', 'class', 'place', 'crossing', 'own', 'speaker', 'origin', 'trust', 'agent'],
   writeConditions: ['tier', 'class', 'place', 'forgotten', 'speaker', 'origin', 'trust', 'agent'],
 }
 
@@ -139,7 +139,7 @@ type Conditions = {
   agent?: OneOrMore<string>
 }
 
-export type ReadConditions = Conditions & { crossing?: boolean }
+export type ReadConditions = Conditions & { crossing?: boolean; own?: boolean }
 export type WriteConditions = Conditions & { forgotten?: boolean }
 
 /** A rule without \`if\` matches every note. Rules are tried in order; the earliest match decides. */

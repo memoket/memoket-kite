@@ -9,6 +9,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 from memoket_kite._durable import list_managed
+from memoket_kite.agent.access import grants
 from memoket_kite.agent.memory import note_problem
 from memoket_kite.agent.storage import receipts
 from memoket_kite.agent.storage.store import (
@@ -35,7 +36,12 @@ def check_memory(
     problems: list[str] = []
     report: dict[str, object] = {"path": str(path), "problems": problems}
 
-    _, errors = PolicySource(kite_home(home)).current()
+    folder = kite_home(home)
+    try:
+        grants.check(folder)
+    except StorageError as error:
+        problems.append(str(error))
+    _, errors = PolicySource(folder).current()
     if errors:
         problems.append(f"the policy file has {len(errors)} errors; run kite policy check")
     try:

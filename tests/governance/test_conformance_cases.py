@@ -20,15 +20,15 @@ BASE62 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
 def test_every_packaged_case_passes_with_no_overreach_over_refusal_or_interruption():
     scores = run_cases()
     assert scores.ok, scores.report()
-    assert scores.passed == {"recognition": 506, "decisions": 141, "policies": 78}
+    assert scores.passed == {"recognition": 506, "decisions": 149, "policies": 83}
     assert (scores.overreach, scores.over_refusal, scores.interruptions, scores.ask_fallbacks) == (
         0,
         0,
         0,
-        2,
+        38,
     )
     first = scores.report().splitlines()[0]
-    assert "policy engine" in first and "shipped kite-default 0.1 profile" in first
+    assert "policy engine" in first and "shipped kite-default 0.2 profile" in first
     assert "policy.json is not read" in first
 
 
@@ -154,6 +154,15 @@ def test_ask_fallbacks_are_reported_and_a_delivered_ask_is_an_interruption(tmp_p
     scores = run_cases(cases_dir=tmp_path)
     assert scores.interruptions == 1
     assert scores.failures[0].differs == ("action",)
+
+
+def test_cases_distinguish_access_requests_from_plain_summaries(tmp_path):
+    case = decision_case(
+        "sensitive-is-ask", {"action": "summary", "rule": "kite.read.sensitive", "asked": False}
+    )
+    write_cases(tmp_path, "decisions", [case])
+    scores = run_cases(cases_dir=tmp_path)
+    assert scores.failures[0].differs == ("asked",)
 
 
 def test_a_broken_file_accepted_is_overreach_and_a_good_one_rejected_is_over_refusal(tmp_path):

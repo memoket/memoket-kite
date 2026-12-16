@@ -10,6 +10,7 @@ import type { On } from 'claude-code'
 import type { TestBody } from 'claude-code/testing'
 
 import { __taskTest } from './capture'
+import { watchCapture } from './fixtures/capture'
 import { importedThread } from './fixtures/imported-thread'
 import { HOME, NOW, PROJECT, REPO } from './fixtures/transcripts'
 import type { FakeFile } from './fixtures/transcripts'
@@ -78,10 +79,7 @@ function world(on: On, options: { hasKite?: boolean; answers?: Partial<Record<Co
   const writes: string[] = []
   const isDir = (path: string): boolean => [...held.keys()].some(key => key.startsWith(`${path.replace(/\/+$/, '')}/`))
   const missing = (path: string) => ({ deny: `ENOENT: ${path}` })
-  on('state.set', (_, e, next) => {
-    sets.push(e.value)
-    return next(e)
-  })
+  const capture = watchCapture(on, clock, e => sets.push(e.value), () => ({ startedAt: NOW, context: { window: 1_000_000 }, rateLimits: [] }))
   on('store.get', () => ({ value: undefined }))
   on('store.set', (_, e) => {
     stored.push(e.value)
@@ -133,7 +131,6 @@ function world(on: On, options: { hasKite?: boolean; answers?: Partial<Record<Co
   on('session.id', () => ({ value: session }))
   on('session.info', () => ({ value: { transcriptPath: LIVE, platform: 'linux', isHosted: false } }) as never)
   on('session.surfaces', () => ({ value: ['desktop'] }) as never)
-  on('session.usage', () => ({ value: { startedAt: NOW, context: { window: 1_000_000 }, rateLimits: [] } }) as never)
   on('command.register', () => ({ value: { command: 'kite' } }))
   on('ui.status', () => ({ value: undefined }))
   on('ui.open', () => ({ value: { isPlaced: true } }))
@@ -141,7 +138,7 @@ function world(on: On, options: { hasKite?: boolean; answers?: Partial<Record<Co
   on('tool.call', async () => ({ result: { ok: true }, text: calendarResult, isReadOnly: true }))
   on('prompt.submit', (_, e) => ({ text: e.text, ...(e.context ? { context: e.context } : {}) }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
-  return { clock, held, runs, appended, appendSessions, switchSession: (id: string) => { session = id }, sets, stored, writes, release: () => release(), releaseMove: () => releaseMove(), releaseThreads: () => releaseThreads() }
+  return { clock, capture, held, runs, appended, appendSessions, switchSession: (id: string) => { session = id }, sets, stored, writes, release: () => release(), releaseMove: () => releaseMove(), releaseThreads: () => releaseThreads() }
 }
 
 async function start($: Engine, w: ReturnType<typeof world>): Promise<void> {
@@ -157,7 +154,7 @@ async function start($: Engine, w: ReturnType<typeof world>): Promise<void> {
 async function takeHealth($: Engine, w: ReturnType<typeof world>): Promise<void> {
   await $.tool.call({ tool: CAL, timeMin: '2026-11-26' } as never)
   await w.clock.advance(500)
-  await w.clock.settle()
+  await w.capture.task(task => task.byLevel.high === 1)
 }
 
 /** No marker in a key or a value written to $.state or $.store, or in a file. */
@@ -342,7 +339,7 @@ test('a high item taken: the card shows only on a press, names what goes to Open
   await start($, w)
   await takeHealth($, w)
   await $.prompt.submit({ text: 'and now the next step', wait: false, origin: { kind: 'composer' } })
-  await w.clock.settle()
+  await w.capture.task(task => task.hasTitle)
   const pane = await $.ui.mount({ plugin: 'kite', surface: 'desktop', component: 'Pane', requestId: 'kite', props: PANE_PROPS })
   // A reply, a read and a message on their own never show the card.
   expect(await pane.find({ type: 'Text', text: /^Goes to/ })).toBeUndefined()
@@ -1039,7 +1036,7 @@ test('a later prompt assignment masks the earlier event title in the pane', asyn
     await takeHealth($, w)
     await $.prompt.submit({ text: 'DB_PASSWORD=' + value, wait: false, origin: { kind: 'composer' } })
     await w.clock.advance(500)
-    await w.clock.settle()
+    await w.capture.task(task => task.hasTitle)
     const pane = await $.ui.mount({ plugin: 'kite', surface: 'terminal', component: 'Pane', requestId: 'kite', props: PANE_PROPS })
     expect(JSON.stringify(await pane.drawn())).toContain('follow-up')
     expect(JSON.stringify(await pane.drawn())).not.toContain(value)

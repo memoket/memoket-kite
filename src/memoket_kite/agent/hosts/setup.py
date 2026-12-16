@@ -49,9 +49,12 @@ class Runner(Protocol):
 # Every SKILL.md KITE has installed, so setup can upgrade a copy nobody edited.
 SHIPPED_SKILLS = frozenset(
     {
+        "dcc1d3c02373636786b6404246e73e82b3071bdf350552980f8f46f5e358c760",
         "2191aa09bef50d7f71936b2d4d27a61c470fce3f3faf7e93597f8655395e6994",
         "75237524bda354133e5af0d32702bf5ca909bc4f14adf9c809ba96ac0603aec1",
         "36e18844568d79cb91a6dfdab56cb45a1460044063cd234155d16ee234d8ca2f",
+        "f3e609646448f0424246205a0569840f596be8eeba49377d0c8e450740404968",
+        "5b29cd43eb93f6dac47fd5bfb0ca5c0a8905d133e084a28c47575031e59bcf71",
     }
 )
 
