@@ -12,6 +12,7 @@ import type { TestBody } from 'claude-code/testing'
 import { __taskTest } from './capture'
 import { watchCapture } from './fixtures/capture'
 import { importedThread } from './fixtures/imported-thread'
+import { fixturePath } from './fixtures/paths'
 import { HOME, NOW, PROJECT, REPO } from './fixtures/transcripts'
 import type { FakeFile } from './fixtures/transcripts'
 import { CHECKING, HANDOFF_END, LOOK_MS, MISSING_KITE, RUN_MS, STALE_MS, __handoffTest, ageOf, cardCrossing, crossingFrom, crossingOf, errorOf, handoffView, holdsSomething, jsonOf, toolCall, lookAgain, mentionsLine, mentionsOf, threadsOf } from './handoff'
@@ -85,13 +86,24 @@ function world(on: On, options: { hasKite?: boolean; answers?: Partial<Record<Co
     stored.push(e.value)
     return { value: undefined }
   })
-  on('fs.read', (_, e) => (held.has(e.path) ? { value: e.as === 'bytes' ? { base64: btoa(held.get(e.path)!.text) } : held.get(e.path)!.text } : missing(e.path)) as never)
-  on('fs.stat', (_, e) => (held.has(e.path) ? { value: { kind: 'file', size: held.get(e.path)!.text.length, mtimeMs: NOW, isLink: false } } : isDir(e.path) ? { value: { kind: 'dir', size: 0, mtimeMs: 0, isLink: false } } : missing(e.path)) as never)
-  on('fs.list', (_, e) => missing(e.path) as never)
-  on('fs.exists', (_, e) => ({ value: held.has(e.path) || isDir(e.path) }))
+  on('fs.read', (_, e) => {
+    const path = fixturePath(e.path)
+    const file = held.get(path)
+    return (file ? { value: e.as === 'bytes' ? { base64: btoa(file.text) } : file.text } : missing(path)) as never
+  })
+  on('fs.stat', (_, e) => {
+    const path = fixturePath(e.path)
+    const file = held.get(path)
+    return (file ? { value: { kind: 'file', size: file.text.length, mtimeMs: NOW, isLink: false } } : isDir(path) ? { value: { kind: 'dir', size: 0, mtimeMs: 0, isLink: false } } : missing(path)) as never
+  })
+  on('fs.list', (_, e) => missing(fixturePath(e.path)) as never)
+  on('fs.exists', (_, e) => {
+    const path = fixturePath(e.path)
+    return { value: held.has(path) || isDir(path) }
+  })
   on('fs.write', (_, e) => {
     writes.push(e.text)
-    held.set(e.path, { text: e.text, mtimeMs: NOW })
+    held.set(fixturePath(e.path), { text: e.text, mtimeMs: NOW })
     return { value: undefined }
   })
   on('process.run', async (_, e) => {

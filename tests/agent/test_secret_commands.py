@@ -100,6 +100,7 @@ def test_only_the_name_and_placeholder_enter_the_memory(
     assert not check_memory(home=home)["problems"]
 
 
+@pytest.mark.usefixtures("private_parent")
 def test_removal_from_another_project_only_affects_the_selected_memory(
     secret, stores, memory_file, other, tmp_path
 ):

@@ -17,6 +17,7 @@ import pytest
 import memoket_kite.memory as memory_module
 from memoket_kite import Memory, StorageError, storage
 from memoket_kite import _durable as durable
+from memoket_kite import _platform as platform
 from memoket_kite.core.algebra import Store
 from memoket_kite.research import Codebook, CodebookLoadError
 
@@ -203,7 +204,7 @@ def test_removing_a_staged_copy_is_flushed_before_the_write_replaces_the_file(
     sidecar.mkdir()
     (sidecar / "staging-k1ll3d00.xml").write_text("<codebook>a full copy</codebook>", "utf-8")
     events: list[tuple[str, Path]] = []
-    real_fsync, real_replace = os.fsync, durable._replace
+    real_fsync, real_replace = os.fsync, platform.replace
 
     def flushing(descriptor):
         if os.path.samestat(os.fstat(descriptor), sidecar.stat()):
@@ -215,7 +216,7 @@ def test_removing_a_staged_copy_is_flushed_before_the_write_replaces_the_file(
         real_replace(source, target)
 
     monkeypatch.setattr(os, "fsync", flushing)
-    monkeypatch.setattr(durable, "_replace", replacing)
+    monkeypatch.setattr(platform, "replace", replacing)
     _remember(Memory.load(memory_path), "after")
     assert events.index(("flush", sidecar)) < events.index(("replace", memory_path))
 
@@ -534,9 +535,13 @@ def test_a_write_removes_only_the_staged_copies_kite_names(memory_path, monkeypa
     _offline(monkeypatch)
     sidecar = durable.sidecar_folder(memory_path)
     sidecar.mkdir()
-    kept = ["staging-notes.txt", "staging-abc.xml", "staging-ABCDEFGH.xml", "notes.xml"]
+    kept = ["staging-notes.txt", "staging-abc.xml", "staging-abc-defg.xml", "notes.xml"]
     for name in kept:
         (sidecar / name).write_text("someone's file", "utf-8")
+    upper = sidecar / "staging-ABCDEFGH.xml"
+    upper.write_text("case variant", "utf-8")
+    if sys.platform != "win32" or not (sidecar / upper.name.lower()).exists():
+        kept.append(upper.name)
     (sidecar / "staging-f0lder00.xml").mkdir()
     _remember(Memory.load(memory_path), "after")
     assert sorted(p.name for p in sidecar.iterdir()) == sorted(
@@ -737,6 +742,7 @@ def test_a_staged_copy_whose_group_cannot_be_given_is_refused_before_it_is_writt
     assert target.read_bytes() == DEMO.read_bytes() and list(staging.iterdir()) == []
 
 
+@POSIX
 def test_a_read_only_leftover_on_windows_is_made_writable_and_removed(tmp_path, monkeypatch):
     folder = tmp_path / "memory.xml.kite"
     folder.mkdir()
@@ -749,7 +755,7 @@ def test_a_read_only_leftover_on_windows_is_made_writable_and_removed(tmp_path, 
             raise PermissionError(errno.EACCES, "Access is denied", str(path))
         return removing(path, *args, **kwargs)
 
-    monkeypatch.setattr(durable, "_read_only", lambda status: True)
+    monkeypatch.setattr(platform, "read_only", lambda status: True)
     monkeypatch.setattr(os, "unlink", unlink)
     monkeypatch.setattr(os, "chmod", lambda path, mode: changed.append((Path(path), mode)))
     durable.remove_staged(folder)
@@ -758,7 +764,7 @@ def test_a_read_only_leftover_on_windows_is_made_writable_and_removed(tmp_path, 
 
 def test_a_read_only_target_on_windows_is_refused_before_staging(memory_path, monkeypatch):
     monkeypatch.setattr(sys, "platform", "win32")
-    monkeypatch.setattr(durable, "_read_only", lambda status: True)
+    monkeypatch.setattr(platform, "read_only", lambda status: True)
     sidecar = durable.sidecar_folder(memory_path)
     sidecar.mkdir()
     with pytest.raises(PermissionError, match="read-only"):
@@ -785,10 +791,12 @@ def test_a_replace_on_windows_waits_for_a_reader_to_close_the_file(tmp_path, mon
             raise blocked.pop()
         replacing(src, dst)
 
+    if os.name != "nt":
+        monkeypatch.setattr(platform, "_reparse", lambda path: False)
     monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.setattr(os, "replace", replace)
-    monkeypatch.setattr(durable.time, "sleep", pauses.append)
-    durable._replace(source, target)
+    monkeypatch.setattr(platform.time, "sleep", pauses.append)
+    platform.replace(source, target)
     assert target.read_text("utf-8") == "new" and len(pauses) == 2
 
 
@@ -796,12 +804,12 @@ def test_a_replace_on_windows_gives_up_after_about_a_second(tmp_path, monkeypatc
     pauses: list[float] = []
     monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.setattr(os, "replace", lambda src, dst: (_ for _ in ()).throw(_sharing_violation()))
-    monkeypatch.setattr(durable.time, "sleep", pauses.append)
+    monkeypatch.setattr(platform.time, "sleep", pauses.append)
     with pytest.raises(PermissionError):
-        durable._replace(tmp_path / "a", tmp_path / "b")
+        platform.replace(tmp_path / "a", tmp_path / "b")
     assert 0.5 < sum(pauses) < 2
     monkeypatch.setattr(sys, "platform", "linux")
     pauses.clear()
     with pytest.raises(PermissionError):
-        durable._replace(tmp_path / "a", tmp_path / "b")
+        platform.replace(tmp_path / "a", tmp_path / "b")
     assert pauses == []

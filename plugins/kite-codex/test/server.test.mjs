@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
+import { once } from 'node:events'
 import fs, { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises'
 import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
@@ -12,6 +13,8 @@ import { importSource } from './source.mjs'
 import { callNote, importLines, resultNote } from './imported-fixture.mjs'
 
 const plugin = fileURLToPath(new URL('..', import.meta.url))
+const reader = process.platform === 'win32' ? join(tmpdir(), 'orchard-reader') : '/home/orchard-reader'
+const profile = { HOME: reader, USERPROFILE: reader }
 const uri = 'ui://kite/pane.html'
 const off = "Turn on KITE's hooks in Codex settings to get alerts"
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
@@ -67,7 +70,7 @@ test('shipped stdio server serves the resource, binds one thread and sends the v
     } }))
   const kiteHome = join(home, 'kite')
   await mkdir(kiteHome)
-  const env = { ...process.env, CODEX_HOME: codexHome, HOME: '/home/orchard-reader', PLUGIN_ROOT: plugin, KITE_HOME: kiteHome }
+  const env = { ...process.env, ...profile, CODEX_HOME: codexHome, PLUGIN_ROOT: plugin, KITE_HOME: kiteHome }
   delete env.PLUGIN_DATA
   const server = spawn(process.execPath, [join(plugin, 'dist/server.mjs')], { env, stdio: ['pipe', 'pipe', 'pipe'] })
   t.after(() => server.kill())
@@ -140,7 +143,7 @@ test('shipped stdio server serves the resource, binds one thread and sends the v
 
 /** The shipped server for one fictional Codex home: `poll` reads the pane's view of `thread`. */
 async function serve(t, codexHome, thread) {
-  const env = { ...process.env, CODEX_HOME: codexHome, HOME: '/home/orchard-reader', PLUGIN_ROOT: plugin, PLUGIN_DATA: join(codexHome, 'plugins', 'data', 'kite-memoket'), KITE_HOME: join(codexHome, 'kite') }
+  const env = { ...process.env, ...profile, CODEX_HOME: codexHome, PLUGIN_ROOT: plugin, PLUGIN_DATA: join(codexHome, 'plugins', 'data', 'kite-memoket'), KITE_HOME: join(codexHome, 'kite') }
   const server = spawn(process.execPath, [join(plugin, 'dist/server.mjs')], { env, stdio: ['pipe', 'pipe', 'pipe'] })
   t.after(() => server.kill())
   const lines = createInterface({ input: server.stdout })[Symbol.asyncIterator]()
@@ -287,7 +290,7 @@ test('a value assigned in imported history is masked in every occurrence in the 
   const theme = 'Review the early harvest schedule for the orchard team before dawn: '
   const { codexHome, thread } = await codexWith(t, stamp => importLines([
     ['user', theme + value],
-    ['assistant', callNote('Read', { file_path: '/home/orchard-reader/Documents/' + value + '.txt' })],
+    ['assistant', callNote('Read', { file_path: join(reader, 'Documents', value + '.txt') })],
     ['assistant', resultNote('Read the chart.')],
     ['assistant', 'password=' + value],
   ], { stamp }))
@@ -307,7 +310,7 @@ test('an item label clipped before a later assignment still hides the partial cr
   const title = 'a'.repeat(147) + value + '.txt'
   const { codexHome, thread } = await codexWith(t, stamp => importLines([
     ['user', 'Review one long file name.'],
-    ['assistant', callNote('Read', { file_path: '/home/orchard-reader/Documents/' + title })],
+    ['assistant', callNote('Read', { file_path: join(reader, 'Documents', title) })],
     ['assistant', resultNote('A fictional list.')],
     ['assistant', 'password=' + value],
   ], { stamp }))
@@ -321,7 +324,7 @@ test('the pane shows only a loading line until late assignments can mask the who
   const value = ['copper', 'orchard', 'lantern'].join('-')
   const { codexHome, thread } = await codexWith(t, stamp => importLines([
     ['user', 'Review ' + value],
-    ['assistant', callNote('Read', { file_path: '/home/orchard-reader/Documents/' + value + '.txt' })],
+    ['assistant', callNote('Read', { file_path: join(reader, 'Documents', value + '.txt') })],
     ['assistant', resultNote('A fictional note.')],
     ...Array.from({ length: 17 }, () => ['assistant', 'x '.repeat(128 * 1024)]),
     ['assistant', 'password=' + value],
@@ -356,7 +359,7 @@ for (const encoding of ['text', 'structured', 'serialized']) {
     const { codexHome, thread } = await codexWith(t, stamp => [
       ...importLines([
         ['user', 'Review ' + literal + ' and ' + encoded],
-        ['assistant', callNote('Read', { file_path: '/home/orchard-reader/Documents/' + filename })],
+        ['assistant', callNote('Read', { file_path: join(reader, 'Documents', filename) })],
         ['assistant', resultNote('A fictional note.')],
       ], { stamp }),
       { type: 'response_item', timestamp: stamp, payload: { type: 'function_call_output', call_id: 'tool-result', output } },
@@ -455,26 +458,31 @@ test('a view of a removed history is never shown again, not even while its repla
 })
 
 /** A fake `kite` that records its arguments and answers as `kite handoff to-claude --json` would. */
-async function fakeKite(t, codexHome, { stdout = '', stderr = '', code = 0 } = {}) {
+async function fakeKite(t, codexHome, thread, { stdout = '', stderr = '', code = 0 } = {}) {
   const kiteHome = join(codexHome, 'kite')
   await mkdir(kiteHome, { recursive: true })
   const log = join(codexHome, 'kite-argv.txt')
-  const kite = join(codexHome, 'kite-bin')
-  await writeFile(kite, `#!/bin/sh\nprintf '%s\\n' "$@" > ${JSON.stringify(log)}\nprintf '%s' ${JSON.stringify(stdout)}\nprintf '%s' ${JSON.stringify(stderr)} >&2\nexit ${code}\n`, { mode: 0o755 })
+  const kite = process.execPath
+  const cwd = await mkdtemp(join(tmpdir(), 'kite-launcher-'))
+  await writeFile(join(cwd, 'handoff'), `
+    const args = [require('node:path').basename(process.argv[1]), ...process.argv.slice(2)]
+    require('node:fs').writeFileSync(${JSON.stringify(log)}, args.join('\\n'))
+    process.stdout.write(${JSON.stringify(stdout)})
+    process.stderr.write(${JSON.stringify(stderr)})
+    process.exitCode = ${code}
+  `)
   await writeFile(join(kiteHome, 'kite.json'), JSON.stringify({ kite, version: '0.2.0' }))
-  return log
-}
-
-test('Continue in Claude Code: offered only with kite.json; one press runs kite handoff to-claude for this thread and says how it went', async t => {
-  const { codexHome, thread } = await codexWith(t, stamp => importLines([['user', 'Port the fictional parser']], { stamp }))
-  const bare = await (await serve(t, codexHome, thread)).poll()
-  assert.equal(bare.claude, undefined)
-  const log = await fakeKite(t, codexHome, { stdout: JSON.stringify({ thread, title: 'Port', opened: true, via: 'desktop', url: 'claude://code/new' }) })
   const server = spawn(process.execPath, [join(plugin, 'dist/server.mjs')], {
-    env: { ...process.env, CODEX_HOME: codexHome, HOME: '/home/orchard-reader', PLUGIN_ROOT: plugin, PLUGIN_DATA: join(codexHome, 'data'), KITE_HOME: join(codexHome, 'kite') },
+    cwd,
+    env: { ...process.env, ...profile, CODEX_HOME: codexHome, PLUGIN_ROOT: plugin, PLUGIN_DATA: join(codexHome, 'data'), KITE_HOME: join(codexHome, 'kite') },
     stdio: ['pipe', 'pipe', 'pipe'],
   })
-  t.after(() => server.kill())
+  const closed = once(server, 'close')
+  t.after(async () => {
+    server.kill()
+    await closed
+    await rm(cwd, { recursive: true, force: true })
+  })
   const lines = createInterface({ input: server.stdout })[Symbol.asyncIterator]()
   let id = 0
   const call = async name => {
@@ -482,6 +490,14 @@ test('Continue in Claude Code: offered only with kite.json; one press runs kite 
     return JSON.parse((await lines.next()).value).result
   }
   const poll = async () => (await call('kite_poll'))._meta.view
+  return { call, log, poll }
+}
+
+test('Continue in Claude Code requires kite.json and hands off the active thread', async t => {
+  const { codexHome, thread } = await codexWith(t, stamp => importLines([['user', 'Port the fictional parser']], { stamp }))
+  const bare = await (await serve(t, codexHome, thread)).poll()
+  assert.equal(bare.claude, undefined)
+  const { call, log, poll } = await fakeKite(t, codexHome, thread, { stdout: JSON.stringify({ thread, title: 'Port', opened: true, via: 'desktop', url: 'claude://code/new' }) })
   assert.deepEqual((await settled(poll)).claude, {})
   assert.deepEqual(await call('kite_continue_in_claude'), { content: [] })
   let view = await poll()
@@ -500,24 +516,13 @@ for (const [stderr, shown] of [
 ]) {
   test(`a failed Continue in Claude Code shows only a fixed line (${shown.split('.')[0]})`, async t => {
     const { codexHome, thread } = await codexWith(t, stamp => importLines([['user', 'Port the fictional parser']], { stamp }))
-    await fakeKite(t, codexHome, { stderr, code: 1 })
-    const server = spawn(process.execPath, [join(plugin, 'dist/server.mjs')], {
-      env: { ...process.env, CODEX_HOME: codexHome, HOME: '/home/orchard-reader', PLUGIN_ROOT: plugin, PLUGIN_DATA: join(codexHome, 'data'), KITE_HOME: join(codexHome, 'kite') },
-      stdio: ['pipe', 'pipe', 'pipe'],
-    })
-    t.after(() => server.kill())
-    const lines = createInterface({ input: server.stdout })[Symbol.asyncIterator]()
-    let id = 0
-    const call = async name => {
-      server.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: ++id, method: 'tools/call', params: { name, arguments: {}, _meta: { threadId: thread } } }) + '\n')
-      return JSON.parse((await lines.next()).value).result
-    }
-    await settled(async () => (await call('kite_poll'))._meta.view)
+    const { call, poll } = await fakeKite(t, codexHome, thread, { stderr, code: 1 })
+    await settled(poll)
     await call('kite_continue_in_claude')
-    let view = (await call('kite_poll'))._meta.view
+    let view = await poll()
     for (let tries = 0; view.claude?.state === 'running' && tries < 100; tries++) {
       await new Promise(resolve => setTimeout(resolve, 20))
-      view = (await call('kite_poll'))._meta.view
+      view = await poll()
     }
     assert.deepEqual(view.claude, { state: 'error', text: shown })
     assert.ok(!JSON.stringify(view).includes('orchard-reader'))

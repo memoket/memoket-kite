@@ -9,20 +9,20 @@ import json
 import os
 import re
 import stat
-import sys
 from collections import Counter
 from collections.abc import Sequence
 from contextlib import AbstractContextManager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 
+from memoket_kite import _platform
 from memoket_kite._durable import (
     STAGED,
     UnsafeLocation,
+    change_mode,
     check_managed_folder,
     exclusive_lock,
     fsync_directory,
-    is_link,
     place,
     private_directory,
     remove_file,
@@ -58,9 +58,12 @@ def append_record(
     limit = rotate_at or ROTATE_BYTES
     try:
         with _log_lock(path):
-            _settle(path)
+            _settle(path, appending=True)
             if once:
-                for log in [path, *archives(path)]:
+                logs = [path, *archives(path)]
+                if _platform.windows():
+                    logs.append(_rotating(path))
+                for log in logs:
                     if data in io.BytesIO(_bytes(log)):
                         # A crash could have left the complete line just before fsync.
                         with os.fdopen(_open_log(log, os.O_RDWR), "r+b") as handle:
@@ -210,22 +213,36 @@ def _log_lock(path: Path) -> AbstractContextManager[None]:
 
 
 def _open_live(path: Path) -> int:
-    descriptor = _open_log(path, os.O_RDWR | os.O_CREAT | os.O_APPEND)
     try:
-        if sys.platform == "win32":
-            os.chmod(path, 0o600)
-        else:
-            os.fchmod(descriptor, 0o600)
+        descriptor = _open_log(path, os.O_RDWR | os.O_CREAT | os.O_APPEND)
+    except PermissionError as error:
+        if _platform.windows() and _read_only(path):
+            raise PermissionError(
+                errno.EACCES,
+                "is read-only. Clear the attribute before appending",
+                str(path),
+            ) from error
+        raise
+    try:
+        change_mode(descriptor, path, 0o600)
     except BaseException:
         os.close(descriptor)
         raise
     return descriptor
 
 
+def _read_only(path: Path) -> bool:
+    try:
+        return _platform.read_only(os.lstat(path))
+    except OSError:
+        return False
+
+
 def _open_log(path: Path, flags: int) -> int:
-    """`path` opened with `flags`, refused unless it is a regular file with one name."""
+    """Open a single-link binary log with private access on creation."""
     _check_log(path, missing=True)
-    descriptor = os.open(path, flags | _NO_FOLLOW | getattr(os, "O_NONBLOCK", 0), 0o600)
+    flags |= _NO_FOLLOW | getattr(os, "O_NONBLOCK", 0) | _platform.BINARY
+    descriptor = _platform.open_file(path, flags, 0o600, repair=bool(flags & os.O_CREAT))
     try:
         status = os.fstat(descriptor)
         if status.st_nlink == 0 and not flags & os.O_CREAT:
@@ -247,7 +264,7 @@ def _check_log(path: Path, *, missing: bool = False) -> os.stat_result | None:
         if missing:
             return None
         raise
-    if is_link(status) or not stat.S_ISREG(status.st_mode) or status.st_nlink != 1:
+    if _platform.is_link(status) or not stat.S_ISREG(status.st_mode) or status.st_nlink != 1:
         raise UnsafeLocation(errno.EINVAL, "is not a receipt log KITE made", str(path))
     return status
 
@@ -263,17 +280,17 @@ def _log_data(path: Path) -> bytes | None:
 
 
 def _rotate(path: Path) -> bool:
-    """Archive the live log as `.1`, shifting older archives up and dropping the oldest.
-
-    The live log moves aside first: where an open file cannot be renamed, as on
-    Windows, nothing changes and the log keeps growing.
-    """
+    """Archive the live log unless a reader blocks the rename."""
     _check_log(path)
     for log in archives(path):
         _check_log(log, missing=True)
+    if _platform.windows() and os.path.lexists(_rotating(path)):
+        return False
     try:
-        os.replace(path, _rotating(path))
-    except PermissionError:
+        _platform.replace(path, _rotating(path))
+    except PermissionError as error:
+        if _platform.windows() and not _platform.held_by_another(error):
+            raise
         return False
     _promote(path)
     return True
@@ -454,7 +471,7 @@ def _entry(data: bytes) -> dict[str, object]:
     return {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
 
 
-def _settle(path: Path) -> None:
+def _settle(path: Path, *, appending: bool = False) -> None:
     """Finish a merge or a rotation an interrupted writer left. The caller holds the lock.
 
     A merged set that was marked whole is moved into place. One that was not is
@@ -468,6 +485,11 @@ def _settle(path: Path) -> None:
         else:
             _discard(path)
     _promote(path)
+    # Readers include the rotating log, so a merge must retire it first.
+    if not appending and _platform.windows() and os.path.lexists(_rotating(path)):
+        raise PermissionError(
+            errno.EACCES, "cannot finish receipt rotation. Close other readers and retry", str(path)
+        )
 
 
 def _discard(path: Path) -> None:
@@ -517,21 +539,27 @@ def finish_rotation(path: Path) -> bool:
 
 
 def _promote(path: Path) -> None:
-    """Move a log set aside for rotation to `.1`, also after a rotation was interrupted.
-
-    The logs are renumbered newest first into the slots `.1` to `.KEEP`, oldest move
-    first, so no rename overwrites a log that is still to be kept.
-    """
+    """Move older archives first so rotation can resume without overwriting a newer log."""
     pending = _rotating(path)
     if _check_log(pending, missing=True) is None:
         return
     logs = [pending, *(log for log in reversed(archives(path)) if _check_log(log, missing=True))]
     for dropped in logs[KEEP:]:
-        remove_file(dropped)
+        try:
+            remove_file(dropped)
+        except StorageError as error:
+            if _platform.held_by_another(error.__cause__):
+                return
+            raise
     for number, log in reversed(list(enumerate(logs[:KEEP], start=1))):
         target = _archive(path, number)
         if log != target:
-            os.replace(log, target)
+            try:
+                _platform.replace(log, target)
+            except PermissionError as error:
+                if _platform.held_by_another(error):
+                    return
+                raise
 
 
 def _slot(path: Path, number: int) -> Path:

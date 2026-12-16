@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from urllib.parse import quote
 
 import pytest
 
@@ -52,7 +53,7 @@ def test_the_terminal_link_is_tried_when_the_desktop_app_does_not_open(codex, pr
     codex.serve(threads=[thread(str(project / "sub dir"))])
     urls, opener = opened_with(False, True)
     result = to_claude(THREAD, opener=opener)
-    folder = str(project / "sub dir").replace(" ", "%20")
+    folder = quote(str(project / "sub dir"))
     assert urls[1] == f"claude-cli://open?cwd={folder}&q={PROMPT}"
     assert (result["via"], result["opened"]) == ("cli", True)
 
@@ -73,9 +74,10 @@ def test_a_folder_claude_code_would_refuse_is_left_out_of_the_terminal_link(cwd)
     assert links.claude_url(THREAD, cwd, "cli") == f"claude-cli://open?q={PROMPT}"
 
 
-def test_a_folder_with_an_emoji_variation_keeps_its_place_in_the_terminal_link():
-    url = links.claude_url(THREAD, "/tmp/notes \u2764\ufe0f", "cli")
-    assert url.startswith("claude-cli://open?cwd=/tmp/notes%20%E2%9D%A4%EF%B8%8F&")
+def test_a_folder_with_an_emoji_variation_keeps_its_place_in_the_terminal_link(tmp_path):
+    folder = str(tmp_path / "notes")
+    url = links.claude_url(THREAD, folder + " \u2764\ufe0f", "cli")
+    assert url.startswith(f"claude-cli://open?cwd={quote(folder)}%20%E2%9D%A4%EF%B8%8F&")
 
 
 def test_nothing_opens_and_nothing_is_recorded_with_no_open(codex, project, kite_home, capsys):
@@ -83,7 +85,7 @@ def test_nothing_opens_and_nothing_is_recorded_with_no_open(codex, project, kite
     code = main(["handoff", "to-claude", THREAD, "--via", "cli", "--no-open", "--json"])
     out, _ = capsys.readouterr()
     assert code == 0
-    assert json.loads(out)["url"] == f"claude-cli://open?cwd={project}&q={PROMPT}"
+    assert json.loads(out)["url"] == f"claude-cli://open?cwd={quote(str(project))}&q={PROMPT}"
     assert json.loads(out)["opened"] is False
     assert not (kite_home / "handoffs.jsonl").exists()
 

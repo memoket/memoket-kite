@@ -11,7 +11,8 @@ from contextlib import suppress
 from datetime import datetime, timezone
 from pathlib import Path
 
-from memoket_kite._durable import list_managed, place
+from memoket_kite import _platform
+from memoket_kite._durable import list_managed, place, read_regular
 from memoket_kite.agent.storage import DamagedMemory
 from memoket_kite.agent.storage import database as sql
 from memoket_kite.agent.storage.accounts.rows import DamagedAccess, MigrationError
@@ -128,6 +129,8 @@ def set_aside(
         return record
     if not replace:
         raise StorageError(_occupied(file, held))
+    if _platform.windows():
+        file.sidecar.check_copies(file.sidecar.migration_backup(), keep=kept_as(file, [origin]))
     snapshots = _loadable_snapshots(file)
     own = read_salt(file.sidecar.directory / "salt")
     salts = [own, *_kept_salts(file), None]
@@ -304,7 +307,7 @@ def _free_stamp(file: MemoryFile, clock: Callable[[], datetime]) -> str:
 
 def read(path: Path) -> bytes:
     try:
-        return path.read_bytes()
+        return read_regular(path)
     except OSError as error:
         raise StorageError(f"cannot read {path}: {error}") from error
 

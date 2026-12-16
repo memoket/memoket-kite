@@ -463,7 +463,9 @@ kite secret remove staging
 
 All four commands require a terminal for input and output. Enter the value
 at the hidden prompt. KITE uses `/usr/bin/security` on macOS and `secret-tool`
-on Linux. Other platforms lack a backend. The keychain service is `memoket-kite`.
+on Linux. On Windows it uses Credential Manager. Credentials stay on this
+computer and can hold up to 2,560 UTF-8 bytes. Secret names are case-sensitive
+on all three platforms. The keychain service is `memoket-kite`.
 Each new item has a unique account tied to the memory and name. The `.xml` and
 `.sqlite3` paths for the same memory share a keychain account, so migration
 preserves existing accounts. To find an item indexed with different
@@ -629,8 +631,8 @@ path. A relative `--memory` path starts in the current folder. Both
 `--memory shared.xml` and `--memory shared.sqlite3` use `shared.sqlite3`
 and the same `shared.xml.kite/` folder for the salt, receipts, lock and
 snapshots. Other filenames select the database directly and use the full
-filename plus `.kite` for the folder beside it. The folder that holds the
-memory may be a symbolic link to a folder, as `~/Dropbox` is on macOS; KITE
+filename plus `.kite` for the folder beside it. On Unix the folder that holds the
+memory may be a symbolic link to a folder, as `~/Dropbox` is on macOS. KITE
 opens the folder it leads to and keeps its files there.
 
 On a case-insensitive filesystem, `shared.SQLITE3`, `shared.XML` and
@@ -822,8 +824,9 @@ Keep the archive private because it contains the full text of every note.
 Export checks the memory and salt against the same requirements as import
 and reports the repair command if validation fails.
 
-Export creates the archive with mode 0600 and refuses to overwrite an
-existing file. KITE flushes the archive and removes it if writing fails.
+Export creates an archive with mode 0600 on Unix or owner-only access on
+Windows. It refuses to overwrite existing files. KITE flushes the archive
+and removes it if writing fails.
 A crash can leave a partial archive behind. Import reads the entire gzip
 stream and checks the final checksum and length to detect incomplete files.
 
@@ -937,13 +940,43 @@ the sidecar folder. A committed change may still be in the write-ahead log.
 A file-level backup includes the grants and secret name index. Keep the
 salt with the database so KITE can check forgotten fingerprints.
 
-On Windows, KITE sets no access rules. The memory, its folder and every export
-take the rules of the folder they are in, and export says so; keep them in a
-folder only you can open. `kite memory check` and repair check file modes only
-on other systems.
+### Windows
 
-The commands that KITE prints for you to run are quoted for PowerShell on
-Windows and for a POSIX shell elsewhere.
+Use a local drive with Windows access controls, such as NTFS. KITE grants
+only your account access to its memory folder, database, receipts, snapshots,
+migration backup and exports. New files and subfolders inherit that rule,
+including SQLite's write-ahead log and shared memory index. `kite memory check`
+reports broader access and `kite memory repair` restores the rule on managed
+files and folders. For a custom database in an existing folder, give only
+your account full access to that folder and its children. KITE leaves that
+folder's permissions to you.
+
+KITE takes separate exclusive locks for writes and receipts. It retries
+blocked file moves and removals for about a second. Close other readers
+before retrying a blocked operation. KITE clears the read-only attribute
+just before removing or replacing a file it owns. It flushes files and
+skips directory fsync, which Windows does not provide.
+
+Before replacing a database, repair lists the original files in
+`recovery-*.json` in the sidecar folder and moves them to `displaced-*.bak`.
+After installing the replacement, repair renames the record to
+`published-*.json` and removes the copies and the record. If an interruption
+leaves either record, KITE blocks writes and reports the files.
+Keep the whole folder together. The record lists the replacement's volume
+and file ID and maps each copy to its original path. Check which database
+is in place before restoring any files. Never put an old WAL beside a new
+database. Move the recovery files aside only after verifying the database.
+
+KITE refuses reparse points, including junctions, at managed file and folder
+names. It holds the folder open during cleanup and checks its identity.
+Windows lacks descriptor-relative removal, and SQLite opens files by path.
+Keep parent folders under your control and avoid moving them during use.
+
+`kite setup` finds `kite.exe` and prints commands for PowerShell. The hooks
+and server use separate arguments or environment variables to pass paths.
+On Unix, printed commands use POSIX shell quoting.
+
+### Access limits
 
 The database stores note text without encryption. Any process running as you,
 including an agent with shell access, can read or change it. Governance
@@ -1014,6 +1047,7 @@ API. Follow a call from `commands.py` (CLI) or `mcp.py` (MCP) to
 - **Check access.** In `access/`, `reader.py` applies read rules,
   `grants.py` manages permissions and `secret_names.py` tracks which
   notes refer to keychain items.
+  `wincred.py` connects to Windows Credential Manager.
 - **Set up a host.** In `hosts/`, `catalog.py` lists supported agents and
   `agents.py` plans setup. `setup.py` installs the skill from `skill/SKILL.md`.
   `shell.py` quotes commands for PowerShell and POSIX shells.

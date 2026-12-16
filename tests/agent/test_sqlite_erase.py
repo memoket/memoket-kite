@@ -9,7 +9,6 @@ import multiprocessing
 import os
 import signal
 import sqlite3
-import stat
 from contextlib import closing
 from pathlib import Path
 
@@ -28,6 +27,7 @@ from memoket_kite.agent.storage.maintenance.recovery import (
 from memoket_kite.agent.storage.store import MemoryFile
 from memoket_kite.cli import main
 from memoket_kite.core.algebra import Store
+from tests.fake_windows import assert_private
 
 from .helpers import holding, join_children, receipt_ops
 from .sqlite_helpers import (
@@ -38,6 +38,8 @@ from .sqlite_helpers import (
     spoil_date_on_marker_change,
     write_legacy,
 )
+
+INTERRUPTED = 87 if os.name == "nt" else -signal.SIGKILL
 
 
 @pytest.mark.parametrize("operation", ["forget", "replace"])
@@ -52,9 +54,8 @@ def test_erase_clears_open_wal_and_snapshots(open_as, memory_file, operation, ob
         assert LEGACY_TEXT.encode() in wal.read_bytes()
         snapshots = memory.receipts_path.parent / "snapshots"
         assert any(LEGACY_TEXT.encode() in file.read_bytes() for file in snapshots.iterdir())
-        if os.name == "posix":
-            for path in (memory_file, wal, shm, *snapshots.iterdir()):
-                assert stat.S_IMODE(path.stat().st_mode) == 0o600, path
+        for path in (memory_file, wal, shm, *snapshots.iterdir()):
+            assert_private(path)
         if operation == "forget":
             result = memory.forget([entry["id"]])
         else:
@@ -146,6 +147,9 @@ def test_repair_completes_delayed_erase(open_as, memory_file, short_waits, capsy
 
 
 def _interrupt(*args, **kwargs):
+    """Exit the child at the selected write step without running Python cleanup."""
+    if os.name == "nt":
+        os._exit(INTERRUPTED)
     os.kill(os.getpid(), signal.SIGKILL)
 
 
@@ -157,7 +161,6 @@ def _interrupt_forget(path, home, project, note_id, step):
     AgentMemory(path, caller=Caller.agent("codex"), project=project, home=home).forget([note_id])
 
 
-@POSIX
 @pytest.mark.parametrize("finish", ["repair", "write"])
 def test_repair_detects_and_finishes_interrupted_erase(open_as, memory_file, home, demo, finish):
     memory = open_as()
@@ -168,7 +171,7 @@ def test_repair_detects_and_finishes_interrupted_erase(open_as, memory_file, hom
         target=_interrupt_forget, args=(memory_file, home, demo, entry["id"], "truncate")
     )
     forget.start()
-    join_children([forget], expected=-signal.SIGKILL, timeout=60)
+    join_children([forget], expected=INTERRUPTED, timeout=60)
     assert memory.recall("zircon")["notes"] == []
     assert holding(memory_file.parent, b"zircon") != []
     problems = check_memory(memory_file)["problems"]
@@ -348,7 +351,6 @@ def test_blocked_forget_can_be_retried(open_as, memory_file, monkeypatch, operat
     assert len(MemoryFile(memory_file).sidecar.versions()) == 1
 
 
-@POSIX
 def test_repair_cannot_restore_forgotten_text_after_interruption(open_as, memory_file, home, demo):
     memory = open_as()
     memory.remember([NoteInput("The lighthouse is lit at dusk.")])
@@ -361,7 +363,7 @@ def test_repair_cannot_restore_forgotten_text_after_interruption(open_as, memory
         target=_interrupt_forget, args=(memory_file, home, demo, entry["id"], "finish")
     )
     forget.start()
-    join_children([forget], expected=-signal.SIGKILL, timeout=60)
+    join_children([forget], expected=INTERRUPTED, timeout=60)
     assert holding(sidecar, b"zircon") == []
     damage_an_index(memory_file)
     result = repair_memory(memory_file)

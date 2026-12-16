@@ -17,6 +17,7 @@ import pytest
 
 from memoket_kite import StorageError
 from memoket_kite import _durable as durable
+from memoket_kite import _platform as platform
 from memoket_kite.agent import PERSON, NoteInput
 from memoket_kite.agent.hosts.shell import repair_command
 from memoket_kite.agent.storage import DamagedMemory, receipt_log
@@ -27,6 +28,7 @@ from memoket_kite.agent.storage.maintenance.recovery import NOT_BLOCKED, repair_
 from memoket_kite.agent.storage.notes.codebook import parse_memory
 from memoket_kite.agent.storage.store import MemoryFile
 from memoket_kite.cli import main
+from tests.fake_windows import FAKES, assert_private, simulated
 
 from .helpers import file_mode, holding, memory_sidecar, stored_ids
 
@@ -67,9 +69,9 @@ def test_every_commit_keeps_a_private_snapshot_and_only_the_newest_few(open_as, 
             assert db.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
             assert db.execute("SELECT count(*) FROM notes").fetchone() == (expected,)
     assert check_memory(memory_file)["snapshot_current"]
-    if sys.platform != "win32":
-        assert file_mode(file.sidecar.snapshots) == 0o700
-        assert all(file_mode(path) == 0o600 for path in versions)
+    assert_private(file.sidecar.snapshots, folder=True)
+    for path in versions:
+        assert_private(path)
 
 
 def test_a_damaged_file_stops_every_tool_and_names_the_repair_command(open_as, memory_file, home):
@@ -101,8 +103,7 @@ def test_repair_restores_the_newest_snapshot_and_keeps_the_damaged_file(open_as,
     assert check_memory(memory_file)["problems"] == []
     assert [row["id"] for row in memory.recall("beacon kept")["notes"]] == ids[::-1]
     assert memory.remember([NoteInput("Atlas uses port 8080.")])["stored"]
-    if sys.platform != "win32":
-        assert file_mode(damaged) == 0o600
+    assert_private(damaged)
 
 
 @pytest.mark.parametrize("failure", ["integrity", "validation", "limits", "binary"])
@@ -370,6 +371,7 @@ def test_the_repair_command_is_quoted_for_the_shell_of_each_platform(path, windo
     assert repair_command(path, windows=windows) == f"kite memory repair --memory {quoted}"
 
 
+@FAKES
 def test_removing_a_copy_waits_briefly_for_another_program_on_windows(tmp_path, monkeypatch):
     held = tmp_path / "000001.sqlite3"
     held.write_text(SECRET, "utf-8")
@@ -384,11 +386,13 @@ def test_removing_a_copy_waits_briefly_for_another_program_on_windows(tmp_path, 
             raise error
         return real_unlink(path, *args, **kwargs)
 
-    monkeypatch.setattr(durable.sys, "platform", "win32")
-    monkeypatch.setattr(durable.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(platform.time, "sleep", lambda seconds: None)
     monkeypatch.setattr(durable.os, "unlink", unlink)
-    durable.remove_file(held)
+    with simulated(monkeypatch) as fake:
+        durable.remove_file(held)
     assert len(refusals) == 2 and not held.exists()
+    (pin,) = [call for call in fake.named("CreateFileW") if call[1] == str(tmp_path)]
+    assert not pin[3] & 0x4  # FILE_SHARE_DELETE
 
 
 def test_check_reports_size_snapshots_and_the_repair_of_a_damaged_file(open_as, memory_file, kite):
@@ -410,6 +414,7 @@ def test_check_reports_size_snapshots_and_the_repair_of_a_damaged_file(open_as, 
     assert "no notes yet" not in out and "kite memory repair --memory" in err
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="symlinks need extra rights on Windows")
 def test_a_snapshot_folder_that_is_a_link_stops_a_forget_and_is_never_followed(
     open_as, memory_file, tmp_path
 ):

@@ -12,9 +12,10 @@ import pytest
 
 from memoket_kite import StorageError
 from memoket_kite import _durable as durable
+from memoket_kite import _platform as platform
 from memoket_kite.agent.storage import receipt_log, receipts
 
-LINKS = pytest.mark.skipif(sys.platform == "win32", reason="symbolic and hard links")
+LINKS = pytest.mark.skipif(sys.platform == "win32", reason="symlinks need extra rights on Windows")
 
 
 def _receipt(minute: int, op: str = "recall", **fields) -> dict:
@@ -137,7 +138,7 @@ def test_a_merged_log_whose_move_fails_stays_until_a_writer_moves_it(tmp_path, m
         receipt_log.append_record(path, _receipt(minute))
     local = [record["at"] for record in receipt_log.read(path)[0]]
     incoming = _lines(*(_receipt(minute) for minute in range(30, 33)))  # newer: they move it on
-    moves, real = [], durable._replace
+    moves, real = [], platform.replace
 
     def full(source, target):
         if target.parent == path.parent:
@@ -147,7 +148,7 @@ def test_a_merged_log_whose_move_fails_stays_until_a_writer_moves_it(tmp_path, m
         return real(source, target)
 
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(durable, "_replace", full)
+        patch.setattr(platform, "replace", full)
         with pytest.raises(StorageError, match="No space left"):
             receipt_log.merge(path, [incoming])
     assert moves == ["receipts.jsonl", "receipts.1.jsonl"]
@@ -163,7 +164,7 @@ def test_a_merge_whose_log_was_lost_keeps_its_mark(tmp_path, monkeypatch):
     monkeypatch.setattr(receipt_log, "ROTATE_BYTES", 300)
     for minute in range(4):
         receipt_log.append_record(path, _receipt(minute))
-    moves, real = [], durable._replace
+    moves, real = [], platform.replace
 
     def killed(source, target):
         real(source, target)
@@ -172,7 +173,7 @@ def test_a_merge_whose_log_was_lost_keeps_its_mark(tmp_path, monkeypatch):
             raise KeyboardInterrupt
 
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(durable, "_replace", killed)
+        patch.setattr(platform, "replace", killed)
         with pytest.raises(KeyboardInterrupt):
             receipt_log.merge(path, [_lines(*(_receipt(m) for m in range(30, 33)))])
     (tmp_path / "receipts.merging" / "receipts.1.jsonl").unlink()  # lost, as by hand
@@ -181,8 +182,7 @@ def test_a_merge_whose_log_was_lost_keeps_its_mark(tmp_path, monkeypatch):
     assert (tmp_path / "receipts.merging" / "generation.json").exists()
 
 
-@LINKS
-@pytest.mark.parametrize("kind", ["symbolic", "hard"])
+@pytest.mark.parametrize("kind", [pytest.param("symbolic", marks=LINKS), "hard"])
 def test_linked_receipt_logs_block_reads_writes_and_exports(tmp_path, kind):
     path = tmp_path / "receipts.jsonl"
     other = tmp_path / "notes.txt"
@@ -226,7 +226,7 @@ def test_cleanup_of_a_merge_folder_removes_only_what_a_merge_makes(tmp_path):
     path = tmp_path / "receipts.jsonl"
     receipt_log.append_record(path, _receipt(1))
     folder = tmp_path / "receipts.merging"
-    folder.mkdir(mode=0o700)
+    durable.private_directory(folder)
     names = ["notes.jsonl", "readme.txt", "receipts.jsonl", "receipts.3.jsonl"]
     for name in [*names, "staging-abcdefgh.xml", "generation.json.bak"]:
         (folder / name).write_text("x\n")
@@ -239,8 +239,9 @@ def test_cleanup_of_a_merge_folder_removes_only_what_a_merge_makes(tmp_path):
     assert [record["withheld"] for record in receipt_log.read(path)[0]] == [1, 2]
 
 
-@LINKS
-@pytest.mark.parametrize("kind", ["symbolic", "dangling", "hard"])
+@pytest.mark.parametrize(
+    "kind", [pytest.param("symbolic", marks=LINKS), pytest.param("dangling", marks=LINKS), "hard"]
+)
 @pytest.mark.parametrize("slot", ["rotating", "1", "3"])
 def test_linked_logs_block_rotation(tmp_path, kind, slot):
     live = tmp_path / "receipts.jsonl"

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import io
 import json
 import os
@@ -13,9 +14,14 @@ from pathlib import Path
 import pytest
 
 import memoket_kite
+from memoket_kite import _platform, _process
+from memoket_kite.agent.hosts import agents, catalog, configfile
 from memoket_kite.agent.hosts import setup as host_setup
 from memoket_kite.agent.hosts.setup import SetupError, setup
 from memoket_kite.errors import ConfigurationError
+from tests.fake_windows import sharing_violation, windows_environment
+
+pytestmark = pytest.mark.usefixtures("verify_windows_teardown")
 
 KITE = Path("/opt/tools/kite-env/bin/kite")
 
@@ -94,15 +100,19 @@ def test_print_uses_host_and_memory_locations_without_installing(
     config = tmp_path / "config"
     environ = {
         config_var: str(config),
-        "KITE_HOME": "/srv/kite-home",
-        "KITE_MEMORY": "/srv/memory.xml",
+        "KITE_HOME": str(tmp_path / "kite-home"),
+        "KITE_MEMORY": str(tmp_path / "memory.xml"),
     }
     command, copy = _setup(host, tmp_path, runner, environ, print_only=True).splitlines()
     assert command.startswith(f"{registration} -- {KITE} mcp --agent ")
-    assert command.endswith("--home /srv/kite-home --memory /srv/memory.xml")
+    assert command.endswith(
+        host_setup.host_command_line(
+            ["--home", environ["KITE_HOME"], "--memory", environ["KITE_MEMORY"]]
+        )
+    )
     folder = config if host == "claude" else tmp_path / "home/.agents"
     assert copy == f"# then copy the kite-memory skill to {folder / 'skills/kite-memory/SKILL.md'}"
-    assert not runner.calls and not config.exists() and not Path("/srv/kite-home").exists()
+    assert not runner.calls and not config.exists() and not Path(environ["KITE_HOME"]).exists()
 
 
 @pytest.mark.parametrize("host", ["claude", "codex"])
@@ -269,13 +279,14 @@ def test_a_replacement_whose_removal_fails_gives_the_whole_setup_again(tmp_path)
     assert str(failed.value).endswith("to try again, run: kite setup codex --force")
 
 
+def _refuse_install(staged, target, before, *, ours):
+    raise PermissionError("read-only")
+
+
 def test_a_skill_that_cannot_be_installed_after_registering_gives_the_whole_setup_again(
     tmp_path, monkeypatch
 ):
-    def refuse(source, target):
-        raise PermissionError("read-only")
-
-    monkeypatch.setattr(host_setup.os, "replace", refuse)
+    monkeypatch.setattr(host_setup, "publish_copy", _refuse_install)
     with pytest.raises(SetupError) as failed:
         _setup("codex", tmp_path, FakeHost())
     assert "registered kite_memory with codex, but could not install the skill" in str(failed.value)
@@ -382,13 +393,19 @@ def test_identical_skill_text_with_crlf_can_be_installed_without_force(tmp_path)
 
 @pytest.mark.parametrize("host", ["claude", "codex"])
 def test_staging_cleanup_preserves_the_error_and_recovery_command(tmp_path, monkeypatch, host):
-    def refuse(*args, **kwargs):
-        raise PermissionError("read-only")
+    cleanup = []
 
-    monkeypatch.setattr(host_setup.os, "replace", refuse)
-    monkeypatch.setattr(Path, "unlink", refuse)
-    with pytest.raises(SetupError, match=f"could not install the skill.*kite setup {host} --force"):
+    def refuse_cleanup(path):
+        cleanup.append(path)
+        raise PermissionError("cleanup failed")
+
+    monkeypatch.setattr(host_setup, "publish_copy", _refuse_install)
+    monkeypatch.setattr(host_setup, "remove_own_file", refuse_cleanup)
+    with pytest.raises(
+        SetupError, match=f"could not install the skill.*read-only.*kite setup {host} --force"
+    ):
         _setup(host, tmp_path)
+    assert len(cleanup) == 1 and cleanup[0].suffix == ".staged"
 
 
 @pytest.mark.parametrize("host", ["claude", "codex"])
@@ -527,7 +544,7 @@ def test_setup_leaves_an_identical_skill_and_kite_json_in_place(tmp_path, again)
     skill = tmp_path / "home/.claude/skills/kite-memory/SKILL.md"
     source = tmp_path / "dotfiles/SKILL.md"
     source.parent.mkdir()
-    source.write_bytes(skill.read_bytes().replace(b"\n", b"\r\n"))
+    source.write_bytes(host_setup.skill_text().replace("\n", "\r\n").encode())
     source.chmod(0o600)
     skill.unlink()
     skill.symlink_to(source)
@@ -747,3 +764,109 @@ def test_kites_own_skill_saved_by_another_setup_meanwhile_is_no_edit(tmp_path):
 
     assert "Registered kite_memory with claude." in _setup("claude", tmp_path, saving)
     assert skill.read_text("utf-8") == host_setup.skill_text()
+
+
+@pytest.mark.parametrize("filename", ["mcp.json", "SKILL.md", "kite.json", "kite-memory.zip"])
+@pytest.mark.parametrize("existing", [False, True])
+def test_windows_setup_keeps_a_save_during_a_sharing_delay(
+    tmp_path, monkeypatch, filename, existing
+):
+    target = tmp_path / filename
+    if existing:
+        target.write_bytes(b"old")
+    calls = []
+
+    def blocked(source, dest):
+        assert Path(dest) == target
+        calls.append(dest)
+        if len(calls) > 1:
+            pytest.fail("setup retried over a concurrent save")
+        raise sharing_violation(target)
+
+    def save(_):
+        before = target.stat() if existing else None
+        target.write_bytes(b"saved while in use")
+        if before:
+            assert os.path.samestat(before, target.stat())
+
+    with windows_environment(monkeypatch):
+        with monkeypatch.context() as fault:
+            fault.setattr(os, "replace" if existing else "rename", blocked)
+            fault.setattr(_platform.time, "sleep", save)
+            if filename == "mcp.json":
+                with pytest.raises(configfile.ChangedMeanwhile):
+                    configfile.write_atomically(target, "new", expected="old" if existing else "")
+            else:
+                with pytest.raises(SetupError, match="changed while setup ran"):
+                    if filename == "SKILL.md":
+                        host_setup.install_skill(target, force=True)
+                    elif filename == "kite.json":
+                        host_setup._record_command(target, str(KITE), "old" if existing else None)
+                    else:
+                        agents._write_skill_zip(target)
+    assert calls == [target]
+    assert target.read_bytes() == b"saved while in use"
+    assert list(tmp_path.iterdir()) == [target]
+
+
+def test_windows_setup_previews_the_same_batch_arguments_as_registration(tmp_path, monkeypatch):
+    monkeypatch.setattr(sys, "platform", "win32")
+    launcher = str(tmp_path / "Émilie's & ^" / "codex.cmd")
+    machine = catalog.Machine(tmp_path, {}, "win32", lambda name: launcher)
+    kite = Path(r"C:\A&B\%USERPROFILE%\kite.exe")
+    registration, _, _, marketplace, install = agents._host_plan("codex", machine, kite)
+    for line in (registration, marketplace, install):
+        assert "System.Diagnostics.ProcessStartInfo" in line
+        assert "$s.Arguments = '/d /v:off /s /c " in line
+        assert "Émilie''s & ^" in line
+        assert "EnvironmentVariables['_KITE_ARG_0']" in line
+    assert f"EnvironmentVariables['_KITE_ARG_5'] = '{kite}'" in registration
+    assert "EnvironmentVariables['_KITE_ARG_1'] = 'plugin'" in marketplace
+    assert "EnvironmentVariables['_KITE_ARG_3'] = 'kite@memoket'" in install
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="requires Windows command interpreters")
+@pytest.mark.parametrize("shell", ["powershell.exe", "pwsh.exe"])
+def test_windows_command_interpreters_keep_setup_paths_verbatim(tmp_path, monkeypatch, shell):
+    if not _process.which(shell) and not os.environ.get("GITHUB_ACTIONS"):
+        pytest.skip(f"{shell} is not installed")
+    launcher = tmp_path / "Émilie's & %PATH% ^" / "codex.cmd"
+    launcher.parent.mkdir()
+    launcher.write_text('@echo off\n"%KITE_TEST_PYTHON%" "%~dp0echo.py" %*\n', encoding="ascii")
+    launcher.with_name("echo.py").write_text(
+        "import json, sys\nprint(json.dumps(sys.argv[1:]))\n", encoding="ascii"
+    )
+    monkeypatch.setenv("KITE_TEST_PYTHON", sys.executable)
+    args = [
+        "mcp",
+        "add",
+        "kite_memory",
+        "--",
+        r"C:\A&B\%USERPROFILE%\kite.exe",
+        "mcp",
+        "--agent",
+        "codex",
+        "--home",
+        r"C:\Émilie's 记忆\^%PATH%!folder!",
+    ]
+    machine = catalog.Machine(tmp_path, {"KITE_HOME": args[-1]}, "win32", lambda _: str(launcher))
+    preview = agents._host_plan("codex", machine, Path(args[4]))[0]
+
+    def check_printed(line, expected):
+        encoded = base64.b64encode(line.encode("utf-16le")).decode("ascii")
+        result = host_setup.run_command(
+            [shell, "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded], cwd=tmp_path
+        )
+        assert result.returncode == 0, result.stderr
+        assert json.loads(result.stdout) == expected
+
+    check_printed(preview, args)
+    args.extend(['say "hi"', r"a\"&b ^%PATH%!", "trailing slash\\", ""])
+    result = host_setup.run_command([str(launcher), *args], cwd=tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == args
+
+    native = [sys.executable, str(launcher.with_name("echo.py"))]
+    check_printed(host_setup.host_command_line([*native, *args]), args)
+    check_printed(host_setup.host_command_line([str(launcher), *args]), args)
+    check_printed(host_setup.host_command_line([*native, *args[:-4]]), args[:-4])

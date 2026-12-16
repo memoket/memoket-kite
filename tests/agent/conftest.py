@@ -126,6 +126,26 @@ def write_policy(home) -> Callable[[object], None]:
     return write
 
 
+@pytest.fixture(scope="module")
+def verify_windows_teardown():
+    """The simulator and injected faults must restore the original file APIs."""
+    connect, rename, lstat = sqlite3.connect, os.rename, os.lstat
+    yield
+    assert sqlite3.connect is connect
+    assert os.rename is rename
+    assert os.lstat is lstat
+
+
+@pytest.fixture
+def private_parent(tmp_path):
+    """Custom database paths need a parent with private, inheritable access rules."""
+    if os.name == "nt":
+        from memoket_kite._durable import private_directory
+
+        private_directory(tmp_path)
+    return tmp_path
+
+
 @pytest.fixture
 def moved(tmp_path, demo):
     """Open the same project in a second KITE folder."""

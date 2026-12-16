@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from memoket_kite import _platform
 from memoket_kite._durable import (
     FolderNotFlushed,
     UnsafeLocation,
@@ -22,9 +23,11 @@ from memoket_kite._durable import (
     disk_spelling,
     exclusive_lock,
     fsync_directory,
+    list_managed,
     open_regular,
     private_directory,
     replace_bytes,
+    sidecar_folder,
 )
 from memoket_kite.agent.storage import database as sql
 from memoket_kite.agent.storage import receipt_log, receipts, schema
@@ -145,6 +148,27 @@ def write_index(
         raise StorageError(f"could not write {path}") from error
 
 
+def managed_paths(file: MemoryFile) -> Iterator[tuple[Path, bool]]:
+    """Yield access files and their folders without following directory links."""
+    home = file.home
+    if not os.path.lexists(home):
+        return
+    check_managed_folder(home)
+    journal = sidecar_folder(home / "grants.json")
+    locks = (home / f"{key}.json.lock" for key in TABLES)
+    files = [path for path in locks if os.path.lexists(path)]
+    if os.path.lexists(journal):
+        check_managed_folder(journal)
+        yield journal, True
+        files += [journal / name for name in list_managed(journal)]
+        if os.path.lexists(journal / "pending.json"):
+            files.append(journal / "pending.json")
+    if files:
+        yield home, True
+        for path in files:
+            yield path, False
+
+
 def scope_id(file: MemoryFile) -> str:
     return hashlib.sha256(os.fsencode(disk_spelling(file.home.resolve()))).hexdigest()[:24]
 
@@ -168,6 +192,9 @@ def memory_ids(memory: Path) -> tuple[str, str]:
     if xml is None or not database.exists():
         return prefix(disk_spelling(xml or path)), prefix(xml or path)
     canonical = disk_spelling(database)
+    # Windows resolves the existing database's case, but the XML leaf may be absent.
+    if memory.name != path.name and not memory.is_symlink():
+        xml = xml.with_stem(memory.stem)
     return prefix(_xml_account(canonical)), prefix(xml)
 
 
@@ -270,7 +297,7 @@ class _Legacy:
             replace_bytes(backup, original, staging=self.path.parent, check=lambda _: None)
             write_index(self.path.parent, self.key, self.remaining, compact=True)
         else:
-            os.rename(self.path, backup)
+            _platform.rename(self.path, backup)
             fsync_directory(self.path.parent)
 
 

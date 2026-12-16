@@ -6,7 +6,6 @@ import io
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 import zipfile
@@ -17,6 +16,8 @@ from functools import partial
 from pathlib import Path
 from typing import TextIO
 
+from memoket_kite import _platform, _process
+from memoket_kite._durable import remove_own_file
 from memoket_kite.agent.hosts import catalog, configfile
 from memoket_kite.agent.hosts.catalog import (
     AGENTS,
@@ -32,14 +33,16 @@ from memoket_kite.agent.hosts.setup import (
     EditedSkill,
     Runner,
     SetupError,
-    command_line,
+    host_command_line,
     install_skill,
     is_kite_skill,
     kite_executable,
     location_args,
+    publish_copy,
     run_command,
     setup,
     skill_text,
+    stage_copy,
 )
 from memoket_kite.agent.mcp import INSTALL_HINT
 from memoket_kite.governance.policy import kite_home
@@ -78,12 +81,14 @@ def _run(runner: Runner, command: list[str]) -> str:
     try:
         result = runner(command)
     except subprocess.TimeoutExpired as error:
-        raise SetupError(f"{command_line(command)} did not finish") from error
+        raise SetupError(f"{host_command_line(command)} did not finish") from error
     except (OSError, ValueError, subprocess.SubprocessError) as error:
-        raise SetupError(f"could not run {command_line(command)}: {error}") from error
+        raise SetupError(f"could not run {host_command_line(command)}: {error}") from error
     if result.returncode != 0:
         detail = (result.stderr or result.stdout or "").strip().splitlines()
-        raise SetupError(f"{command_line(command)} failed" + (f": {detail[-1]}" if detail else ""))
+        raise SetupError(
+            f"{host_command_line(command)} failed" + (f": {detail[-1]}" if detail else "")
+        )
     return result.stdout
 
 
@@ -95,7 +100,7 @@ def _listing(runner: Runner, command: list[str], key: str | None) -> list[dict[s
         if not isinstance(items, list):
             raise ValueError("not a list")
     except (ValueError, AttributeError) as error:
-        raise SetupError(f"could not read what {command_line(command)} printed") from error
+        raise SetupError(f"could not read what {host_command_line(command)} printed") from error
     return [item for item in items if isinstance(item, dict)]
 
 
@@ -145,7 +150,7 @@ def install_plugin(runner: Runner, exe: str, host: str) -> None:
     if found is None:
         _run(runner, [exe, "plugin", "marketplace", "add", MARKETPLACE])
     elif not found[0]:
-        remove = command_line([exe, "plugin", "marketplace", "remove", "memoket"])
+        remove = host_command_line([exe, "plugin", "marketplace", "remove", "memoket"])
         raise SetupError(
             f"the memoket marketplace comes from {found[1]}, not {MARKETPLACE}, so {PLUGIN} "
             f"was not installed; to use KITE's, run {remove}, then kite setup {host}"
@@ -181,6 +186,11 @@ def _connect_host(result: Result, m: Machine, kite: Path, force: bool, runner: R
     result.done.append("memory server")
     install_plugin(run, exe, host)
     result.done.append(f"plugin {PLUGIN}")
+    if host == "codex" and m.platform == "win32" and not m.runs("node"):
+        result.notes.append(
+            "Codex starts the KITE plugin with node, which is not on PATH; install Node.js "
+            "so its hooks and pane can run"
+        )
 
 
 class _Lines:
@@ -311,17 +321,23 @@ def _kept_upload(path: Path) -> str | None:
 
 def _write_skill_zip(path: Path) -> None:
     data = _zipped_skill()
+    before = None
     with suppress(OSError):
-        if path.read_bytes() == data:
+        before = path.read_bytes()
+        if before == data:
             return
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    staged = path.with_name(f".{path.name}.staged")
+    staged = (
+        stage_copy(path, data) if _platform.windows() else path.with_name(f".{path.name}.staged")
+    )
     try:
-        staged.write_bytes(data)
-        os.replace(staged, path)
+        if not _platform.windows():
+            staged.write_bytes(data)
+        ours = _platform.windows() and _kept_upload(path) is None
+        publish_copy(staged, path, before, ours=ours)
     finally:
         with suppress(OSError):
-            staged.unlink(missing_ok=True)
+            remove_own_file(staged)
 
 
 def _tilde(path: Path, m: Machine) -> str:
@@ -350,18 +366,30 @@ def _skill_zip(m: Machine) -> Path:
 
 def _host_plan(host: str, m: Machine, kite: Path) -> list[str]:
     out = _Lines()
-    setup(host, print_only=True, executable=kite, environ=m.environ, home=m.home, out=out)
     exe = catalog.host_command(m, host)
-    # A command found through KITE_CODEX or an app bundle does not run under its bare name.
-    shown = command_line([exe]) if exe and exe != m.which(host) else host
+    if m.platform == "win32" and exe:
+        # PowerShell can choose a different shim when given only the program name.
+        shown = exe if os.path.dirname(exe) else m.which(exe) or exe
+    else:
+        shown = exe if exe and exe != m.which(host) else host
+    setup(
+        host,
+        print_only=True,
+        preview_host=shown,
+        executable=kite,
+        environ=m.environ,
+        home=m.home,
+        out=out,
+    )
     install = "install" if host == "claude" else "add"
     return [
-        *(shown + line[len(host) :] if line.startswith(f"{host} ") else line for line in out.lines),
+        *out.lines,
         f"# then write {json.dumps({'kite': str(kite)})} to {_recorded(m)}",
         # A memoket marketplace from another source would serve another publisher's plugin.
-        f"{shown} plugin marketplace add {MARKETPLACE}"
-        f"  # unless the listed memoket marketplace comes from {MARKETPLACE}",
-        f"{shown} plugin {install} {PLUGIN}  # unless {PLUGIN} is already installed",
+        host_command_line([shown, "plugin", "marketplace", "add", MARKETPLACE])
+        + f"  # unless the listed memoket marketplace comes from {MARKETPLACE}",
+        host_command_line([shown, "plugin", install, PLUGIN])
+        + f"  # unless {PLUGIN} is already installed",
     ]
 
 
@@ -479,7 +507,7 @@ def connect(
     executable: Path | None = None,
     environ: Mapping[str, str] = os.environ,
     home: Path | None = None,
-    which: Callable[[str], str | None] = shutil.which,
+    which: Callable[[str], str | None] = _process.which,
     platform: str = sys.platform,
     applications: Path = Path("/Applications"),
     runner: Runner = run_command,

@@ -24,6 +24,44 @@ jobs:
       - name: Check that the shipped policy copies match governance/
         run: node governance/sync.mjs --check
 
+  test-windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      PYTHONUTF8: "1"
+      # Keep hashed fixtures byte for byte, including in temporary Git repositories.
+      GIT_CONFIG_COUNT: "1"
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: "false"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: python -m pip install -e ".[dev,benchmark,mcp]"
+      - run: python -m pytest -p no:cacheprovider
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: ${{ !cancelled() }}
+        with:
+          node-version: '24.16.0'
+      - name: Test the Codex plugin and Windows hook commands
+        if: ${{ !cancelled() }}
+        working-directory: plugins/kite-codex
+        env:
+          USERPROFILE: ${{ runner.temp }}\codex-test-user
+        run: npm ci --no-audit --no-fund && npm test
+      - name: Test the Claude plugin
+        if: ${{ !cancelled() }}
+        working-directory: .github/ci/claude-plugin
+        env:
+          CLAUDE_CONFIG_DIR: ${{ runner.temp }}\claude-test-config
+          CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1'
+          DISABLE_AUTOUPDATER: '1'
+        run: npm ci --no-audit --no-fund && npm test
+
   test:
     runs-on: ubuntu-latest
     strategy:

@@ -12,7 +12,7 @@ import pytest
 
 from memoket_kite._durable import folds_case
 
-POSIX = pytest.mark.skipif(os.name != "posix", reason="POSIX signals and links to folders")
+POSIX = pytest.mark.skipif(os.name != "posix", reason="POSIX links to folders")
 
 
 FOLDS = pytest.mark.skipif(

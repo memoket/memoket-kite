@@ -528,6 +528,7 @@ def test_a_replaced_note_may_be_refined_again(open_as):
     assert result["refused"] == [] and result["forgot"] == [new]
 
 
+@pytest.mark.usefixtures("private_parent")
 def test_changing_only_protected_words_leaves_recall_identical(tmp_path, demo, home):
     def search(name, held):
         memory = AgentMemory(tmp_path / name, caller=Caller.agent("codex"), project=demo, home=home)

@@ -32,6 +32,8 @@ KITE keeps titles, paths, hosts, messages, file contents and command output out 
 
 At most once a day, a hook removes other threads' bookkeeping and fingerprints when no hook has run in them for more than 60 days. The hook keeps the thread that triggered it. The same pass removes call start times older than an hour from every thread, left when a call's two hooks arrived out of order.
 
+On Windows the Console cache inherits the permissions of the plugin data directory. Keep that directory private. The [shared memory folder](../../docs/agent-memory.md) has separate access rules.
+
 ## Install
 
 Use a Codex desktop build with MCP Apps and thread side panels, and Node.js 20 or later available on the app's PATH. From a terminal with the Codex CLI, run

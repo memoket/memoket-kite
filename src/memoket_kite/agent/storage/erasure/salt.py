@@ -8,7 +8,13 @@ import stat
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-from memoket_kite._durable import fsync_directory, is_link, private_file
+from memoket_kite import _platform
+from memoket_kite._durable import (
+    check_managed_folder,
+    fsync_directory,
+    private_file,
+    read_regular,
+)
 from memoket_kite.agent.storage.erasure.fingerprint import VERSION
 from memoket_kite.agent.storage.notes.codebook import ensure_child
 from memoket_kite.errors import StorageError
@@ -52,10 +58,12 @@ def fingerprinted(root: ET.Element) -> bool:
 def read_salt(path: Path) -> bytes | None:
     """The salt at `path`, or None when there is none; a link there is refused."""
     try:
+        if _platform.windows():
+            check_managed_folder(path.parent)
         status = os.lstat(path)
-        if is_link(status) or status.st_nlink != 1 or not stat.S_ISREG(status.st_mode):
+        if _platform.is_link(status) or status.st_nlink != 1 or not stat.S_ISREG(status.st_mode):
             raise StorageError(f"the salt file {path} is a link or not a regular file")
-        return path.read_bytes()
+        return read_regular(path)
     except FileNotFoundError:
         return None
     except OSError as error:
@@ -90,7 +98,8 @@ def ensure_salt(root: ET.Element, path: Path, memory: Path) -> bytes:
 def _new_salt(path: Path) -> bytes:
     """Make the salt of a memory without fingerprints; a second writer reads the first's."""
     try:
-        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | _platform.BINARY
+        descriptor = _platform.open_file(path, flags, 0o600)
     except FileExistsError:
         salt = read_salt(path)
         if salt is None or len(salt) < SALT_BYTES:

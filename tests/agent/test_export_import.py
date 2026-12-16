@@ -9,7 +9,6 @@ import os
 import re
 import shlex
 import sqlite3
-import stat
 import sys
 import tarfile
 from contextlib import closing
@@ -18,10 +17,10 @@ from pathlib import Path
 
 import pytest
 
-from memoket_kite import StorageError, __version__
+from memoket_kite import StorageError, __version__, _platform
 from memoket_kite.agent import AgentMemory, Caller, NoteInput
 from memoket_kite.agent.hosts import shell
-from memoket_kite.agent.storage import receipt_log
+from memoket_kite.agent.storage import database, receipt_log
 from memoket_kite.agent.storage import store as store_module
 from memoket_kite.agent.storage.files import MemorySidecar
 from memoket_kite.agent.storage.maintenance import archive, backups, recovery
@@ -35,6 +34,7 @@ from memoket_kite.agent.storage.maintenance.recovery import (
 )
 from memoket_kite.agent.storage.store import MemoryFile
 from memoket_kite.cli import main
+from tests.fake_windows import FAKES, assert_private, simulated
 
 from .helpers import (
     FORGOTTEN_TEXT,
@@ -44,8 +44,6 @@ from .helpers import (
     minute_clock,
     replaced_files,
 )
-
-POSIX = pytest.mark.skipif(sys.platform == "win32", reason="POSIX file modes")
 
 
 def _disk_full(*args, **kwargs):
@@ -82,12 +80,11 @@ def test_an_export_moves_the_memory_with_its_forgotten_notes(
     assert len(MemoryFile(moved.path).sidecar.versions()) == 2
 
 
-@POSIX
 def test_an_export_is_one_private_file_with_a_manifest_of_checksums(open_as, memory_file, tmp_path):
     fill_for_export(open_as)
     bundle = tmp_path / "kite-backup.tar.gz"
     export_memory(bundle, memory_file, clock=_clock)
-    assert stat.S_IMODE(bundle.stat().st_mode) == 0o600
+    assert_private(bundle)
     manifest, files = read_export(bundle)
     with tarfile.open(bundle) as packed:
         assert set(packed.getnames()) == {"manifest.json", "agents.xml", "salt", "receipts.jsonl"}
@@ -133,8 +130,7 @@ def test_import_refuses_a_memory_with_notes_unless_told_to_replace_it(
     manifest, files = read_export(kept)
     assert (files["agents.xml"], files["salt"], manifest["notes"]) == (before, own_salt, 1)
     assert kept.with_suffix("").with_suffix(".salt").read_bytes() == own_salt
-    if sys.platform != "win32":
-        assert stat.S_IMODE(kept.stat().st_mode) == 0o600
+    assert_private(kept)
     assert MemoryFile(moved.path).sidecar.xml_bytes() == MemoryFile(memory_file).sidecar.xml_bytes()
     file = MemoryFile(moved.path)
     (only,) = file.sidecar.versions()
@@ -398,7 +394,6 @@ def test_import_keeps_a_damaged_memory_it_replaces_with_its_salt(
     assert (memory_sidecar(moved.path) / "replaced-20261207T184500Z.salt").read_bytes() == own_salt
 
 
-@POSIX
 def test_the_readable_export_lists_every_note_in_full(open_as, memory_file, tmp_path):
     memory = open_as()
     for start in range(0, 60, 20):
@@ -417,7 +412,7 @@ def test_the_readable_export_lists_every_note_in_full(open_as, memory_file, tmp_
         ["demo"],
     )
     assert rows[-1]["speaker"] == "other" and rows[-1]["project"] == memory.project.id
-    assert stat.S_IMODE(out.stat().st_mode) == 0o600
+    assert_private(out)
 
 
 def test_the_import_command_refuses_and_names_replace(kite, tmp_path, memory_file):
@@ -439,7 +434,7 @@ def test_an_export_never_replaces_a_file_that_appears_meanwhile(
 ):
     fill_for_export(open_as)
     target = tmp_path / "kite-backup.tar.gz"
-    real_open = os.open
+    real_open = _platform.open_file
 
     def raced(path, *args, **kwargs):
         if Path(path) == target:
@@ -447,7 +442,7 @@ def test_an_export_never_replaces_a_file_that_appears_meanwhile(
         return real_open(path, *args, **kwargs)
 
     with monkeypatch.context() as fault:
-        fault.setattr(os, "open", raced)
+        fault.setattr(_platform, "open_file", raced)
         with pytest.raises(StorageError, match="already exists"):
             export_memory(target, memory_file)
     assert target.read_bytes() == b"the other export"
@@ -506,6 +501,7 @@ def test_an_export_refuses_a_memory_whose_salt_is_lost(open_as, memory_file, tmp
     assert not (tmp_path / "kite-backup.tar.gz").exists()
 
 
+@pytest.mark.usefixtures("private_parent")
 def test_an_export_made_under_other_policy_rules_is_imported_only_when_accepted(
     open_as, memory_file, moved, tmp_path, write_policy, kite
 ):
@@ -565,18 +561,24 @@ def test_the_policy_refusal_prints_an_extract_command_that_runs_as_shown(tmp_pat
     )
     command = shell.command_line(["tar", "-xzf", str(origin), "policy.json"])
     assert f"with {command}, check them" in message
-    assert shlex.split(command) == ["tar", "-xzf", str(origin), "policy.json"]
+    if sys.platform == "win32":
+        assert command == f"tar -xzf '{origin}' policy.json"
+    else:
+        assert shlex.split(command) == ["tar", "-xzf", str(origin), "policy.json"]
 
 
-def test_on_windows_an_export_warns_that_it_takes_the_folder_access_rules(
-    open_as, memory_file, tmp_path, monkeypatch, kite
-):
-    open_as().remember([NoteInput("Beacon uses port 7070.")])
-    monkeypatch.setattr(recovery, "_windows", lambda: True)
-    code, _, err = kite("memory", "export", str(tmp_path / "kite-backup.tar.gz"))
-    assert code == 0 and "access rules of the folder" in err
-    code, _, err = kite("memory", "export", str(tmp_path / "notes.jsonl"), "--jsonl")
-    assert code == 0 and "access rules of the folder" in err
+@FAKES
+def test_windows_exports_are_private_at_creation(open_as, tmp_path, monkeypatch, kite):
+    with simulated(monkeypatch) as fake:
+        open_as().remember([NoteInput("Beacon uses port 7070.")])
+        for name, extra in (("kite-backup.tar.gz", ()), ("notes.jsonl", ("--jsonl",))):
+            code, _, err = kite("memory", "export", str(tmp_path / name), *extra)
+            assert code == 0 and err == ""
+            created = [
+                call for call in fake.named("CreateFileW") if call[1] == str(tmp_path / name)
+            ]
+            assert [call[4] for call in created] == [1]  # CREATE_NEW: never over a file
+            assert fake.dacl(tmp_path / name) == f"D:P(A;;FA;;;{fake.user})"
 
 
 def test_review_waits_for_the_usage_history_of_imported_notes(memory_file, moved, tmp_path, demo):
@@ -768,7 +770,7 @@ def test_a_snapshot_that_cannot_be_checked_stops_a_replace_and_a_repair(
             real = sqlite3.connect
 
             def unreadable(path, *args, **kwargs):
-                if str(path).partition("?")[0] == newest.as_uri():
+                if str(path).partition("?")[0] == database._uri(newest):
                     raise sqlite3.OperationalError("unable to open database file")
                 return real(path, *args, **kwargs)
 
@@ -878,6 +880,20 @@ def test_resumed_undo_has_one_receipt_per_direction(
     records, incomplete = receipt_log.read(file.sidecar.receipts)
     assert not incomplete
     assert sum(row["op"] == "import" for row in records) == 2
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX export path errors")
+def test_export_handles_invalid_parent_and_overlong_name(kite, tmp_path):
+    parent = tmp_path / "plain"
+    parent.touch()
+    assert kite("remember", "The lighthouse uses blue glass.")[0] == 0
+    for target in (parent / "out.tar.gz", tmp_path / ("a" * 300)):
+        code, _, message = kite("memory", "export", str(target))
+        assert code == 1 and str(tmp_path) in message
+    link = tmp_path / "dangling"
+    link.symlink_to(tmp_path / "missing")
+    assert kite("memory", "export", str(link))[0] == 1
+    assert link.is_symlink() and not link.exists()
 
 
 def test_interrupted_import_commands_preserve_external_home(

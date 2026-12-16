@@ -12,9 +12,10 @@ from memoket_kite import StorageError
 from memoket_kite import _durable as durable
 from memoket_kite.agent.storage.store import MemoryFile
 
-pytestmark = pytest.mark.skipif(os.name == "nt", reason="POSIX directory descriptors")
+POSIX = pytest.mark.skipif(os.name == "nt", reason="POSIX directory descriptors and modes")
 
 
+@POSIX
 @pytest.mark.parametrize("single", [True, False])
 def test_cleanup_ignores_replacement_folder(tmp_path, monkeypatch, single):
     folder, moved, outside = (tmp_path / name for name in ("snapshots", "moved", "outside"))
@@ -38,6 +39,7 @@ def test_cleanup_ignores_replacement_folder(tmp_path, monkeypatch, single):
     assert not (moved / name).exists()
 
 
+@POSIX
 def test_directory_swap_before_open_stops_cleanup(tmp_path, monkeypatch):
     folder, moved, outside = (tmp_path / name for name in ("sidecar", "moved", "outside"))
     name = "staging-abcdefgh.xml"
@@ -68,6 +70,7 @@ def test_cleanup_removes_staged_database_and_side_files(tmp_path):
     assert list(folder.iterdir()) == [folder / (name + "-extra")]
 
 
+@POSIX
 def test_repair_preserves_hard_link_permissions(tmp_path):
     path = tmp_path / "receipts.jsonl"
     path.touch()

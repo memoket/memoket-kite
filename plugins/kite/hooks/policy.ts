@@ -1,5 +1,6 @@
 // Console policy precedence: shipped profile, legacy word lists, then a valid policy.json.
 
+import { isAbsolutePath, isWindowsPath } from './paths'
 import { LEVEL_RANK, type ItemLevel } from './model'
 import type { Policy, PolicyClass, ReadRule, SendLevel, WriteRule } from './policy-data'
 
@@ -86,11 +87,6 @@ export function sendAlerts(level: ItemLevel, policy: Policy): boolean {
   return floor === 'any' || LEVEL_RANK[level] >= LEVEL_RANK[floor]
 }
 
-/** Whether a path is absolute on any system `kite setup` runs on: POSIX, drive-rooted (`C:/`, `C:\`) or UNC. */
-export function isAbsolutePath(path: string): boolean {
-  return path.startsWith('/') || /^[A-Za-z]:[\\/]/.test(path) || /^\\\\[^\\/]+[\\/][^\\/]+/.test(path)
-}
-
 /**
  * KITE's own folder, where policy.json and kite.json live, as the CLI reads
  * `$KITE_HOME`: `~` or a leading `~/` is the home folder, any other relative
@@ -99,7 +95,8 @@ export function isAbsolutePath(path: string): boolean {
  */
 export function kiteHomeFrom(configured: string | undefined, home: string): string | undefined {
   if (!configured) return `${home}/.local/share/kite`
-  const dir = configured === '~' ? home : configured.startsWith('~/') ? home + configured.slice(1) : configured
+  const expand = configured.startsWith('~/') || (isWindowsPath(home) && configured.startsWith('~\\'))
+  const dir = configured === '~' ? home : expand ? home + configured.slice(1) : configured
   if (!isAbsolutePath(dir)) return undefined
   const trimmed = dir.replace(/[\\/]+$/, '')
   // A root keeps its separator: `C:` alone names a drive's working folder, not its root.

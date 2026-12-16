@@ -11,13 +11,15 @@ import xml.etree.ElementTree as ET
 from collections.abc import Collection, Mapping, Sequence
 from pathlib import Path
 
+from memoket_kite import _platform
 from memoket_kite._durable import (
     STAGED,
+    check_managed_folder,
     fsync_directory,
-    is_link,
     list_managed,
     place,
     private_directory,
+    read_regular,
     remove_file,
     remove_managed,
     sidecar_folder,
@@ -26,7 +28,7 @@ from memoket_kite._durable import (
     suffix_stem,
 )
 from memoket_kite.agent.hosts.shell import command_line, repair_command
-from memoket_kite.agent.storage import DamagedMemory, receipts, schema
+from memoket_kite.agent.storage import DamagedMemory, receipt_log, receipts, schema
 from memoket_kite.agent.storage import database as sql
 from memoket_kite.agent.storage.erasure.salt import fingerprinted, read_salt, salt_problem
 from memoket_kite.agent.storage.notes.codebook import read_legacy, to_bytes
@@ -37,6 +39,9 @@ from memoket_kite.governance.policy import kite_home
 SNAPSHOTS = "snapshots"
 _AUXILIARY = r"(?:-wal|-shm|-journal)?"
 STAGED_FILES = re.compile(STAGED.pattern + _AUXILIARY)
+RECOVERY_FILES = re.compile(
+    r"(?:displaced-[a-z0-9_]{8}\.bak|(?:recovery|published)-[a-z0-9_]{8}\.json)"
+)
 KEEP_SNAPSHOTS = 3
 DAMAGED = "damaged-"
 REPLACED = "replaced-"
@@ -128,6 +133,9 @@ class MemorySidecar:
         name = row[0] if row else None
         if not isinstance(name, str) or not _BACKUP_NAME.fullmatch(name) or name in (".", ".."):
             return None
+        # Windows treats colons as stream separators and strips trailing dots and spaces.
+        if not _platform.valid_name(name):
+            return None
         return self.path.parent / name
 
     @property
@@ -137,6 +145,24 @@ class MemorySidecar:
     @property
     def snapshots(self) -> Path:
         return self.directory / SNAPSHOTS
+
+    def sidecar_files(self) -> list[Path]:
+        """Managed files for permission checks, including fixed names as readers use them."""
+        listed = [self.directory / name for name in list_managed(self.directory, SIDECAR_FILE)]
+        if not _platform.windows():
+            return listed
+        fixed = [
+            self.directory / "lock",
+            self.directory / "salt",
+            self.directory / PENDING,
+            self.directory / "receipts.jsonl.lock",
+            *receipt_log.managed_paths(self.receipts).logs,
+        ]
+        return list(dict.fromkeys([*fixed, *listed]))
+
+    def snapshot_files(self) -> list[Path]:
+        """All snapshots and the SQLite files beside them."""
+        return [self.snapshots / name for name in list_managed(self.snapshots, SNAPSHOT_FILES)]
 
     def xml_bytes(self, version: Path | None = None) -> bytes:
         """A portable codebook from a verified database, or an old XML snapshot."""
@@ -195,12 +221,18 @@ class MemorySidecar:
         """Refuse writes if an interrupted import cannot be recovered safely."""
         path = self.directory / PENDING
         try:
+            if _platform.windows():
+                check_managed_folder(self.directory)
             status = os.lstat(path)
-            if is_link(status) or not stat.S_ISREG(status.st_mode) or status.st_nlink != 1:
+            if (
+                _platform.is_link(status)
+                or not stat.S_ISREG(status.st_mode)
+                or status.st_nlink != 1
+            ):
                 raise StorageError(f"{path} is not a file KITE made; move it away")
             if status.st_size > _PENDING_LIMIT:
                 raise ValueError("too large")
-            record = json.loads(path.read_bytes())
+            record = json.loads(read_regular(path))
         except FileNotFoundError:
             return None
         except OSError as error:
@@ -250,14 +282,23 @@ class MemorySidecar:
 
     def versions(self) -> list[Path]:
         """The snapshots of the memory file, newest first."""
+        if _platform.windows():
+            try:
+                check_managed_folder(self.directory)
+            except FileNotFoundError:
+                return []
+            except OSError as error:
+                raise StorageError(str(error)) from error
         found = list_managed(self.snapshots, SNAPSHOT_NAME)
         return [self.snapshots / name for name in sorted(found, key=_number, reverse=True)]
 
     def prepare(self) -> None:
         """Create the managed folders, or set their modes back to private."""
         try:
-            if self.own_folder:
-                private_directory(self.path.parent, follow=True)
+            if self.own_folder or (_platform.windows() and not os.path.lexists(self.path.parent)):
+                private_directory(self.path.parent, follow=not _platform.windows())
+            elif _platform.windows():
+                sql.check_folder(self.path)
             sidecar = self.directory
             if not os.path.lexists(sidecar) and self.has_legacy():
                 assert self.legacy is not None
@@ -265,6 +306,19 @@ class MemorySidecar:
             private_directory(sidecar)
         except OSError as error:
             raise StorageError(f"cannot prepare the folder {self.directory}: {error}") from error
+
+    def check_recovery(self) -> None:
+        """Refuse to discard originals from an interrupted Windows publication."""
+        if not _platform.windows():
+            return
+        pending = list_managed(self.directory, RECOVERY_FILES)
+        if pending:
+            raise StorageError(
+                f"Interrupted publication in {self.directory}. Keep these files and check the "
+                "recovery record before writing again. Restore displaced originals to their "
+                "recorded paths only if publication failed. Move the recovery files aside "
+                "after verifying the database. " + ", ".join(pending)
+            )
 
     def remove_staged(self) -> list[str]:
         """Clear interrupted copies and any SQLite files belonging to them."""
@@ -311,7 +365,7 @@ class MemorySidecar:
                 continue
             except OSError as error:
                 raise StorageError(f"cannot check {version}: {error}") from error
-            if is_link(status) or status.st_nlink != 1:
+            if _platform.is_link(status) or status.st_nlink != 1:
                 linked.append(version)
         return linked
 
@@ -341,7 +395,7 @@ class MemorySidecar:
 
     def check_copies(self, backup: Path | None, keep: Collection[str] = ()) -> None:
         """Refuse erasure if any managed copy cannot be removed safely."""
-        held = [self.snapshots / name for name in list_managed(self.snapshots, SNAPSHOT_FILES)]
+        held = self.snapshot_files()
         held += [
             self.directory / name
             for name in list_managed(self.directory, KEPT_COPY)
@@ -354,10 +408,15 @@ class MemorySidecar:
                 continue
             except OSError as error:
                 raise StorageError(f"cannot check {path}: {error}") from error
-            if is_link(status) or status.st_nlink != 1:
+            if _platform.is_link(status) or status.st_nlink != 1:
                 raise StorageError(
                     f"cannot remove {path}: it is a link or has more than one hard link, so "
                     "removing it would leave a copy of the text"
+                )
+            if _platform.in_use(path):
+                raise StorageError(
+                    f"cannot remove {path}: another program has it open, so it could not be "
+                    "removed. Close that program and try again"
                 )
 
     def drop_versions(self, keep: Collection[str] = (), *, backup: Path | None = None) -> None:

@@ -16,6 +16,7 @@ from __future__ import annotations
 import importlib
 import json
 import socket
+import sys
 import time
 from pathlib import Path
 
@@ -199,17 +200,19 @@ def _untracked_files_are_the_runs_problem(monkeypatch):
 
 @pytest.fixture
 def assert_linear():
-    """Check linear growth using the fastest thread CPU time at each input size."""
+    """Check linear growth using the shortest time at each input size."""
+    # Windows thread CPU time can be zero for short intervals.
+    clock = time.perf_counter_ns if sys.platform == "win32" else time.thread_time_ns
 
     def check(read, small: str, large: str) -> None:
         short = long = float("inf")
         for _ in range(3):
-            start = time.thread_time_ns()
+            start = clock()
             read(small)
-            short = min(short, time.thread_time_ns() - start)
-            start = time.thread_time_ns()
+            short = min(short, clock() - start)
+            start = clock()
             read(large)
-            long = min(long, time.thread_time_ns() - start)
+            long = min(long, clock() - start)
 
         # A wide size gap helps distinguish quadratic growth from timing noise.
         scale = len(large) / len(small)

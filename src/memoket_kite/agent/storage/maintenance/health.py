@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import os
 import stat
-import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-from memoket_kite._durable import list_managed
+from memoket_kite import _platform
+from memoket_kite._durable import check_managed_folder, list_managed
 from memoket_kite.agent.access import grants, secret_names
 from memoket_kite.agent.storage import DamagedMemory, receipt_log, receipts
 from memoket_kite.agent.storage import database as sql
@@ -31,6 +31,36 @@ def check_memory(
     problems: list[str] = []
     report: dict[str, object] = {"path": str(path), "problems": problems}
 
+    blocked = False
+    if _platform.windows():
+        # A missing or damaged main file can still have a WAL with complete notes.
+        if (folder := sql.folder_problem(path)) is not None:
+            problems.append(folder)
+        if _platform.valid_name(path.name):
+            for each in sql.files(path):
+                problems += _private(each, 0o600)
+        try:
+            check_managed_folder(file.sidecar.directory)
+            file.sidecar.check_recovery()
+        except FileNotFoundError:
+            pass
+        except StorageError as error:
+            problems.append(str(error))
+        except OSError as error:
+            problems.append(f"{file.sidecar.directory} should be a folder ({error})")
+            report |= {
+                "exists": path.exists(),
+                "snapshots": 0,
+                "receipt_bytes": 0,
+                "incomplete_receipt": False,
+            }
+            return report
+        blocked = bool(problems)
+        try:
+            for entry, directory in access_index.managed_paths(file):
+                problems += _private_windows(entry, folder=directory)
+        except (OSError, StorageError) as error:
+            problems.append(str(error))
     folder = kite_home(home)
     try:
         grants.check_pending(folder)
@@ -50,7 +80,7 @@ def check_memory(
     else:
         if pending is not None:
             problems.append(file.sidecar.pending_message(pending))
-    root = _check_file(file, report, problems)
+    root = _check_file(file, report, problems, blocked)
     if root is not None or not report.get("exists", True):
         try:
             secret_names.check_pending(file)
@@ -60,7 +90,9 @@ def check_memory(
     return report
 
 
-def _check_file(file: MemoryFile, report: dict, problems: list[str]) -> ET.Element | None:
+def _check_file(
+    file: MemoryFile, report: dict, problems: list[str], blocked: bool
+) -> ET.Element | None:
     """Parse the file the way readers do, then validate it the way every write does."""
     path = file.path
     versions: list[Path] | None = None
@@ -84,15 +116,24 @@ def _check_file(file: MemoryFile, report: dict, problems: list[str]) -> ET.Eleme
             f"{len(versions or ())} snapshots are kept, more than the {KEEP_SNAPSHOTS} KITE "
             "keeps; the next write removes the oldest"
         )
+    if _platform.windows() and versions is not None:
+        try:
+            for version in file.sidecar.snapshot_files():
+                if version not in linked:
+                    problems += _private(version, 0o600)
+        except StorageError as error:
+            problems.append(str(error))
     try:
         legacy = not sql.exists(path) and file.sidecar.has_legacy()
         if legacy:
             path = file.legacy
-        elif (conflict := file.legacy_conflict()) is not None:
+        elif not blocked and (conflict := file.legacy_conflict()) is not None:
             problems.append(conflict)
         report |= {"exists": True, "bytes": path.stat().st_size}
         # Even a read can create a WAL with the database permissions.
-        if not legacy and (loose := _private(path, 0o600)):
+        if blocked:
+            return None
+        if not legacy and not _platform.windows() and (loose := _private(path, 0o600)):
             problems += loose
             return None
         data = read_legacy(path) if legacy else file.sidecar.xml_bytes()
@@ -140,9 +181,17 @@ def _check_file(file: MemoryFile, report: dict, problems: list[str]) -> ET.Eleme
             "them; forget them, or remember them again in shorter notes"
         )
     backup = None if legacy else file.sidecar.migration_backup()
-    managed = [*sql.files(path), *(v for v in versions or () if v not in linked)]
-    for each in [*managed, *access_index.backups(file), *([backup] if backup is not None else [])]:
-        problems += _private(each, 0o600)
+    if not _platform.windows() or legacy:
+        for each in sql.files(path):
+            problems += _private(each, 0o600)
+    if not _platform.windows():
+        for version in versions or ():
+            if version not in linked:
+                problems += _private(version, 0o600)
+    if backup is not None:
+        problems += _private(backup, 0o600)
+    for entry in access_index.backups(file):
+        problems += _private(entry, 0o600)
     return root
 
 
@@ -173,12 +222,25 @@ def _check_sidecar(
             problems.append(str(error))
     if not os.path.lexists(file.sidecar.directory):
         return
-    if file.sidecar.directory.is_symlink() or not file.sidecar.directory.is_dir():
+    try:
+        check_managed_folder(file.sidecar.directory)
+    except OSError:
         problems.append(f"{file.sidecar.directory} should be a folder; move the file away")
         return
     problems += _private(file.sidecar.directory, 0o700)
-    if salt is not None:
-        problems += _private(salt_path, 0o600)
+    if _platform.windows():
+        problems += _private(file.sidecar.snapshots, 0o700)
+        try:
+            for each in file.sidecar.sidecar_files():
+                problems += _private(each, 0o600)
+        except StorageError as error:
+            problems.append(str(error))
+    else:
+        if salt is not None:
+            problems += _private(salt_path, 0o600)
+        for log in receipt_log.managed_paths(file.sidecar.receipts).logs:
+            problems += _private(log, 0o600)
+    _check_merge(file.sidecar.receipts, problems)
     try:
         leftovers = list_managed(file.sidecar.directory, STAGED_FILES)
     except StorageError as error:
@@ -186,13 +248,9 @@ def _check_sidecar(
         return
     if leftovers:
         report["staging"] = len(leftovers)  # removed by the next write
-    paths = receipt_log.managed_paths(file.sidecar.receipts)
-    for log in paths.logs:
-        problems += _private(log, 0o600)
-    if paths.staging.is_dir() and not paths.staging.is_symlink():
-        problems += _private(paths.staging, 0o700)
-        for log in paths.staged:
-            problems += _private(log, 0o600)
+        if _platform.windows():
+            for name in leftovers:
+                problems += _private(file.sidecar.directory / name, 0o600)
     try:
         records, report["incomplete_receipt"], report["receipt_bytes"] = receipt_log.read_with_size(
             file.sidecar.receipts
@@ -205,9 +263,30 @@ def _check_sidecar(
         problems.append(f"{damaged} receipts are damaged; review and kite receipts skip them")
 
 
+def _check_merge(path: Path, problems: list[str]) -> None:
+    """Check every managed merge file, even before the generation is marked complete."""
+    paths = receipt_log.managed_paths(path)
+    folder = paths.staging
+    try:
+        check_managed_folder(folder)
+    except FileNotFoundError:
+        return
+    except OSError as error:
+        problems.append(f"cannot check {folder}: {error}")
+        return
+    problems += _private(folder, 0o700)
+    for log in paths.staged:
+        problems += _private(log, 0o600)
+    try:
+        for name in list_managed(folder):
+            problems += _private(folder / name, 0o600)
+    except StorageError as error:
+        problems.append(str(error))
+
+
 def _private(path: Path, mode: int) -> list[str]:
-    if sys.platform == "win32":
-        return []
+    if _platform.windows():
+        return _private_windows(path, folder=bool(mode & 0o100))
     try:
         actual = stat.S_IMODE(path.lstat().st_mode)
     except FileNotFoundError:
@@ -217,3 +296,18 @@ def _private(path: Path, mode: int) -> list[str]:
     if actual & 0o077:
         return [f"{path} can be read by other users (mode {actual:o}, expected {mode:o})"]
     return []
+
+
+def _private_windows(path: Path, *, folder: bool) -> list[str]:
+    """Windows keeps access rules and a read-only flag instead of a mode."""
+    problems = []
+    if not folder and not path.name.endswith("lock"):
+        try:
+            if _platform.read_only(path.lstat()):
+                problems.append(f"{path} is read-only. Clear the attribute to allow changes")
+        except FileNotFoundError:
+            return []
+        except OSError as error:
+            return [f"cannot check {path}: {error}"]
+    problem = _platform.access_problem(path, folder=folder)
+    return problems + ([problem] if problem is not None else [])

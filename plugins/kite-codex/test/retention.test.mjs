@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { execFile } from 'node:child_process'
+import { execFile, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import { lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, utimes, writeFile } from 'node:fs/promises'
@@ -14,6 +14,39 @@ import { importSource } from './source.mjs'
 const day = 86_400_000
 const thread = id => 'thread-' + createHash('sha256').update(id).digest('hex')
 const entry = fileURLToPath(new URL('../dist/hook.mjs', import.meta.url))
+
+test('Windows cleanup retries busy files and skips read-only files and junctions', { skip: process.platform !== 'win32' }, async t => {
+  const { removeWindows } = await importSource('../../kite/hooks/windows-cleanup.ts')
+  const base = await mkdtemp(join(tmpdir(), 'kite-console-'))
+  t.after(() => rm(base, { recursive: true, force: true }))
+  const paths = Array.from({ length: 42 }, (_, i) => join(base, i + '.jsonl'))
+  for (const path of paths) await writeFile(path, 'keep')
+  fs.chmodSync(paths[1], 0o444)
+  const outside = join(base, 'other')
+  await mkdir(outside)
+  await writeFile(join(outside, 'log.jsonl'), 'keep')
+  await symlink(outside, join(base, 'link'), 'junction')
+  paths.push(join(base, 'link', 'log.jsonl'))
+  let calls = 0
+  const host = {
+    env: { get: async name => process.env[name] },
+    process: { run: async ([exe, ...argv], { env, timeoutMs }) => {
+      // The file stays locked until cleanup retries.
+      if (!calls++) argv[argv.length - 1] = `
+        $held = [IO.File]::OpenRead($env:HELD)
+        function Start-Sleep($Milliseconds) { $held.Dispose() }
+      ` + argv.at(-1)
+      const result = spawnSync(exe, argv, { env: { ...process.env, ...env, HELD: paths[0] }, timeout: timeoutMs })
+      assert.ifError(result.error)
+      return { exitCode: result.status }
+    } },
+  }
+  await assert.rejects(removeWindows(host, paths), /Console cleanup failed/)
+  assert.equal(calls, 3)
+  assert.deepEqual((await readdir(base)).sort(), ['1.jsonl', 'link', 'other'])
+  assert.equal(await readFile(join(outside, 'log.jsonl'), 'utf8'), 'keep')
+  fs.chmodSync(paths[1], 0o600)
+})
 
 async function fixture(t) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'kite-retention-')))

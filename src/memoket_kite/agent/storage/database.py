@@ -3,19 +3,31 @@
 from __future__ import annotations
 
 import codecs
+import errno
 import os
 import sqlite3
 import stat
 import sys
+import time
 from collections.abc import Callable, Iterator
-from contextlib import closing, contextmanager
-from pathlib import Path
+from contextlib import closing, contextmanager, suppress
+from pathlib import Path, PureWindowsPath
+from urllib.parse import quote
 
-from memoket_kite._durable import is_link, open_regular, private_file, sidecar_folder, suffix_stem
+from memoket_kite import _platform
+from memoket_kite._durable import (
+    open_regular,
+    private_file,
+    sidecar_folder,
+    suffix_stem,
+)
 from memoket_kite.agent.storage import DamagedMemory, schema
 from memoket_kite.errors import StorageError
 
 BUSY_MS = 5000
+# Python 3.10 does not export SQLite result codes.
+_BUSY = getattr(sqlite3, "SQLITE_BUSY", 5)
+_LOCKED = getattr(sqlite3, "SQLITE_LOCKED", 6)
 
 
 AUXILIARY = ("-wal", "-shm", "-journal")
@@ -35,8 +47,7 @@ def files(path: Path) -> tuple[Path, ...]:
 def _sqlite_made(path: Path, suffix: str) -> bool | None:
     """Identify SQLite auxiliary files, allowing short headers during creation."""
     try:
-        with os.fdopen(open_regular(path), "rb") as handle:
-            start = handle.read(8)
+        start = _start(path, 8)
     except FileNotFoundError:
         return None
     except OSError as error:
@@ -53,24 +64,52 @@ def _sqlite_made(path: Path, suffix: str) -> bool | None:
     )
 
 
+def _start(path: Path, size: int) -> bytes:
+    """Limit Windows reads to the header to avoid locked SQLite index bytes."""
+    if not _platform.windows():
+        with os.fdopen(open_regular(path), "rb") as handle:
+            return handle.read(size)
+    descriptor = _platform.retry(lambda: open_regular(path), path)
+    try:
+        chunks = b""
+        while len(chunks) < size and (chunk := os.read(descriptor, size - len(chunks))):
+            chunks += chunk
+        return chunks
+    finally:
+        os.close(descriptor)
+
+
 def stale(path: Path) -> list[Path]:
     """Identify nonempty SQLite files that could replay changes into a replacement."""
-    return [
-        other
-        for other, suffix in zip(files(path)[1:], AUXILIARY)
-        if regular(other) and _sqlite_made(other, suffix)
-    ]
+    found = []
+    for other, suffix in zip(files(path)[1:], AUXILIARY):
+        if not regular(other):
+            continue
+        made = _sqlite_made(other, suffix)
+        if made:
+            found.append(other)
+        elif made is False and _platform.windows():
+            # Empty siblings survive publication and must already be writable.
+            descriptor = _platform.retry(lambda p=other: open_regular(p), other)
+            try:
+                if _platform.read_only(os.fstat(descriptor)):
+                    raise StorageError(f"{other} is read-only. Clear the attribute before writing")
+                if not _platform.owned(descriptor):
+                    raise StorageError(f"{other} belongs to another account")
+            finally:
+                os.close(descriptor)
+    return found
 
 
 def regular(path: Path, *, private: bool = False) -> bool:
     """Check the database and its auxiliary files before SQLite can open them."""
     try:
         status = path.lstat()
-        if is_link(status) or status.st_nlink > 1:
+        if _platform.is_link(status) or status.st_nlink > 1:
             raise StorageError(f"{path} is a link or has more than one hard link")
         if not stat.S_ISREG(status.st_mode):
             raise StorageError(f"{path} is not a regular file")
-        if private and stat.S_IMODE(status.st_mode) != 0o600:
+        if private and (_platform.windows() or stat.S_IMODE(status.st_mode) != 0o600):
             private_file(path)
         return True
     except FileNotFoundError:
@@ -81,6 +120,8 @@ def regular(path: Path, *, private: bool = False) -> bool:
 
 def exists(path: Path, *, private: bool = False) -> bool:
     """Check for the database and validate its auxiliary files before changing modes."""
+    if not _platform.valid_name(path.name):
+        raise StorageError(f"{path} is not an unambiguous Windows file name")
     main, *rest = files(path)
     found = regular(main)
     present = []
@@ -89,13 +130,50 @@ def exists(path: Path, *, private: bool = False) -> bool:
             _sqlite_made(other, suffix)
             present.append(other)
     if private:
+        check_folder(path)
         for other in [main, *present] if found else present:
-            regular(other, private=True)
+            if regular(other, private=True) and _platform.windows():
+                try:
+                    if _platform.read_only(other.lstat()):
+                        raise StorageError(
+                            f"{other} is read-only. Clear the attribute before writing"
+                        )
+                except FileNotFoundError:
+                    pass
     return found
+
+
+def folder_problem(path: Path) -> str | None:
+    """Check permissions inherited by SQLite journals and indexes on Windows."""
+    problem = _platform.access_problem(path.parent, folder=True)
+    if problem is None:
+        return None
+    return (
+        f"{problem}, and SQLite keeps note text in files it makes there. Keep the memory in "
+        "a private folder. For the default folder run kite memory repair"
+    )
+
+
+def check_folder(path: Path) -> None:
+    """Require a private Windows database folder."""
+    if (problem := folder_problem(path)) is not None:
+        raise StorageError(problem)
+
+
+def readable_by_others(path: Path) -> str | None:
+    """Report unsafe Windows access to the database or its auxiliary files."""
+    if (problem := folder_problem(path)) is not None:
+        return problem
+    for each in files(path):
+        if (problem := _platform.access_problem(each)) is not None:
+            return f"{problem}. Run kite memory repair"
+    return None
 
 
 def preflight(path: Path) -> None:
     """Refuse unsafe paths, misplaced XML and newer databases before any changes."""
+    if _platform.windows():
+        _uri(path)  # Refuse UNC storage before making a sidecar or changing access.
     if (taken := _taken(path)) is not None:
         raise taken
     if not exists(path):
@@ -119,8 +197,11 @@ def preflight(path: Path) -> None:
 def _legacy_xml(path: Path) -> StorageError | None:
     """Suggest a rename for XML that repair could mistake for a damaged database."""
     try:
-        with path.open("rb") as handle:
-            start = handle.read(512)
+        if _platform.windows():
+            start = _start(path, 512)
+        else:
+            with path.open("rb") as handle:
+                start = handle.read(512)
     except OSError:
         return None
     body = start.removeprefix(codecs.BOM_UTF8).lstrip()
@@ -231,6 +312,8 @@ def connection(
             raise DamagedMemory(f"the memory file {path} is not a database")
         if not write and not snapshot and os.name == "posix" and status.st_mode & 0o077:
             raise StorageError(f"{path} can be read by other users. Run kite memory repair")
+        if not write and not snapshot and (problem := readable_by_others(path)) is not None:
+            raise StorageError(problem)
     if write:
         exists(path, private=True)
     options = "mode=rw" if write else "mode=ro"
@@ -238,7 +321,7 @@ def connection(
         options += "&immutable=1"
     try:
         with closing(
-            sqlite3.connect(path.as_uri() + "?" + options, uri=True, isolation_level=None)
+            sqlite3.connect(_uri(path) + "?" + options, uri=True, isolation_level=None)
         ) as db:
             db.row_factory = checked_row
             _configure(db, new=new)
@@ -264,7 +347,14 @@ def connection(
                     with connection(path) as upgraded:
                         yield upgraded
                     return
-            yield db
+            try:
+                yield db
+            except BaseException:
+                if write and _platform.windows():
+                    # A traceback retaining a cursor can delay sqlite3_close_v2.
+                    with suppress(sqlite3.Error):
+                        db.rollback()
+                raise
     except sqlite3.IntegrityError as error:
         raise StorageError(f"cannot update the memory file {path}: {error}") from error
     except sqlite3.OperationalError as error:
@@ -279,6 +369,27 @@ def connection(
         raise DamagedMemory(
             f"the memory file {path} fails validation: its schema is not UTF-8 text"
         ) from error
+
+
+def _uri(path: Path) -> str:
+    try:
+        if not _platform.windows():
+            return path.as_uri()
+        text = str(path)
+        if text.startswith("\\\\?\\") and not text[4:].upper().startswith("UNC\\"):
+            text = text[4:]
+        if text.startswith(("\\\\", "//")):
+            raise OSError(
+                errno.EINVAL,
+                "SQLite WAL cannot use a network share. Keep the memory on a local drive",
+                text,
+            )
+        drive = PureWindowsPath(text).drive
+        if not drive:
+            return path.as_uri()
+        return f"file:///{drive}" + quote(text[len(drive) :].replace("\\", "/"), safe="/")
+    except OSError as error:
+        raise StorageError(str(error)) from error
 
 
 def integrity(db: sqlite3.Connection, path: Path) -> None:
@@ -313,5 +424,15 @@ def backup(db: sqlite3.Connection, staged: Path) -> None:
         raise StorageError(f"the staged file {staged} is missing")
     with closing(sqlite3.connect(staged, isolation_level=None)) as target:
         _configure(target, new=True)
-        db.backup(target)
+        if _platform.windows():
+            # SQLite backup retries BUSY and LOCKED beyond its own busy timeout.
+            deadline = time.monotonic() + BUSY_MS / 1000
+
+            def progress(status: int, remaining: int, total: int) -> None:
+                if (status & 0xFF) in (_BUSY, _LOCKED) and time.monotonic() >= deadline:
+                    raise StorageError(f"timed out waiting for the SQLite backup to {staged}")
+
+            db.backup(target, progress=progress, sleep=0.05)
+        else:
+            db.backup(target)
         checkpoint(target)

@@ -4,7 +4,6 @@ import hashlib
 import json
 import os
 import sqlite3
-import stat
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import asdict, replace
@@ -12,7 +11,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from memoket_kite import StorageError
+from memoket_kite import StorageError, _platform
 from memoket_kite.agent import NoteInput
 from memoket_kite.agent.access import grants, keychain, secret_names
 from memoket_kite.agent.storage import receipt_log
@@ -21,6 +20,7 @@ from memoket_kite.agent.storage.files import MemorySidecar
 from memoket_kite.agent.storage.maintenance.health import check_memory
 from memoket_kite.agent.storage.maintenance.recovery import repair_memory
 from memoket_kite.agent.storage.store import MemoryFile
+from tests.fake_windows import FAKES, LOOSE, assert_private, simulated
 
 from .helpers import read_receipts
 
@@ -74,8 +74,7 @@ def test_access_index_migration_keeps_private_backups_and_receipts(
         assert not path.exists()
         (backup,) = folder.glob(f"{path.name}.migrated-*")
         assert backup.read_bytes() == data
-        if os.name == "posix":
-            assert stat.S_IMODE(backup.stat().st_mode) == 0o600
+        assert_private(backup)
     migrated = [r for r in read_receipts(open_as()) if r["op"] == "migrate"]
     assert len(migrated) == 2
     assert {rule for r in migrated for rule in r["rules"]} == {
@@ -247,6 +246,7 @@ def test_repair_refreshes_access_only_snapshot(
 
 
 @pytest.mark.parametrize("location", ["home", "beside"])
+@pytest.mark.usefixtures("private_parent")
 def test_shared_index_partitions_names_by_memory(home, tmp_path, legacy_entries, location):
     directory = home if location == "home" else tmp_path
     home.mkdir()
@@ -271,6 +271,7 @@ def test_shared_index_partitions_names_by_memory(home, tmp_path, legacy_entries,
             secret_names.committed(file)
 
 
+@pytest.mark.usefixtures("private_parent")
 def test_original_xml_account_survives_migration_and_forget(
     home, tmp_path, legacy_entries, monkeypatch
 ):
@@ -310,3 +311,27 @@ def test_repair_preserves_revocations(home, demo, open_as, memory_file):
     assert repair_memory(home=home)["state"] == "restored"
     assert not grants.load(home)
     assert open_as().overview()["notes"][0]["held"] == "ask"
+
+
+@FAKES
+def test_check_and_repair_cover_migrated_index_permissions(home, open_as, monkeypatch):
+    with simulated(monkeypatch) as fake:
+        memory = open_as()
+        memory.remember([NoteInput(PRIVATE)])
+        for key in ("grants", "secrets"):
+            path = home / f"{key}.json"
+            path.write_bytes(json.dumps({"version": 1, key: []}).encode())
+            fake.set_rules(path, LOOSE)
+        memory.overview()
+        backups = list(home.glob("*.json.migrated-*"))
+        assert len(backups) == 2
+        for backup in backups:
+            assert _platform.access_problem(backup) is None
+            fake.set_rules(backup, LOOSE)
+        problems = check_memory(home=home)["problems"]
+        for backup in backups:
+            assert any(str(backup) in p for p in problems)
+        repair_memory(home=home)
+        assert not check_memory(home=home)["problems"]
+        for backup in backups:
+            assert _platform.access_problem(backup) is None

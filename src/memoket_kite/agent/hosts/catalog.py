@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import os
-import shutil
 import sys
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+from memoket_kite import _process
 from memoket_kite._durable import same_folder
 from memoket_kite.agent.hosts.setup import (
     SetupError,
@@ -24,7 +24,7 @@ class Machine:
     home: Path
     environ: Mapping[str, str]
     platform: str = sys.platform
-    which: Callable[[str], str | None] = shutil.which
+    which: Callable[[str], str | None] = _process.which
     applications: Path = Path("/Applications")
 
     def env(self, name: str) -> Path | None:

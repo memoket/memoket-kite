@@ -649,9 +649,27 @@ function valueAfter(kind: LabelKind, view: string, label: string, end: number, t
   }
 }
 
-function labelOf(words: string): [LabelKind, string] | null {
+const CELL_QUOTES = '"\'`'
+
+function trimCell(cell: string, marks: string): string {
+  const text = cell.trim()
+  let start = 0
+  while (start < text.length && marks.includes(text[start]!)) start++
+  return trimEnd(text.slice(start), marks)
+}
+
+function labelOf(cell: string): [LabelKind, string] | null {
+  const name = trimCell(cell, CELL_QUOTES + '*')
+  // The shortest labels are two characters (pw, 密码).
+  if (name.length < 2) return null
+  const words = name.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/_/g, ' ')
   for (const [label, kind] of LABELS) {
-    for (const hit of words.matchAll(label)) if (hit.index + hit[0].length === words.length) return [kind, hit[0]]
+    let hit: RegExpExecArray | null
+    while ((hit = label.exec(words)) !== null) {
+      if (label.lastIndex !== words.length) continue
+      label.lastIndex = 0
+      return [kind, hit[0]]
+    }
   }
   return null
 }
@@ -669,13 +687,8 @@ function holdsQuestionAnswer(view: string): boolean {
   return false
 }
 
-function cellWords(cell: string): string {
-  const name = cell.trim().replace(/^[\x22\x27`*]+|[\x22\x27`*]+$/g, '')
-  return name.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/_/g, ' ')
-}
-
 function cellValue(kind: LabelKind, label: string, cell: string, testCards: boolean): boolean {
-  const value = cell.trim().replace(/^[\x22\x27`]+|[\x22\x27`]+$/g, '')
+  const value = trimCell(cell, CELL_QUOTES)
   return value !== '' && valueAfter(kind, ': ' + value, label, 0, testCards)
 }
 
@@ -689,7 +702,7 @@ function holdsTableValue(view: string, testCards: boolean, hasDigit: boolean): b
       if (cells.length > TABLE_COLUMNS + 2) continue
       const columns: [number, [LabelKind, string]][] = []
       cells.forEach((cell, index) => {
-        const found = labelOf(cellWords(cell))
+        const found = labelOf(cell)
         if (found !== null && (hasDigit || !NEEDS_DIGIT.has(found[0]))) columns.push([index, found])
       })
       if (columns.length === 0) continue
@@ -705,7 +718,7 @@ function holdsTableValue(view: string, testCards: boolean, hasDigit: boolean): b
     const names = insert[1]!.split(',')
     const values = insert[2]!.split(',')
     for (let i = 0; i < Math.min(names.length, TABLE_COLUMNS, values.length); i++) {
-      const found = labelOf(cellWords(names[i]!))
+      const found = labelOf(names[i]!)
       if (found !== null && cellValue(found[0], found[1], values[i]!, testCards)) return true
     }
   }
@@ -719,7 +732,7 @@ function holdsLabeledValue(view: string, hasDigit: boolean): boolean {
     for (const hit of view.matchAll(label)) if (valueAfter(kind, view, hit[0], hit.index + hit[0].length, testCards)) return true
   }
   for (const name of view.matchAll(CAMEL_NAME)) {
-    const found = labelOf(cellWords(name[0]))
+    const found = labelOf(name[0])
     if (found !== null && valueAfter(found[0], view, found[1], name.index + name[0].length, testCards)) return true
   }
   return holdsQuestionAnswer(view) || holdsTableValue(view, testCards, hasDigit)

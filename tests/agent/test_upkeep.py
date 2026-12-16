@@ -10,6 +10,7 @@ import sys
 import weakref
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
 
@@ -344,6 +345,7 @@ def test_check_reports_a_memory_others_can_read(memory_as, memory_file):
         assert auxiliary.stat().st_mode & 0o077 == 0
 
 
+@pytest.mark.usefixtures("private_parent")
 def test_check_of_a_missing_memory_reports_no_notes(tmp_path):
     report = check_memory(tmp_path / "none.xml", tmp_path)
     assert report["exists"] is False and report["problems"] == []
@@ -366,7 +368,9 @@ def test_a_rotation_that_cannot_rename_the_live_log_keeps_every_archive(tmp_path
 
     def refuse_live(source, target):
         if str(source) == str(path):
-            raise PermissionError("in use")
+            error = PermissionError("in use")
+            error.winerror = 32
+            raise error
         real_replace(source, target)
 
     monkeypatch.setattr(receipt_log.os, "replace", refuse_live)
@@ -508,7 +512,7 @@ def test_a_relative_kite_memory_is_refused(monkeypatch, tmp_path):
     monkeypatch.setenv("KITE_MEMORY", "mem/agents.xml")
     with pytest.raises(ConfigurationError, match="relative"):
         memory_location()
-    assert str(memory_location("mem/agents.xml")) == "mem/agents.xml"
+    assert memory_location("mem/agents.xml") == Path("mem/agents.xml")
 
 
 def test_check_reports_a_damaged_salt_without_tombstones(memory_as, memory_file):
@@ -566,6 +570,7 @@ def test_check_reports_a_file_where_its_folder_belongs(memory_as, memory_file):
     assert any("should be a folder" in p for p in check_memory(memory_file)["problems"])
 
 
+@pytest.mark.usefixtures("private_parent")
 @pytest.mark.parametrize("encoding", ["shift_jis", "no-such-encoding"])
 def test_an_undecodable_memory_file_is_a_storage_problem(memory_file, encoding):
     memory_file.parent.mkdir(parents=True)

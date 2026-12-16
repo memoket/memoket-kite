@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import json
 import re
+import sys
 from pathlib import Path
 
 import pytest
@@ -33,6 +34,7 @@ def _shown(command: str) -> list[str]:
         ("codex", "codex mcp remove kite_memory", "CODEX_HOME"),
     ],
 )
+@pytest.mark.skipif(sys.platform == "win32", reason="the guide shows POSIX paths and quoting")
 def test_the_guide_installs_and_removes_each_host(host, remove, variable, monkeypatch, capsys):
     for name in ("KITE_HOME", "KITE_MEMORY", variable):
         monkeypatch.delenv(name, raising=False)
@@ -50,6 +52,7 @@ def test_the_guide_installs_and_removes_each_host(host, remove, variable, monkey
     assert remove in GUIDE
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="the guide shows POSIX paths and quoting")
 def test_the_guide_shows_a_settings_file_agent(monkeypatch, capsys):
     for name in ("KITE_HOME", "KITE_MEMORY"):
         monkeypatch.delenv(name, raising=False)

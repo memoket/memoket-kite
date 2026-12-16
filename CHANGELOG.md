@@ -9,10 +9,11 @@
 
 ### Shared agent memory
 
+- On [Windows](docs/agent-memory.md#windows), KITE restricts shared memory and exports to your account. `kite memory check` and `kite memory repair` cover permissions. Writers and receipts use separate locks. Setup finds `kite.exe` and supports Windows paths in hooks and MCP registrations.
 - [Memory Policy 0.2](governance/README.md#evaluation-order) lets agents read their own notes in the same project. Other agents get a card for sensitive notes unless you allow access. The defaults ignore the speaker. Overrides extending `kite-default@0.1` use 0.2 and keep their rules.
 - [`kite grants`](docs/agent-memory.md#grant-access-to-sensitive-notes) lists local grants. You can grant access by agent, project and class for 182 days or revoke it at a terminal. Receipts identify the grant used. `kite memory check` reports interrupted changes, which grant no access.
 - Interactive terminal reads show held notes in full. Redirected reads use the `cli` rules without grants. `kite policy explain` compares reads by the writer and another agent without grants.
-- [`kite secret add`](docs/agent-memory.md#keep-a-secret-in-the-system-keychain) stores a value in the macOS or Linux system keychain and a placeholder in memory. Use `kite secret list` to find missing or unindexed placeholders. Only the owner can show or remove values through the CLI.
+- [`kite secret add`](docs/agent-memory.md#keep-a-secret-in-the-system-keychain) stores a value in the system keychain on macOS, Linux or Windows and a placeholder in memory. Use `kite secret list` to find missing or unindexed placeholders. Only the owner can show or remove values through the CLI.
 - Project and keychain account ids use the path spelling on disk. Imports recommend copying an override only if it reproduces the exported policy.
 - `recall` and `overview` count distinct ask cards in `held`. Agents can [request access](governance/README.md#access-to-held-notes) to cards marked `"requestable": true`. **Allow for this session** covers the approved classes in this project until disconnect and saves no grant. For holds without a deciding class, approval or refusal covers only the requested notes. The server remembers refusals until it exits and records requests even if no text is released.
 - Session approval allows duplicate and similarity checks. It gives no permission to [forget or replace](docs/agent-memory.md#forget-and-replace). A replacement requires permission to remove every target.

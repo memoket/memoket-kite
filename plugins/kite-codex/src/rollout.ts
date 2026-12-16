@@ -122,7 +122,7 @@ const injections: Record<string, { label: string; source: string }> = {
   'skills.catalog': { label: 'Skills catalog', source: 'skills' },
 }
 
-function contextReads(p: Wire, id: string, home: string, cwd: string): Observation[] {
+function contextReads(p: Wire, id: string): Observation[] {
   const meta = record(p.internal_chat_message_metadata_passthrough)
   const kinds = meta.content_item_kinds
   const metadata = Array.isArray(meta.content_item_metadata) ? meta.content_item_metadata : []
@@ -139,8 +139,8 @@ function contextReads(p: Wire, id: string, home: string, cwd: string): Observati
     } else if (provenance.hook === true || (provenance.type !== source && provenance.type !== 'unknown' && provenance.type !== 'user_configured')) return []
     const text = string(part?.text)
     if (!text.trim()) return []
-    // The classifier uses the source path to select its rules. No file is opened.
-    const path = kind === 'agents_md.instructions' ? join(cwd, 'AGENTS.md') : join(home, '.codex', 'memories', label + '.md')
+    // A Windows reader can receive POSIX paths from the thread.
+    const path = kind === 'agents_md.instructions' ? 'AGENTS.md' : '~/.codex/memories/' + label + '.md'
     return [{ call: normalizeCall('Read', { file_path: path }, text, id + '-part-' + index), contextLabel: label, delivery: true }]
   })
 }
@@ -417,7 +417,7 @@ export class RolloutAudit {
           observations.push({ call: normalizeCall(request.tool, request.input, text, id, error), cwd: request.cwd, delivery })
         }
       } else if (p.type === 'web_search_call' && !failed(p)) observations = web(record(p.action), id)
-      else if (p.type === 'message') observations = contextReads(p, id, this.ctx.home, this.ctx.cwd)
+      else if (p.type === 'message') observations = contextReads(p, id)
     }
     for (const observation of observations) await this.take(observation, observation.at ?? at)
   }

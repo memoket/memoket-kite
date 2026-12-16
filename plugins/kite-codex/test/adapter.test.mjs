@@ -11,6 +11,43 @@ const { readProvider, providerName } = await importSource('../src/provider.ts')
 const home = '/home/reader'
 const ctx = { cwd: '/work', home, salt: 'fixture-salt', repoOf: () => undefined }
 
+test('Windows paths respect drive, share and folder boundaries', async () => {
+  const { resolvePath } = await importSource('../../kite/hooks/paths.ts')
+  const { classifyPath } = await importSource('../../kite/hooks/classify.ts')
+  const { detailLocation } = await importSource('../../kite/hooks/items.ts')
+  const home = 'C:\\Users\\Stan'
+  const cwd = home + '\\repo'
+  const windows = { ...ctx, cwd, home, cwdRepo: cwd }
+  for (const [path, expected] of [
+    ['D:\\archive\\report.txt', 'D:/archive/report.txt'],
+    ['D:/archive/report.txt', 'D:/archive/report.txt'],
+    ['D:\\..\\..', 'D:/'],
+    ['D:/', 'D:/'],
+    ['\\\\host\\share\\..\\archive\\report.txt', '//host/share/archive/report.txt'],
+    ['//host/share/report.txt', '//host/share/report.txt'],
+    ['..\\repo-old\\report.txt', 'C:/Users/Stan/repo-old/report.txt'],
+    ['file:///D:/archive/report.txt', 'D:/archive/report.txt'],
+  ]) {
+    const abs = resolvePath(path, cwd, home)
+    assert.equal(abs, expected)
+    assert.equal(classifyPath(abs, windows).category, 'outside')
+  }
+  for (const path of ['sub\\readme.md', 'c:/USERS/Stan/Repo/readme.md']) {
+    assert.equal(classifyPath(resolvePath(path, cwd, home), windows).ruleId, 'path.project')
+  }
+  const share = { ...windows, cwdRepo: '\\\\host\\share\\repo' }
+  assert.equal(classifyPath('//HOST/share/repo/note', share).ruleId, 'path.project')
+  assert.equal(classifyPath('//host/share2/repo/note', share).category, 'outside')
+  assert.equal(classifyPath(resolvePath('~\\.aws\\credentials', cwd, home), windows).category, 'secret')
+  const note = hookCall(hook('Read', { file_path: home + '\\Documents\\garden.txt' }, 'A fictional list.'))
+  const [item] = (await assessCall(note, windows, 1)).items
+  assert.deepEqual(item.origin, { label: 'yours', folder: 'Documents' })
+  assert.equal(detailLocation(item, home), 'yours, Documents')
+  assert.equal(resolvePath('a\\b', '/work', '/home/reader'), '/work/a\\b')
+  assert.equal(resolvePath('C:\\a', '/work', '/home/reader'), '/work/C:\\a')
+  assert.equal(resolvePath('//study/library', '/work', '/home/reader'), '/study/library')
+})
+
 function hook(tool, input, response) {
   return { hook_event_name: 'PostToolUse', cwd: '/work', session_id: 'sample-session', transcript_path: null,
     model: 'sample-model', permission_mode: 'default', turn_id: 'sample-turn', tool_name: tool, tool_input: input,

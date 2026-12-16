@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from memoket_kite import StorageError
+from memoket_kite import _durable as durable_module
 from memoket_kite._durable import folds_case
 from memoket_kite.agent import PERSON, AgentMemory, Caller, NoteInput
 from memoket_kite.agent.storage.maintenance.health import check_memory
@@ -25,6 +26,7 @@ from memoket_kite.agent.storage.maintenance.recovery import (
 )
 from memoket_kite.agent.storage.store import MemoryFile
 from memoket_kite.cli import main
+from tests.fake_windows import assert_private
 
 from .helpers import holding, join_children, receipt_ops
 from .sqlite_helpers import (
@@ -36,6 +38,7 @@ from .sqlite_helpers import (
 )
 
 
+@pytest.mark.usefixtures("private_parent")
 def test_xml_path_migrates_once_and_forget_removes_backup(tmp_path, home, demo, capsys):
     legacy = tmp_path / "team" / "shared.xml"
     original = write_legacy(legacy, demo)
@@ -50,8 +53,7 @@ def test_xml_path_migrates_once_and_forget_removes_backup(tmp_path, home, demo, 
     assert not legacy.exists()
     (backup,) = legacy.parent.glob("shared.xml.migrated-*")
     assert backup.read_bytes() == original
-    if os.name == "posix":
-        assert stat.S_IMODE(backup.stat().st_mode) == 0o600
+    assert_private(backup)
     memory = AgentMemory(legacy, caller=Caller.agent("codex"), project=demo, home=home)
     assert memory.path == legacy.with_suffix(".sqlite3")
     assert receipt_ops(memory) == ["migrate", "recall", "recall"]
@@ -82,6 +84,7 @@ def test_resumed_migration_keeps_one_receipt(open_as, memory_file, demo, monkeyp
     assert not legacy.exists()
 
 
+@pytest.mark.usefixtures("private_parent")
 def test_migration_preserves_receipts_salt_and_tombstones(
     open_as, home, tmp_path, demo, exported_xml
 ):
@@ -168,13 +171,14 @@ def test_forget_clears_migration_backup_in_linked_folder(tmp_path, home, demo, c
 
 
 @pytest.mark.parametrize("name", ["team-memory", "Team.XML"])
+@pytest.mark.usefixtures("private_parent")
 def test_legacy_xml_with_wrong_suffix_prompts_rename(tmp_path, home, demo, capsys, name):
     folder = tmp_path / "team"
     legacy = folder / name
     original = write_legacy(legacy, demo)
     legacy.chmod(0o600)
     sidecar = folder / f"{name}.kite"
-    sidecar.mkdir(mode=0o700)
+    durable_module.private_directory(sidecar)
     if name == "Team.XML" and folds_case(folder):
         args = ["recall", "lighthouse", "--project", str(demo.root), "--memory", str(legacy)]
         assert main([*args, "--json"]) == 0
@@ -233,6 +237,7 @@ def _migrated(folder: Path, demo, home: Path) -> Path:
     return backup
 
 
+@pytest.mark.usefixtures("private_parent")
 def test_forget_removes_only_the_recorded_migration_backup(tmp_path, home, demo):
     folder = tmp_path / "team"
     backup = _migrated(folder, demo, home)
@@ -249,6 +254,7 @@ def test_forget_removes_only_the_recorded_migration_backup(tmp_path, home, demo)
 @pytest.mark.parametrize(
     "spelling", ["TEAM.sqlite3", "team.SQLITE3", "Team.Sqlite3", "TEAM.XML", "team.ſqlite3"]
 )
+@pytest.mark.usefixtures("private_parent")
 def test_case_aliases_share_one_memory(tmp_path, home, demo, spelling):
     folder = tmp_path / "team"
     backup = _migrated(folder, demo, home)
@@ -293,6 +299,7 @@ def test_resumed_migration_validates_backup_marker(open_as, memory_file, demo):
 @pytest.mark.skipif(os.name != "posix", reason="POSIX file modes")
 @pytest.mark.parametrize("sidecar", [True, False])
 @pytest.mark.parametrize("refusal", ["rename", "conflict"])
+@pytest.mark.usefixtures("private_parent")
 def test_rejected_path_leaves_files_untouched(tmp_path, home, demo, sidecar, refusal):
     folder = tmp_path / "team"
     if refusal == "rename":
@@ -377,6 +384,7 @@ def test_repair_secures_database_and_reports_xml_conflict(open_as, memory_file, 
 
 
 @FOLDS
+@pytest.mark.usefixtures("private_parent")
 def test_migration_preserves_filename_case(tmp_path, home, demo):
     folder = tmp_path / "team"
     write_legacy(folder / "team.xml", demo)
@@ -389,3 +397,27 @@ def test_migration_preserves_filename_case(tmp_path, home, demo):
         names[-1],
     ]
     assert names[-1].startswith("team.xml.migrated-")
+
+
+@POSIX
+def test_restore_keeps_the_legacy_file_if_staged_cleanup_fails(open_as, memory_file, monkeypatch):
+    from memoket_kite.agent.storage import store
+
+    open_as().remember([NoteInput("Keep the lighthouse log.")])
+    file = MemoryFile(memory_file)
+    version = file.sidecar.versions()[0]
+    data = file.sidecar.xml_bytes(version)
+    memory_file.unlink()
+    file.legacy.write_bytes(b"damaged")
+    remove = store.remove_file
+
+    def interrupted(path, **kwargs):
+        if path.name.startswith("staging-") and not path.exists():
+            raise OSError("cleanup interrupted")
+        remove(path, **kwargs)
+
+    monkeypatch.setattr(store, "remove_file", interrupted)
+    with pytest.raises(StorageError, match="cleanup interrupted"):
+        file.restore(version, data)
+    assert memory_file.is_file()
+    assert file.legacy.read_bytes() == b"damaged"

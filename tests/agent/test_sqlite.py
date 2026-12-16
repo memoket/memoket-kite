@@ -280,6 +280,7 @@ def test_failed_integrity_check_preserves_snapshots(open_as, memory_file, tmp_pa
 
 
 @pytest.mark.parametrize("link", ["hard", "symbolic"])
+@pytest.mark.usefixtures("private_parent")
 def test_linked_snapshots_allow_pruning_and_repair(open_as, memory_file, tmp_path, capsys, link):
     if link == "symbolic" and os.name == "nt":
         pytest.skip("creating symbolic links requires additional rights")
@@ -368,6 +369,7 @@ def _first_writer(path, home, project, start, publishing, number):
 
 
 @FOLDS
+@pytest.mark.usefixtures("private_parent")
 def test_concurrent_writers_using_case_aliases_share_one_lock(tmp_path, home, demo):
     folder = tmp_path / "team"
     folder.mkdir()
@@ -386,6 +388,7 @@ def test_concurrent_writers_using_case_aliases_share_one_lock(tmp_path, home, de
     assert [path.name for path in folder.glob("*.kite")] == ["team.xml.kite"]
 
 
+@pytest.mark.usefixtures("private_parent")
 def test_first_write_preserves_concurrently_created_database(
     open_as, memory_file, tmp_path, demo, monkeypatch
 ):
@@ -471,6 +474,7 @@ def _sqlite_database(path: Path) -> None:
 
 
 @pytest.mark.parametrize("neighbour", ["memory", "database", "text"])
+@pytest.mark.usefixtures("private_parent")
 def test_sqlite_auxiliary_names_preserve_unrelated_files(tmp_path, home, demo, neighbour):
     folder = tmp_path / "team"
     folder.mkdir()
@@ -502,6 +506,7 @@ def test_sqlite_auxiliary_names_preserve_unrelated_files(tmp_path, home, demo, n
         assert note["text"] == "The journal memory keeps this note."
 
 
+@pytest.mark.usefixtures("private_parent")
 def test_database_path_cannot_use_another_database_auxiliary_name(tmp_path, home, demo):
     folder = tmp_path / "team"
     research = AgentMemory(folder / "research", caller=PERSON, project=demo, home=home)
@@ -522,6 +527,7 @@ def _archive(tmp_path: Path, home: Path, demo) -> str:
 
 
 @FOLDS
+@pytest.mark.usefixtures("private_parent")
 def test_auxiliary_name_collision_respects_case_aliases(tmp_path, home, demo):
     folder = tmp_path / "team"
     research = AgentMemory(folder / "Research", caller=PERSON, project=demo, home=home)
@@ -544,6 +550,7 @@ def test_auxiliary_name_collision_respects_case_aliases(tmp_path, home, demo):
 
 
 @FOLDS
+@pytest.mark.usefixtures("private_parent")
 def test_import_preserves_live_wal_under_case_alias(tmp_path, home, demo):
     folder = tmp_path / "team"
     research = AgentMemory(folder / "research", caller=PERSON, project=demo, home=home)

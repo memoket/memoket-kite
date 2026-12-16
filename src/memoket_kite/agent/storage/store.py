@@ -11,12 +11,15 @@ from contextlib import ExitStack, contextmanager, suppress
 from datetime import datetime, timezone
 from pathlib import Path
 
+from memoket_kite import _platform
 from memoket_kite._durable import (
+    check_files,
     exclusive_lock,
     fsync_directory,
     place,
     remove_file,
     remove_managed,
+    retire_for_replace,
     same_folder,
     stored_name,
 )
@@ -223,7 +226,7 @@ class MemoryFile:
                     self._validate(db)
                     db.execute("COMMIT")
             sql.regular(path, private=True)
-            os.rename(path, backup)
+            _platform.rename(path, backup)
             fsync_directory(path.parent)
         except OSError as error:
             raise StorageError(f"cannot keep the migrated memory {path}: {error}") from error
@@ -238,22 +241,58 @@ class MemoryFile:
         finally:
             remove_file(staged)
 
-    def _publish(self, staged: Path, *, existing: bool) -> None:
+    def _publish(self, staged: Path, *, existing: bool, retire_legacy: bool = False) -> None:
         """Publish a complete database after checking the target and stale journals."""
+        expected = {}
+        if _platform.windows():
+            expected = {p: _platform.file_status(p) for p in sql.files(self.path)}
+            if retire_legacy and self.legacy is not None:
+                expected[self.legacy] = _platform.file_status(self.legacy)
+            expected[staged] = staged.lstat()
         if sql.exists(self.path) != existing:
             what = "went away" if existing else "appeared"
             raise StorageError(
                 f"the memory file {self.path} {what} while KITE was writing it, so nothing "
                 "was replaced. Try again"
             )
-        for path in sql.stale(self.path):
-            remove_file(path, follow=True)
+        sql.check_folder(self.path)
+        stale = sql.stale(self.path)
+        if _platform.windows():
+            check_files(expected)
+            if retire_legacy and self.sidecar.has_legacy():
+                assert self.legacy is not None
+                stale.append(self.legacy)
+            for path in expected:
+                if path == staged:
+                    continue
+                if _platform.in_use(path):
+                    raise StorageError(
+                        f"{path} is open in another program or access was denied. Close other "
+                        "programs that use the memory and try again"
+                    )
+        else:
+            for path in stale:
+                remove_file(path, follow=True)
         target = self.path
         if not existing and self.sidecar.has_legacy():
             assert self.legacy is not None
             stem = stored_name(self.legacy)[: -len(LEGACY_SUFFIX)]
             target = self.path.with_name(stem + DATABASE_SUFFIX)
-        place(staged, target)
+        if not _platform.windows():
+            place(staged, target)
+            return
+
+        def unchanged():
+            check_files(expected)
+
+        unchanged()
+        with retire_for_replace(stale, self.sidecar.directory, expected, target, staged):
+            unchanged()
+            if existing:
+                with _platform.removing(target, ours=True, expected=expected[self.path]):
+                    _platform.replace(staged, target, before_attempt=unchanged)
+            else:
+                _platform.rename(staged, target, before_attempt=unchanged)
 
     def _validate(
         self, db: sqlite3.Connection, rows: WriteCheck | None = None, added: Sequence[int] = ()
@@ -286,6 +325,7 @@ class MemoryFile:
         copies: bool = False,
         keep: bool = True,
         existing: bool = False,
+        retire_legacy: bool = False,
         rows: WriteCheck | None = None,
         added: Sequence[int] = (),
     ) -> str | None:
@@ -329,7 +369,7 @@ class MemoryFile:
         if staged:
             sql.checkpoint(db)
             db.close()
-            self._publish(staged, existing=existing)
+            self._publish(staged, existing=existing, retire_legacy=retire_legacy)
         elif erase or copies:
             problem = self._finish(db, wait=True, version=version)
         if keep:
@@ -413,10 +453,18 @@ class MemoryFile:
         *,
         keep: bool = True,
         existing: bool = False,
+        retire_legacy: bool = False,
     ) -> None:
         with self._new_database() as (db, staged):
             populate(db, root, current_policy(self.home)[0], extra)
-            self.commit_edit(db, staged=staged, keep=keep, existing=existing)
+            self.commit_edit(
+                db, staged=staged, keep=keep, existing=existing, retire_legacy=retire_legacy
+            )
+
+    def _remove_legacy(self) -> None:
+        if not _platform.windows() and self.sidecar.has_legacy():
+            remove_file(self.legacy, follow=True)
+            fsync_directory(self.path.parent)
 
     def restore(self, version: Path, data: bytes) -> None:
         """Restore the complete validated snapshot, including its original memory id."""
@@ -433,12 +481,10 @@ class MemoryFile:
                     sql.integrity(copy, staged)
                     if to_bytes(render_codebook(copy, staged)) != data:
                         raise StorageError(f"the snapshot {version} changed while restoring it")
-                self._publish(staged, existing=existing)
+                self._publish(staged, existing=existing, retire_legacy=True)
             finally:
                 remove_file(staged)
-            if self.sidecar.has_legacy():
-                remove_file(self.legacy, follow=True)
-                fsync_directory(self.path.parent)
+            self._remove_legacy()
         except (OSError, sqlite3.Error) as error:
             raise StorageError(f"could not restore {version}: {error}") from error
 
@@ -461,10 +507,8 @@ class MemoryFile:
                     read_header(db, self.path)
                     populate(db, root, current_policy(self.home)[0], {})
                     return self.commit_edit(db, staged=None, erase=True, keep=keep)
-            self._create(root, {}, keep=keep, existing=existing)
-            if self.sidecar.has_legacy():
-                remove_file(self.legacy, follow=True)
-                fsync_directory(self.path.parent)
+            self._create(root, {}, keep=keep, existing=existing, retire_legacy=True)
+            self._remove_legacy()
         except OSError as error:
             raise StorageError(f"could not write the memory file {self.path}: {error}") from error
         return None
@@ -487,7 +531,9 @@ class MemoryFile:
     def locked(self) -> Iterator[None]:
         """Verify paths and acquire the shared writer lock."""
         sql.preflight(self.path)
-        self.sidecar.has_legacy()
+        if self.sidecar.has_legacy() and _platform.windows() and os.path.lexists(self.path):
+            # A conflict check can open SQLite if both files remain.
+            self.sidecar.check_recovery()
         try:
             conflict = self.legacy_conflict()
         except StorageError:
@@ -502,6 +548,7 @@ class MemoryFile:
                 held.enter_context(exclusive_lock(path))
             except OSError as error:
                 raise StorageError(f"could not lock the memory ({path}): {error}") from error
+            self.sidecar.check_recovery()
             yield
 
     @contextmanager

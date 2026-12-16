@@ -5,11 +5,13 @@ from __future__ import annotations
 import io
 import json
 import os
+import sys
 import time
 from pathlib import Path
 
 import pytest
 
+from memoket_kite._platform import access_problem
 from memoket_kite.cli import main
 from memoket_kite.errors import StorageError
 from memoket_kite.governance.conformance import generated_key
@@ -485,4 +487,7 @@ def test_the_receipts_command_lists_handoffs_newest_last(codex, kite_home, trans
     assert row.split()[1:] == ["to-codex", SESSION, "1", "health", "1", "imported"]
     code, out, _ = run("receipts", "--json", capsys=capsys)
     assert [json.loads(line)["outcome"] for line in out.splitlines()] == ["imported", "imported"]
-    assert os.stat(kite_home / "handoffs.jsonl").st_mode & 0o777 == 0o600
+    if sys.platform == "win32":
+        assert access_problem(kite_home / "handoffs.jsonl") is None
+    else:
+        assert os.stat(kite_home / "handoffs.jsonl").st_mode & 0o777 == 0o600

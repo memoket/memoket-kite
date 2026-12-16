@@ -248,6 +248,7 @@ def test_a_thread_removed_during_approval_reports_a_changed_conversation(
     assert execute(approved, capsys, monkeypatch) == (1, "", f"kite: {CHANGED}\n")
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="symlinks need extra rights on Windows")
 def test_symlinked_project_paths_keep_the_spelling_bound_to_the_press(
     codex, project, capsys, monkeypatch
 ):

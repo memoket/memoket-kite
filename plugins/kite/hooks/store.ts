@@ -12,6 +12,7 @@ import type { EngineInterface, SessionContextUsage } from 'claude-code'
 
 import type { Access, Category, Color } from './model'
 import type { Access as ContractAccess, Chip, ContextFill, Counts, Health, HistoryAgg, ScanState, Selection, TaskMeta, Tracker } from '../types'
+import { isWindowsPath, normalizePath } from './paths'
 import { kiteHomeFrom, loadPolicyBytes } from './policy'
 import { RULES, mergeRules } from './rules'
 import type { Rules } from './rules'
@@ -226,9 +227,10 @@ function storedTool(tool: string): string {
 
 /** A folder ID for a listing, or a folder and file ID for a read. */
 export function storedTarget(row: Pick<Access, 'action' | 'target'>, salt: string): string {
-  const path = String(row.target ?? '')
+  let path = String(row.target ?? '')
   if (/^folder#[0-9a-f]{8}(:[0-9a-f]{8})?$/.test(path)) return path
-  if (!(path.startsWith('/') || path.startsWith('~/'))) return ''
+  if (isWindowsPath(path)) path = normalizePath(path).toLowerCase()
+  else if (!(path.startsWith('/') || path.startsWith('~/'))) return ''
   if (row.action === 'list') return `folder#${hashText(salt + '\n' + (path.replace(/\/+$/, '') || '/'))}`
   if (row.action !== 'read') return ''
   const folder = path.slice(0, path.lastIndexOf('/')) || '/'
@@ -303,11 +305,22 @@ let rulesHeld: Promise<{ rules: Rules; stamp: string }> | undefined
 let kiteHomeHeld: Promise<string | undefined> | undefined
 let policyHeld: { base64: string; rules: Rules; errors: number } | undefined
 
-/** HOME, read once per load. */
+export async function windowsHost($: Pick<EngineInterface, 'session' | 'env'>): Promise<boolean> {
+  const info = await $.session.info().catch(() => undefined)
+  if (info?.platform) return ['win32', 'windows'].includes(info.platform)
+  return isWindowsPath(await $.env.get('USERPROFILE').catch(() => undefined) ?? '')
+}
+
+/** A Windows shell can set HOME to a Unix alias. Python uses the Windows profile. */
 export function homeOf($: Dollar): Promise<string> {
   if (homeHeld === undefined) {
-    const asked = $.env.get('HOME').then(value => {
-      if (value === undefined || value === '') throw new Error('HOME unset')
+    const asked = $.env.get('HOME').then(async value => {
+      const windows = await windowsHost($)
+      if (!windows && value && !isWindowsPath(value)) return value
+      const profile = await $.env.get('USERPROFILE').catch(() => undefined)
+      if (profile && isWindowsPath(profile)) return profile
+      if (windows && !isWindowsPath(value ?? '')) throw new Error('Windows profile unavailable')
+      if (!value) throw new Error('HOME unset')
       return value
     })
     homeHeld = asked
@@ -343,14 +356,11 @@ async function loadSalt($: Dollar, home: string): Promise<string> {
   return landed
 }
 
-/**
- * Makes ~/.local/share/kite/console owner-only (mode 700) with `chmod` and
- * checks it with `ls -ld`, by argument vector, no shell. Resolves whether the
- * folder is owner-only; a failure is the caller's to count.
- */
+/** Check the POSIX mode. The Windows cache inherits the profile ACL. */
 async function securePrivateDir($: Dollar, home: string): Promise<boolean> {
   const dir = kiteDir(home)
   if (!(await $.fs.exists(dir).catch(() => false))) return false
+  if (await windowsHost($) || isWindowsPath(home)) return true
   await $.process.run(['chmod', '700', dir], { timeoutMs: 5000 })
   const listed = await $.process.run(['ls', '-ld', dir], { timeoutMs: 5000 })
   return listed.exitCode === 0 && /^drwx------/.test(listed.stdout.trim())
@@ -358,7 +368,7 @@ async function securePrivateDir($: Dollar, home: string): Promise<boolean> {
 
 let secured: Promise<boolean> | undefined
 
-/** The data folder made owner-only, once per load (after the salt made it); a refusal or a folder left open is counted. */
+/** Apply the POSIX mode once per load, after the salt creates the folder. */
 export function securedOf($: Dollar): Promise<boolean> {
   if (secured === undefined) {
     const asked = homeOf($)
@@ -432,7 +442,8 @@ export async function userRulesOf($: Dollar): Promise<{ rules: Rules; stamp: str
 export async function kiteHomeOf($: Dollar): Promise<string | undefined> {
   const home = await homeOf($)
   kiteHomeHeld ??= $.env.get('KITE_HOME').catch(() => undefined)
-  return kiteHomeFrom(await kiteHomeHeld, home)
+  const folder = kiteHomeFrom(await kiteHomeHeld, home)
+  return folder && isWindowsPath(home) && !isWindowsPath(folder) ? undefined : folder
 }
 
 async function policyRules($: Dollar, base: Rules): Promise<Rules> {

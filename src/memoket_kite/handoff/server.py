@@ -6,7 +6,6 @@ import itertools
 import json
 import os
 import queue
-import shutil
 import signal
 import subprocess
 import sys
@@ -15,7 +14,7 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
-from memoket_kite import __version__
+from memoket_kite import __version__, _platform, _process
 from memoket_kite.errors import KiteError
 
 APP_CODEX = Path("/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex")
@@ -54,10 +53,10 @@ def find_codex(environ: Mapping[str, str] = os.environ) -> list[str]:
     configured = environ.get("KITE_CODEX")
     if configured:
         return [configured]
-    found = shutil.which("codex", path=environ.get("PATH"))
+    found = _process.which("codex", environ)
     if found:
         return [found]
-    if APP_CODEX.is_file():
+    if not _platform.windows() and APP_CODEX.is_file():
         return [str(APP_CODEX)]
     raise HandoffError(NOT_INSTALLED)
 
@@ -96,8 +95,10 @@ class AppServer:
     def __enter__(self) -> AppServer:
         self.deadline = time.monotonic() + self.timeout
         try:
+            command, env = _process.launch(self.command)
             self._process = subprocess.Popen(
-                self.command,
+                command,
+                env=env,
                 cwd=self.cwd,
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
@@ -107,7 +108,7 @@ class AppServer:
                 encoding="utf-8",
                 errors="replace",
             )
-        except OSError as error:
+        except (OSError, ValueError) as error:
             raise HandoffError(NOT_INSTALLED) from error
         # A wrapper may stop reading stdin, even before it can answer a request.
         self._watchdog = threading.Timer(max(0, self.deadline - time.monotonic()), self._terminate)

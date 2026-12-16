@@ -196,6 +196,10 @@ def _unreachable(statement: str) -> str | None:
 def template(tmp_path_factory):
     """Seed a migrated memory with multiple authors, scopes, sources and tombstones."""
     root = tmp_path_factory.mktemp("write-check")
+    if os.name == "nt":
+        from memoket_kite._durable import private_directory
+
+        private_directory(root)
     home, folder = root / "kite-home", root / "demo"
     folder.mkdir()
     project = Project(folder)
@@ -745,6 +749,7 @@ def _short(message: str) -> str:
     return re.sub(r"(/[^\s();:,']+)+", "<path>", message)[:110]
 
 
+@pytest.mark.usefixtures("private_parent")
 def test_write_validation_matches_full_load(template, tmp_path, capsys):
     tally = Tally()
     for number in range(CASES):
@@ -809,6 +814,7 @@ def _database_ids(db):
     )
 
 
+@pytest.mark.usefixtures("private_parent")
 def test_only_incremental_writes_can_skip_full_validation(tmp_path, home, demo, monkeypatch):
     loads, validations = [], []
     original_load = Store.load

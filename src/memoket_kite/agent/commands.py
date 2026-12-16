@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 import getpass
 import json
-import shlex
 import sys
 import warnings
 from collections import Counter
@@ -482,8 +481,6 @@ def _memory_export(args: argparse.Namespace) -> int:
             "the export holds the salt and the full text of every note; "
             "keep it as private as the memory itself"
         )
-    if "warning" in written:
-        print(f"kite: {written['warning']}", file=sys.stderr)
     return 0
 
 
@@ -617,14 +614,16 @@ def _memory_review(args: argparse.Namespace) -> int:
         _print_note(note)
     local = found["forgettable"]
     elsewhere = len(found["notes"]) - len(local)
-    flags = "".join(
-        f" --{name} {shlex.quote(str(value))}"
+    flags = [
+        word
         for name in ("memory", "home", "project")
         if (value := getattr(args, name))
-    )
+        for word in (f"--{name}", str(value))
+    ]
     print("\nto forget them:")
     for start in range(0, len(local), MAX_IDS):
-        print(f"kite forget {' '.join(local[start : start + MAX_IDS])}{flags} --reason outdated")
+        ids = local[start : start + MAX_IDS]
+        print(command_line(["kite", "forget", *ids, *flags, "--reason", "outdated"]))
     if elsewhere:
         print(f"{elsewhere} are in other projects; run kite memory review in those folders")
     return 0

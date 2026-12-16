@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import shlex
 import subprocess
 import sys
 from importlib import metadata
@@ -12,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from memoket_kite import ConfigurationError
+from memoket_kite.agent.hosts.shell import command_line
 from memoket_kite.mcp import server
 from memoket_kite.storage import is_governed
 
@@ -97,7 +97,8 @@ def test_the_governed_refusal_names_the_file_to_serve(tmp_path, monkeypatch):
     path.write_text('<codebook governed="kite-policy/0.1"/>\n', "utf-8")
     with pytest.raises(ConfigurationError) as refused:
         server._validate_memory_path(path)
-    expected = f"kite mcp --agent NAME --memory {shlex.quote(str(path.resolve()))}"
+    serve = ["kite", "mcp", "--agent", "NAME", "--memory", str(path.resolve())]
+    expected = command_line(serve)
     assert str(refused.value).endswith(expected)
 
 

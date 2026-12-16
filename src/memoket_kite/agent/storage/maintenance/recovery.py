@@ -11,8 +11,9 @@ from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 
+from memoket_kite import _platform
 from memoket_kite._durable import (
-    _windows,
+    check_managed_folder,
     fsync_directory,
     list_managed,
     private_directory,
@@ -26,7 +27,7 @@ from memoket_kite.agent.storage import database as sql
 from memoket_kite.agent.storage.accounts import index as access_index
 from memoket_kite.agent.storage.accounts.rows import DamagedAccess, MigrationError
 from memoket_kite.agent.storage.erasure.salt import SALT_BYTES, read_salt, salt_problem
-from memoket_kite.agent.storage.files import SIDECAR_FILE, SNAPSHOT_NAME
+from memoket_kite.agent.storage.files import SNAPSHOT_NAME
 from memoket_kite.agent.storage.maintenance import archive, backups
 from memoket_kite.agent.storage.maintenance.archive import NOTES_FILE, POLICY_FILE, SALT_FILE
 from memoket_kite.agent.storage.notes.codebook import (
@@ -41,10 +42,6 @@ from memoket_kite.errors import StorageError
 from memoket_kite.governance.policy import current_policy, kite_home
 
 NOT_BLOCKED = "the forgotten notes do not stop writes, so their fingerprints are kept"
-WINDOWS_ACCESS = (
-    "on Windows, the file takes the access rules of the folder it is written to; "
-    "keep it in a folder only you can open"
-)
 
 Clock = Callable[[], datetime]
 
@@ -66,11 +63,12 @@ def repair_memory(
     loose = [
         folder
         for folder in _managed_folders(file)
-        if _loose(folder, follow=folder == file.path.parent)
+        if _loose(folder, follow=not _platform.windows() and folder == file.path.parent)
     ]
+    loose_locks = _loose_locks(file) if _platform.windows() else []
     with file.locked():
         try:
-            report["tidied"] = _tidy(file, len(loose))
+            report["tidied"] = _tidy(file, len(loose), loose_locks)
         except OSError as error:
             raise StorageError(
                 f"could not tidy the folder {file.sidecar.directory}: {error}"
@@ -175,15 +173,12 @@ def export_memory(
             )
         packed, manifest = archive.bundle(file, data, root, salt, home, clock)
     archive.publish(out, packed)
-    result: dict[str, object] = {
+    return {
         "path": str(out),
         "notes": manifest["notes"],
         "tombstones": manifest["tombstones"],
         "bytes": len(packed),
     }
-    if _windows():
-        result["warning"] = WINDOWS_ACCESS
-    return result
 
 
 def export_notes(
@@ -202,10 +197,7 @@ def export_notes(
         notes = file.snapshot().notes
     lines = [json.dumps(dataclasses.asdict(note), ensure_ascii=False) + "\n" for note in notes]
     archive.publish(out, "".join(lines).encode("utf-8"))
-    result: dict[str, object] = {"path": str(out), "notes": len(notes)}
-    if _windows():
-        result["warning"] = WINDOWS_ACCESS
-    return result
+    return {"path": str(out), "notes": len(notes)}
 
 
 def import_memory(
@@ -252,6 +244,7 @@ def import_memory(
     if difference is not None:
         report["policy"] = {"same": False, "carried": POLICY_FILE in files, "accepted": False}
     with file.locked():
+        sql.check_folder(file.path)
         pending = file.sidecar.pending_import()
         report["resumed"] = pending is not None
         logs = sorted((name for name in files if archive.LOG_NAME.fullmatch(name)), key=_log_order)
@@ -441,7 +434,17 @@ def _drop_fingerprints(file: MemoryFile) -> dict[str, object]:
     return {"dropped": dropped, "salt_removed": damaged_salt}
 
 
-def _tidy(file: MemoryFile, loose_folders: int) -> dict[str, object]:
+def _loose_locks(file: MemoryFile) -> list[Path]:
+    """Identify loose locks before acquisition changes their permissions."""
+    try:
+        check_managed_folder(file.sidecar.directory)
+    except OSError:
+        return []
+    locks = [file.sidecar.directory / "lock", file.sidecar.directory / "receipts.jsonl.lock"]
+    return [path for path in locks if _platform.access_problem(path) is not None]
+
+
+def _tidy(file: MemoryFile, loose_folders: int, loose_locks: list[Path]) -> dict[str, object]:
     """Clear staging files, finish receipt rotation and restore private access."""
     staging = len(file.sidecar.remove_staged())
     linked = file.sidecar.remove_linked_versions()
@@ -450,16 +453,24 @@ def _tidy(file: MemoryFile, loose_folders: int) -> dict[str, object]:
     if _loose(file.sidecar.snapshots):
         private_directory(file.sidecar.snapshots)
         private += 1
-    files = list(sql.files(file.path))
-    files += [
-        file.sidecar.directory / name for name in list_managed(file.sidecar.directory, SIDECAR_FILE)
-    ]
-    files += [
-        file.sidecar.snapshots / name
-        for name in list_managed(file.sidecar.snapshots, SNAPSHOT_NAME)
-    ]
+    files = [*sql.files(file.path), *file.sidecar.sidecar_files()]
+    if _platform.windows():
+        files += file.sidecar.snapshot_files()
+        for entry, directory in access_index.managed_paths(file):
+            if not directory:
+                files.append(entry)
+            elif _loose(entry):
+                private_directory(entry)
+                private += 1
+    else:
+        files += [
+            file.sidecar.snapshots / name
+            for name in list_managed(file.sidecar.snapshots, SNAPSHOT_NAME)
+        ]
     for path in files:
-        if os.path.lexists(path) and private_file(path):
+        if os.path.lexists(path) and (
+            private_file(path) or (path in loose_locks and _platform.access_problem(path) is None)
+        ):
             private += 1
     for path in access_index.backups(file):
         if os.path.lexists(path) and private_file(path):
@@ -480,8 +491,8 @@ def _managed_folders(file: MemoryFile) -> list[Path]:
 
 def _loose(path: Path, *, follow: bool = False) -> bool:
     """Check access by other accounts."""
-    if _windows():
-        return False
+    if _platform.windows():
+        return _platform.access_problem(path, folder=True, follow=follow) is not None
     try:
         status = os.stat(path) if follow else os.lstat(path)
         return bool(stat.S_IMODE(status.st_mode) & 0o077)

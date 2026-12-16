@@ -2,6 +2,7 @@
 
 import hashlib
 import os
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -17,10 +18,10 @@ from .helpers import terminal as terminal
 
 
 @pytest.fixture(params=["atlasCafé", "AtlasCafe\u0301"], ids=["case", "nfd"])
-def spellings(tmp_path, request):
-    project = tmp_path / "AtlasCafé"
+def spellings(private_parent, request):
+    project = private_parent / "AtlasCafé"
     project.mkdir()
-    return project, tmp_path / request.param
+    return project, private_parent / request.param
 
 
 @pytest.mark.usefixtures("home")
@@ -79,6 +80,19 @@ def test_xml_and_database_share_a_keychain_account(home, spellings):
         assert item[0].name == "staging" and item[1]
 
 
+def test_database_resolution_keeps_the_supplied_xml_name(tmp_path, monkeypatch):
+    database = tmp_path.resolve() / "Notes.sqlite3"
+    database.touch()
+    supplied = database.with_name("notes.sqlite3")
+    current = access_index.memory_id(database)
+    legacy = hashlib.sha256(os.fsencode(supplied.with_suffix(".xml"))).hexdigest()[:24]
+    assert current != legacy
+
+    monkeypatch.setattr(Path, "resolve", lambda path: database if path == supplied else path)
+    assert access_index.memory_ids(supplied) == (current, legacy)
+
+
+@pytest.mark.usefixtures("private_parent")
 def test_supplied_spelling_keeps_legacy_grants_notes_and_accounts(
     home, tmp_path, monkeypatch, terminal, observer
 ):

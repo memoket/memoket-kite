@@ -12,6 +12,7 @@ import type { ScanState } from '../types'
 import { CLASSIFIER, RealPaths, RepoResolver, realPaths, repoResolver, resolveAround } from './capture'
 import type { Classifier } from './capture'
 import { emptyTracker, oncePerSession, track } from './session'
+import { isWindowsPath } from './paths'
 import { countError, homeOf, isMissing, kiteDir, saltOf, storedRow, setHistory, setScan, userRulesOf } from './store'
 import { pruneAfterScan, removeWith } from './retention'
 import { forEachLine, parseLine, readWhole } from './transcript'
@@ -324,7 +325,7 @@ async function runBackfill($: Dollar, options: ScanOptions): Promise<void> {
     await setScan($, scan)
 
     const rulesKey = env.rulesStamp === 'none' ? 'none' : await cacheFingerprint(env.salt, 'rules', env.rulesStamp)
-    const version = `${INDEX_FORMAT}:${rulesKey}`
+    const version = isWindowsPath(env.home) ? `${INDEX_FORMAT}:win:${rulesKey}` : `${INDEX_FORMAT}:${rulesKey}`
     const repos = repoResolver($)
     const acc = createHistoryAcc(since, startedAt)
     const usedIndex = new Set<string>()

@@ -260,8 +260,9 @@ def test_unusable_grants_keep_notes_held_and_report_the_cause(
         path.unlink()
         path.mkdir()
     elif problem == "unreadable":
-        path.chmod(0)
-        if os.access(path, os.R_OK):  # Privileged test runners can still read mode 000.
+        if sys.platform != "win32":
+            path.chmod(0)
+        if os.access(path, os.R_OK):
             original = access_index.open_regular
 
             def denied(target):
@@ -275,14 +276,18 @@ def test_unusable_grants_keep_notes_held_and_report_the_cause(
     _assert_unusable(reader, capsys, message)
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="symbolic and hard links")
 @pytest.mark.parametrize("link", [os.symlink, os.link])
 def test_linked_grants_file_gives_no_access(home, demo, link):
     path = home / "grants.json"
     grant = grants.add(home, "codex", ["health"], demo, NOW)
     path.write_text(json.dumps({"version": 1, "grants": [grant.as_dict()]}))
     target = path.rename(home / "target")
-    link(target, path)
+    try:
+        link(target, path)
+    except OSError as error:
+        if getattr(error, "winerror", None) == 1314:
+            pytest.skip("Windows requires permission to create a symbolic link")
+        raise
     assert grants.list_grants(home, NOW) == []
     with pytest.raises(StorageError):
         grants.revoke(home, None, NOW)

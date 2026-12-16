@@ -12,6 +12,7 @@ from memoket_kite._terminal import (
     error_count,
     input_text,
     print_json,
+    utf8_streams,
 )
 from memoket_kite.agent import PERSON, Caller, open_memory
 from memoket_kite.agent.commands import configure_memory
@@ -29,6 +30,7 @@ from memoket_kite.handoff.server import KITE_FOLDER, NO_ANSWER
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Run a kite command and return its exit status."""
+    utf8_streams()
     args = _parser().parse_args(argv)
     try:
         return args.run(args)

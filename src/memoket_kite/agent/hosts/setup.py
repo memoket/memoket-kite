@@ -6,18 +6,17 @@ import hashlib
 import json
 import os
 import re
-import shlex
-import shutil
 import subprocess
-import sys
+import tempfile
 from collections.abc import Mapping, Sequence
 from contextlib import suppress
 from importlib import resources
 from pathlib import Path
 from typing import NamedTuple, Protocol, TextIO
 
-from memoket_kite import __version__
-from memoket_kite._durable import same_folder
+from memoket_kite import __version__, _platform, _process
+from memoket_kite._durable import remove_own_file, replace_file, same_folder
+from memoket_kite.agent.hosts.shell import command_line, powershell_literal
 from memoket_kite.agent.mcp import SERVER_NAME
 from memoket_kite.agent.storage.files import memory_location
 from memoket_kite.errors import KiteError
@@ -73,25 +72,77 @@ class _Changed(SetupError):
 
 
 def kite_executable() -> Path:
-    beside = Path(sys.executable).parent / ("kite.exe" if sys.platform == "win32" else "kite")
-    if beside.is_file():
-        return beside
-    found = shutil.which("kite")
+    found = _process.kite_program()
     if found is None:
         raise SetupError("cannot find the kite command of this installation; is it on PATH?")
+    if _platform.windows() and not found.lower().endswith(".exe"):
+        raise SetupError(
+            f"{found} is not a program agents can start; install KITE with pip, which makes "
+            "kite.exe, and run kite setup again"
+        )
     return Path(found).absolute()
+
+
+def _check_paths(arguments: Sequence[str]) -> None:
+    """Reject invalid Windows names in the program and KITE registration paths."""
+    for index, word in enumerate(arguments):
+        if (
+            index == 0
+            or arguments[index - 1] in ("--home", "--memory")
+            or (arguments[index - 1] == "--" and tuple(arguments[1:3]) == ("mcp", "add"))
+        ) and any(ch in word for ch in '"\r\n\0'):
+            raise SetupError("a Windows path cannot contain a double quote, newline or NUL")
 
 
 def run_command(
     arguments: Sequence[str], cwd: str | os.PathLike[str] | None = None
 ) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(arguments, capture_output=True, text=True, timeout=120, cwd=cwd)
+    if _platform.windows():
+        _check_paths(arguments)
+    try:
+        command, env = _process.launch(arguments)
+    except ValueError as error:
+        raise SetupError(f"{error}. Check the program and folder names.") from error
+    return subprocess.run(
+        command,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        cwd=cwd,
+        env=env,
+        **_process.host_output(),
+    )
 
 
-def command_line(arguments: Sequence[str]) -> str:
-    if sys.platform == "win32":
-        return subprocess.list2cmdline(arguments)
-    return shlex.join(arguments)
+def host_command_line(arguments: Sequence[str]) -> str:
+    """`arguments` quoted for PowerShell on Windows and for a POSIX shell elsewhere."""
+    words = list(arguments)
+    if _platform.windows() and words:
+        _check_paths(words)
+        # PowerShell can drop literal quotes and empty arguments.
+        if words[0].lower().endswith((".bat", ".cmd")):
+            return _process_line(*_process.batch_command(words))
+        if any(not w or '"' in w or (w.endswith("\\") and " " in w) for w in words[1:]):
+            return _process_line(words[0], subprocess.list2cmdline(words[1:]), {})
+    return command_line(words)
+
+
+def _process_line(executable: str, params: str, variables: Mapping[str, str]) -> str:
+    """A PowerShell command with the same arguments and child environment as setup."""
+    steps = [
+        "$s = [System.Diagnostics.ProcessStartInfo]::new()",
+        "$s.UseShellExecute = $false",
+        f"$s.FileName = {powershell_literal(executable)}",
+        f"$s.Arguments = {powershell_literal(params)}",
+        *(
+            f"$s.EnvironmentVariables['{k}'] = {powershell_literal(v)}"
+            for k, v in variables.items()
+        ),
+        "$p = [System.Diagnostics.Process]::Start($s)",
+        "$p.WaitForExit()",
+        "if ($p.ExitCode) { throw ('Host exited with code ' + $p.ExitCode) }",
+    ]
+    return "& { " + "; ".join(steps) + " }"
 
 
 def location_args(environ: Mapping[str, str]) -> list[str]:
@@ -119,7 +170,7 @@ def _run_host(
     except OSError as error:
         raise SetupError(f"cannot run {host}: {error}{recovery}") from error
     except subprocess.TimeoutExpired as error:
-        raise SetupError(f"{command_line(command)} did not finish{recovery}") from error
+        raise SetupError(f"{host_command_line(command)} did not finish{recovery}") from error
     if result.returncode == 0:
         return result.stdout
     detail = (result.stderr or result.stdout or "").strip()
@@ -155,13 +206,13 @@ class _Registration(NamedTuple):
         remove = _change_command(host, "remove", self.scope)
         return SetupError(
             f"{host} already has an MCP server named {SERVER_NAME}{where}; "
-            f"run {command_line(remove)} or kite setup {host} --force"
+            f"run {host_command_line(remove)} or kite setup {host} --force"
         )
 
     def cannot_start(self, host: str, server: Sequence[str], recovery: str) -> SetupError:
         return SetupError(
             f"{host} reports that {SERVER_NAME} does not start ({self.failure}); "
-            f"run {command_line(server)} by hand to see why{recovery}"
+            f"run {host_command_line(server)} by hand to see why{recovery}"
         )
 
 
@@ -212,6 +263,23 @@ class _Staged(NamedTuple):
     before: str | None
 
 
+def stage_copy(target: Path, data: bytes) -> Path:
+    """Write a sibling file. On Windows use a fresh name, never a leftover reparse point."""
+    if not _platform.windows():
+        staged = target.with_name(f".{target.name}.staged")
+        staged.write_bytes(data)
+        return staged
+    handle, name = tempfile.mkstemp(dir=target.parent, prefix=f".{target.name}.", suffix=".staged")
+    try:
+        with os.fdopen(handle, "wb") as stream:
+            stream.write(data)
+    except BaseException:
+        with suppress(OSError):
+            remove_own_file(Path(name))
+        raise
+    return Path(name)
+
+
 def _stage_skill(skill: Path, force: bool) -> _Staged | None:
     """Stage KITE's skill beside `skill`, or return None when `skill` already holds it."""
     content = skill_text()
@@ -227,10 +295,9 @@ def _stage_skill(skill: Path, force: bool) -> _Staged | None:
             f"{skill} differs from KITE's skill; keep your edits, or use --force to replace it"
         )
     # Stage before changing the host so an unwritable skill folder cannot strand a server.
-    staged = skill.with_name(f".{skill.name}.staged")
     try:
         skill.parent.mkdir(parents=True, exist_ok=True)
-        staged.write_text(content, encoding="utf-8")
+        staged = stage_copy(skill, content.encode("utf-8"))
     except OSError as error:
         raise SetupError(
             f"cannot write the skill to {skill.parent} ({error}); nothing was registered"
@@ -243,17 +310,42 @@ def _put(staged: _Staged | None, skill: Path) -> None:
     if staged is None:
         return
     # Host commands run between staging and here, and a skill saved meanwhile is the person's.
-    now = _installed(skill)
+    installed = _installed(skill)
     # A copy saved with KITE's own text, by another setup run, is no edit to keep.
-    if now != staged.before and now != skill_text():
+    if installed != staged.before and installed != skill_text():
         raise _Changed(f"{skill} changed while setup ran")
-    os.replace(staged.path, skill)
+    publish_copy(
+        staged.path,
+        skill,
+        installed,
+        ours=_platform.windows() and installed is not None and is_kite_skill(installed),
+    )
+
+
+def publish_copy(staged: Path, target: Path, before: str | bytes | None, *, ours: bool) -> None:
+    """Check the installed text or ZIP again after each Windows sharing delay."""
+    if not _platform.windows():
+        replace_file(staged, target)
+        return
+
+    def check_expected() -> None:
+        current = target.read_bytes() if isinstance(before, bytes) else _installed(target)
+        if current != before:
+            raise _Changed(f"{target} changed while setup ran")
+
+    if before is None:
+        try:
+            _platform.rename(staged, target)
+        except FileExistsError as error:
+            raise _Changed(f"{target} changed while setup ran") from error
+    else:
+        replace_file(staged, target, ours=ours, before_attempt=check_expected)
 
 
 def _discard(staged: _Staged | None) -> None:
     if staged is not None:
         with suppress(OSError):
-            staged.path.unlink(missing_ok=True)
+            remove_own_file(staged.path)
 
 
 def skill_text() -> str:
@@ -301,7 +393,12 @@ def install_skill(skill: Path, force: bool) -> None:
 
 
 def _linked(path: Path) -> bool:
-    return path.is_symlink() or getattr(path, "is_junction", lambda: False)()
+    """Whether `path` is a symbolic link or a junction, on every Python version."""
+    try:
+        return _platform.is_link_at(path)
+    except (OSError, ValueError):
+        # An unreadable ancestor cannot authorize removing a Windows skill.
+        return _platform.windows() or path.is_symlink()
 
 
 def _reached_through_link(path: Path, home: Path) -> bool:
@@ -362,7 +459,7 @@ def _retire(
         )
     else:
         try:
-            legacy.unlink()
+            remove_own_file(legacy)
         except OSError:
             warning = f"{two} remove {legacy}"
         else:
@@ -383,10 +480,25 @@ def _record_command(path: Path, kite: str, before: str | None) -> None:
         return
     if current != before:
         raise _Changed(f"{path} changed while setup ran")
-    staged = path.with_name(f".{path.name}.staged")
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    staged.write_text(text, "utf-8")
-    os.replace(staged, path)
+    ours = False
+    if _platform.windows() and current:
+        with suppress(ValueError):
+            entry = json.loads(current)
+            ours = (
+                isinstance(entry, dict)
+                and set(entry) == {"kite", "version"}
+                and isinstance(entry["version"], str)
+                and isinstance(entry["kite"], str)
+            )
+    staged = stage_copy(path, text.encode("utf-8"))
+    try:
+        publish_copy(staged, path, current, ours=ours)
+    except (OSError, _Changed):
+        if _platform.windows():
+            with suppress(OSError):
+                remove_own_file(staged)
+        raise
 
 
 def _refresh(skill: Path, recorded: Path, kite: str, before: str | None, force: bool) -> None:
@@ -409,6 +521,7 @@ def setup(
     host_name: str,
     *,
     print_only: bool = False,
+    preview_host: str | None = None,
     force: bool = False,
     executable: Path | None = None,
     environ: Mapping[str, str] = os.environ,
@@ -438,7 +551,9 @@ def setup(
         else (home or Path.home()) / ".local" / "share" / "kite"
     ) / "kite.json"
     if print_only:
-        print(command_line(register), file=out)
+        if preview_host is None and _platform.windows():
+            preview_host = _process.which(host_name, environ)
+        print(host_command_line([preview_host or host_name, *register[1:]]), file=out)
         print(f"# then copy the kite-memory skill to {skill}", file=out)
         return
 

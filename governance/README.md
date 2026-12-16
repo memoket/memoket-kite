@@ -135,7 +135,7 @@ If the client cannot ask, KITE returns no notes and suggests a terminal command 
 
 ### Secrets
 
-Use [`kite secret add NAME`](../docs/agent-memory.md#keep-a-secret-in-the-system-keychain) at a terminal to store a value in the macOS or Linux system keychain. The placeholder has source `keychain:NAME`. KITE screens the placeholder and any `--note` text. The local database records names, memory and placeholder ids and timestamps. Exports include placeholders but omit this index. Forgetting a placeholder leaves the keychain item in place.
+Use [`kite secret add NAME`](../docs/agent-memory.md#keep-a-secret-in-the-system-keychain) at a terminal to store a value in the system keychain on macOS, Linux or Windows. The placeholder has source `keychain:NAME`. KITE screens the placeholder and any `--note` text. The local database records names, memory and placeholder ids and timestamps. Exports include placeholders but omit this index. Forgetting a placeholder leaves the keychain item in place.
 
 The write policy refuses the original text containing a secret. Over MCP, `remember` can ask once per batch. The prompt names the agent and kind of secret without displaying the value.
 

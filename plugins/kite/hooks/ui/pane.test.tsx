@@ -11,6 +11,7 @@ import type { TestBody } from 'claude-code/testing'
 
 import { __taskTest } from '../capture'
 import { type StateWrite, watchCapture } from '../fixtures/capture'
+import { fixturePath } from '../fixtures/paths'
 import { HOME, NOW, PROJECT, REPO } from '../fixtures/transcripts'
 import type { FakeFile } from '../fixtures/transcripts'
 import type { MemoryItem } from '../model'
@@ -123,7 +124,7 @@ function world(on: On, files: Record<string, FakeFile> = {}, context: { tokens?:
   })
   on('fs.read', (_, e) =>
     wrap(() => {
-      const all = bytes(e.path)
+      const all = bytes(fixturePath(e.path))
       const start = e.offset ?? 0
       const part = all.subarray(start, e.length === undefined ? all.length : start + e.length)
       if (e.as === 'bytes') {
@@ -136,14 +137,15 @@ function world(on: On, files: Record<string, FakeFile> = {}, context: { tokens?:
   )
   on('fs.stat', (_, e) =>
     wrap(() => {
-      if (held.has(e.path)) return { kind: 'file', size: bytes(e.path).length, mtimeMs: NOW, isLink: false, ...(e.resolve ? { realPath: e.path } : {}) }
-      if (isDir(e.path)) return { kind: 'dir', size: 0, mtimeMs: 0, isLink: false, ...(e.resolve ? { realPath: e.path } : {}) }
-      throw new Error(`ENOENT: ${e.path}`)
+      const path = fixturePath(e.path)
+      if (held.has(path)) return { kind: 'file', size: bytes(path).length, mtimeMs: NOW, isLink: false, ...(e.resolve ? { realPath: path } : {}) }
+      if (isDir(path)) return { kind: 'dir', size: 0, mtimeMs: 0, isLink: false, ...(e.resolve ? { realPath: path } : {}) }
+      throw new Error(`ENOENT: ${path}`)
     }) as never,
   )
   on('fs.list', (_, e) =>
     wrap(() => {
-      const prefix = `${e.path.replace(/\/+$/, '')}/`
+      const prefix = `${fixturePath(e.path).replace(/\/+$/, '')}/`
       const out = new Map<string, { name: string; kind: 'file' | 'dir'; size: number; mtimeMs: number; isLink: boolean }>()
       for (const path of held.keys()) {
         if (!path.startsWith(prefix)) continue
@@ -155,10 +157,14 @@ function world(on: On, files: Record<string, FakeFile> = {}, context: { tokens?:
       return [...out.values()]
     }) as never,
   )
-  on('fs.exists', (_, e) => ({ value: e.path.endsWith('/.git') ? e.path === `${REPO}/.git` : held.has(e.path) || isDir(e.path) }))
+  on('fs.exists', (_, e) => {
+    const path = fixturePath(e.path)
+    return { value: path.endsWith('/.git') ? path === `${REPO}/.git` : held.has(path) || isDir(path) }
+  })
   on('fs.write', (_, e) => {
-    held.set(e.path, { text: e.text, mtimeMs: NOW })
-    writes.push({ path: e.path, text: e.text })
+    const path = fixturePath(e.path)
+    held.set(path, { text: e.text, mtimeMs: NOW })
+    writes.push({ path, text: e.text })
     return { value: undefined }
   })
   on('process.run', () => ({ value: { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }))

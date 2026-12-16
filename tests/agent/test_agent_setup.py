@@ -22,6 +22,7 @@ from memoket_kite.agent.hosts.configfile import CONFLICT, UNCHANGED, load_jsonc,
 from memoket_kite.agent.hosts.project import launch_directory
 from memoket_kite.agent.hosts.setup import SHIPPED_SKILLS, skill_text
 from memoket_kite.cli import _parser, main
+from tests.fake_windows import windows_environment
 
 KITE = Path("/opt/tools/kite-env/bin/kite")
 ENTRY = {"command": "/opt/kite", "args": ["mcp", "--agent", "x"]}
@@ -225,7 +226,7 @@ def test_goose_gets_an_extension_in_its_yaml(tmp_path):
     ok, _ = _connect(tmp_path, ["goose"])
     text = (tmp_path / ".config/goose/config.yaml").read_text("utf-8")
     assert ok and text.startswith("extensions:\n  kite_memory:\n    enabled: true\n")
-    assert f'    cmd: "{KITE}"\n    args: ["mcp", "--agent", "goose"]\n' in text
+    assert f'    cmd: {json.dumps(str(KITE))}\n    args: ["mcp", "--agent", "goose"]\n' in text
 
 
 def test_project_folders_reach_the_server_where_the_agent_documents_a_way(tmp_path):
@@ -403,9 +404,14 @@ def test_a_separate_gemini_profile_gets_the_skill_where_gemini_reads_it(tmp_path
 def test_settings_files_follow_the_platform_and_the_agents_own_variables(
     tmp_path, platform, environ, name, expected
 ):
-    m = catalog.Machine(tmp_path, environ, platform, lambda command: None)
+    def local(value):
+        return str(tmp_path / value[1:]) if value.startswith("/") else value
+
+    m = catalog.Machine(
+        tmp_path, {k: local(v) for k, v in environ.items()}, platform, lambda c: None
+    )
     agent = next(a for a in AGENTS if a.name == name)
-    want = expected.replace("HOME", str(tmp_path))
+    want = local(expected).replace("HOME", str(tmp_path))
     assert [p.as_posix() for p in agent.files(m)] == [Path(want).as_posix()]
 
 
@@ -1057,15 +1063,15 @@ def test_print_names_the_host_command_and_every_file_setup_writes(tmp_path):
     assert ok and not any(tmp_path.iterdir())
     lines = out.splitlines()
     assert lines[0] == f"{codex} mcp add kite_memory -- {KITE} mcp --agent codex"
-    assert f'# then write {{"kite": "{KITE}"}} to {tmp_path}/.local/share/kite/kite.json' in lines
+    recorded = tmp_path / ".local/share/kite/kite.json"
+    assert f'# then write {{"kite": {json.dumps(str(KITE))}}} to {recorded}' in lines
     assert (
         f"{codex} plugin marketplace add {MARKETPLACE}"
         f"  # unless the listed memoket marketplace comes from {MARKETPLACE}"
     ) in lines
-    assert (
-        f"# then copy the kite-memory skill to {tmp_path}/.copilot/skills/{agents.SKILL}" in lines
-    )
-    assert f"# and to {tmp_path}/.agents/skills/{agents.SKILL}" in lines
+    copilot = tmp_path / ".copilot/skills" / agents.SKILL
+    assert f"# then copy the kite-memory skill to {copilot}" in lines
+    assert f"# and to {tmp_path / '.agents/skills' / agents.SKILL}" in lines
 
 
 def test_print_goes_on_past_an_agent_it_cannot_plan_and_then_fails(tmp_path):
@@ -1123,3 +1129,40 @@ def test_the_cli_refuses_an_unknown_agent(capsys):
 
 def test_every_agent_name_is_unique_and_listed():
     assert len(NAMES) == len(set(NAMES)) == 14
+
+
+def test_windows_setup_quotes_only_the_powershell_preview(tmp_path, monkeypatch):
+    monkeypatch.setattr(sys, "platform", "win32")
+    kite = Path(r"C:\Émilie's %USERPROFILE% & ^\kite.exe")
+    location = tmp_path / "记忆's %PATH% & ^"
+    options = dict(
+        executable=kite,
+        platform="win32",
+        environ={"KITE_HOME": str(location), "KITE_CODEX": str(location / "codex.exe")},
+        home=tmp_path,
+        which=lambda name: None,
+    )
+    out = io.StringIO()
+    assert connect(["codex"], print_only=True, out=out, **options)
+    first = out.getvalue().splitlines()[0]
+    assert first.startswith("& '") and "记忆''s %PATH% & ^" in first
+    assert r"'C:\Émilie''s %USERPROFILE% & ^\kite.exe' mcp" in first
+
+    out = io.StringIO()
+    with windows_environment(monkeypatch):
+        assert connect(["cursor", "goose"], out=out, **options), out.getvalue()
+    cursor = json.loads((tmp_path / ".cursor/mcp.json").read_text("utf-8"))
+    entry = cursor["mcpServers"]["kite_memory"]
+    assert entry["command"] == str(kite)
+    assert entry["args"] == [
+        "mcp",
+        "--agent",
+        "cursor",
+        "--home",
+        str(location),
+        "--project",
+        "${workspaceFolder}",
+    ]
+    yaml = (tmp_path / "AppData/Roaming/Block/goose/config/config.yaml").read_text("utf-8")
+    assert json.loads(yaml.split("cmd: ", 1)[1].splitlines()[0]) == str(kite)
+    assert json.loads(yaml.split("args: ", 1)[1].splitlines()[0])[-1] == str(location)

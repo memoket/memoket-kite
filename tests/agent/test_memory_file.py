@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import io
 import json
@@ -12,17 +13,17 @@ import sys
 import xml.etree.ElementTree as ET
 from contextlib import closing
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
-from memoket_kite import ConfigurationError, StorageError
+from memoket_kite import ConfigurationError, StorageError, _platform
 from memoket_kite.agent import PERSON, AgentMemory, Caller, NoteInput, open_memory
 from memoket_kite.agent import memory as memory_module
 from memoket_kite.agent.storage.files import memory_location
 from memoket_kite.agent.storage.notes import codebook
 from memoket_kite.agent.storage.store import MemoryFile
 from memoket_kite.core.algebra import Store
+from tests.fake_windows import FAKES, simulated
 
 from .helpers import file_mode, memory_sidecar, receipt_ops, track_fsync
 
@@ -427,6 +428,7 @@ def test_tombstones_and_receipts_omit_text(open_as, memory_file, exported_xml, o
         assert all(len(value) == 16 for value in gone.get(name).split())
 
 
+@pytest.mark.usefixtures("private_parent")
 def test_two_memory_files_with_the_same_stem_never_share_receipts_or_salt(tmp_path, home, demo):
     folder = tmp_path / "copies"
     ledger, backup = folder / "ledger.xml", folder / "ledger.backup"
@@ -595,24 +597,37 @@ def test_a_note_without_a_recorded_speaker_loads_and_reads_as_someone_elses_word
     Store.load([str(exported)], allow_governed=True)
 
 
-@POSIX
+def _writer_locked(descriptor: int) -> bool:
+    """Probe the writer lock without blocking."""
+    if os.name == "nt":
+        import msvcrt
+
+        try:
+            msvcrt.locking(descriptor, msvcrt.LK_NBLCK, 1)
+        except OSError as error:
+            assert error.errno in (errno.EACCES, errno.EDEADLK)
+            return True
+        msvcrt.locking(descriptor, msvcrt.LK_UNLCK, 1)
+    else:
+        import fcntl
+
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        fcntl.flock(descriptor, fcntl.LOCK_UN)
+    return False
+
+
 def test_writes_append_receipts_under_the_writer_lock_and_reads_do_not(
     open_as, memory_file, monkeypatch
 ):
-    import fcntl
-
     held = {}
     real_append = memory_module.receipt_log.append
 
     def checking(path, receipt, at):
         with (memory_sidecar(memory_file) / "lock").open("r+b") as lock:
-            try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                held[receipt.op] = True
-            else:
-                fcntl.flock(lock, fcntl.LOCK_UN)
-                held[receipt.op] = False
+            held[receipt.op] = _writer_locked(lock.fileno())
         real_append(path, receipt, at)
 
     monkeypatch.setattr(memory_module.receipt_log, "append", checking)
@@ -667,20 +682,17 @@ def test_a_receipt_cut_off_by_a_killed_writer_is_dropped_before_the_next_one(ope
     assert [json.loads(line)["op"] for line in lines] == ["remember", "recall"]
 
 
-def test_the_windows_lock_takes_and_releases_byte_zero(tmp_path, monkeypatch):
-    calls = []
-
-    def locking(descriptor, mode, size):
-        calls.append((mode, size, os.lseek(descriptor, 0, os.SEEK_CUR)))
-        os.lseek(descriptor, 5, os.SEEK_SET)
-
-    monkeypatch.setattr(sys, "platform", "win32")
-    monkeypatch.setitem(
-        sys.modules, "msvcrt", SimpleNamespace(LK_LOCK=1, LK_UNLCK=0, locking=locking)
-    )
-    with MemoryFile(tmp_path / "shared.xml").locked():
-        assert calls == [(1, 1, 0)]
-    assert calls == [(1, 1, 0), (0, 1, 0)]
+@FAKES
+def test_windows_locks_wait_for_byte_zero_then_release_it(tmp_path, monkeypatch):
+    with simulated(monkeypatch) as fake:
+        with MemoryFile(tmp_path / "shared.xml", own_folder=True).locked():
+            ((_, handle, *taken),) = fake.named("LockFileEx")
+            assert taken == [_platform.LOCKFILE_EXCLUSIVE_LOCK, 0, 1, 0, 0, 0]
+            assert fake.named("UnlockFileEx") == []
+        ((_, released, *freed),) = fake.named("UnlockFileEx")
+        assert released == handle and freed == [0, 1, 0, 0, 0]
+        lock = tmp_path / "shared.xml.kite" / "lock"
+        assert fake.dacl(lock) == f"D:P(A;;FA;;;{fake.user})"
 
 
 def _write_notes(memory_file, home, project, agent, start):

@@ -112,6 +112,11 @@ def test_missing_keychain_refuses_storage_without_running_a_command(
 ):
     monkeypatch.setattr(keychain, "sys", SimpleNamespace(platform=platform))
     monkeypatch.setattr(keychain.shutil, "which", lambda cmd: None)
+
+    def unavailable():
+        raise OSError("Credential Manager is unavailable")
+
+    monkeypatch.setattr(keychain.wincred, "_library", unavailable)
     store = keychain.backend(tmp_path / "notes.xml")
     assert not store.available()
     with pytest.raises(StorageError, match="unavailable"):

@@ -14,11 +14,12 @@ import tarfile
 import xml.etree.ElementTree as ET
 import zlib
 from collections.abc import Callable
+from contextlib import suppress
 from datetime import datetime, timezone
 from pathlib import Path
 
-from memoket_kite import __version__
-from memoket_kite._durable import fsync_directory
+from memoket_kite import __version__, _platform
+from memoket_kite._durable import fsync_directory, remove_file
 from memoket_kite.agent.storage import receipt_log, receipts
 from memoket_kite.agent.storage.erasure.fingerprint import VERSION
 from memoket_kite.agent.storage.notes.codebook import (
@@ -361,7 +362,15 @@ def policy_difference(
 
 def new_file(target: str | os.PathLike[str]) -> Path:
     out = Path(target).expanduser().absolute()
-    if out.exists() or out.is_symlink():
+    if not _platform.valid_name(out.name):
+        raise StorageError(f"{out} is not an unambiguous Windows file name")
+    try:
+        occupied = out.exists() or (
+            _platform.is_link_at(out) if _platform.windows() else out.is_symlink()
+        )
+    except OSError as error:
+        raise StorageError(f"cannot check {out}: {error}") from error
+    if occupied:
         raise StorageError(f"{out} already exists; choose a new file name")
     if not out.parent.is_dir():
         raise StorageError(f"the folder {out.parent} does not exist")
@@ -381,7 +390,7 @@ def _create_new(out: Path, data: bytes) -> None:
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
     flags |= getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
     try:
-        descriptor = os.open(out, flags, 0o600)
+        descriptor = _platform.open_file(out, flags, 0o600)
     except FileExistsError:
         raise StorageError(f"{out} already exists; choose a new file name") from None
     try:
@@ -390,5 +399,9 @@ def _create_new(out: Path, data: bytes) -> None:
             handle.flush()
             os.fsync(handle.fileno())
     except BaseException:
-        out.unlink(missing_ok=True)
+        if _platform.windows():
+            with suppress(OSError, StorageError):
+                remove_file(out, follow=True)
+        else:
+            out.unlink(missing_ok=True)
         raise

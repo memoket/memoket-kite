@@ -92,6 +92,21 @@ test('context kinds accept legacy records and respect explicit per-part sources'
   assert.deepEqual(new Set(items(audit).map(item => item.title)), new Set(['Memory summary', 'Skills catalog', 'Selected skill']))
 })
 
+test('Windows reads injected context from POSIX and Windows roots', async t => {
+  const windows = await importSource('../src/rollout.ts', { 'node:path': 'node:path/win32' })
+  const { root, thread } = await setup(t)
+  for (const [reader, project] of [[home, cwd], ['C:\\Users\\Reader Name', 'D:\\work\\studio']]) {
+    const audit = new windows.RolloutAudit(thread, root, reader)
+    await audit.line(row('session_meta', { id: thread, cwd: project, model_provider: 'openai' }))
+    await audit.line(response('message', {
+      role: 'developer',
+      content: ['Summary text.', 'Prefer short commits.'].map(text => ({ type: 'input_text', text })),
+      internal_chat_message_metadata_passthrough: { content_item_kinds: ['memories.instructions', 'agents_md.instructions'] },
+    }))
+    assert.deepEqual(new Set(items(audit).map(item => item.title)), new Set(['Memory summary', 'AGENTS.md']), reader)
+  }
+})
+
 test('direct function output, code-mode truncation and self-polling', async t => {
   const { audit } = await setup(t)
   const input = { cmd: 'cat ~/Documents/orbit.md' }
