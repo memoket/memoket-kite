@@ -490,6 +490,32 @@ def test_forgetting_one_fact_preserves_topic_uses_of_other_facts(open_as, memory
     Store.load([str(memory_file)], allow_governed=True)
 
 
+def test_forgetting_one_of_two_notes_in_a_session_removes_its_source_line(
+    open_as, memory_file, demo
+):
+    memory_file.parent.mkdir(parents=True)
+    memory_file.write_text(
+        f"""<codebook governed="kite-policy/0.1">
+      <vocab><topic code="notes"/></vocab>
+      <timeline>
+        <session id="first" date="2026-12-04" project="{demo.id}">
+          <line id="firstL1">the zircon marigold ticket</line>
+          <fact id="firstF1" src="firstL1">Lantern builds slowly.</fact>
+          <line id="firstL2">the release calendar</line>
+          <fact id="firstF2" src="firstL2">Lantern ships Fridays.</fact>
+        </session>
+      </timeline>
+    </codebook>""",
+        "utf-8",
+    )
+    open_as(caller=PERSON).forget(["firstF1"])
+    data = memory_file.read_bytes()
+    assert b"zircon" not in data and b"the release calendar" in data
+    assert [note.source for note in MemoryFile(memory_file).snapshot().notes] == [
+        "the release calendar"
+    ]
+
+
 def test_a_note_without_a_recorded_speaker_loads_and_reads_as_someone_elses_words(
     open_as, memory_file, demo
 ):
@@ -524,17 +550,23 @@ def test_a_note_without_a_recorded_speaker_loads_and_reads_as_someone_elses_word
 
 
 @POSIX
-def test_every_receipt_is_appended_under_the_writer_lock(open_as, memory_file, monkeypatch):
+def test_writes_append_receipts_under_the_writer_lock_and_reads_do_not(
+    open_as, memory_file, monkeypatch
+):
     import fcntl
 
-    held = []
+    held = {}
     real_append = memory_module.receipts.append
 
     def checking(path, receipt, at):
         with (_sidecar(memory_file) / "lock").open("r+b") as lock:
-            with pytest.raises(BlockingIOError):
+            try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        held.append(receipt.op)
+            except BlockingIOError:
+                held[receipt.op] = True
+            else:
+                fcntl.flock(lock, fcntl.LOCK_UN)
+                held[receipt.op] = False
         real_append(path, receipt, at)
 
     monkeypatch.setattr(memory_module.receipts, "append", checking)
@@ -542,8 +574,35 @@ def test_every_receipt_is_appended_under_the_writer_lock(open_as, memory_file, m
     (stored,) = memory.remember([NoteInput("The beacon service listens on port 7070.")])["stored"]
     memory.recall("beacon")
     memory.overview()
+    memory.review()
     memory.forget([stored["id"]])
-    assert held == ["remember", "recall", "overview", "forget"]
+    assert held == {
+        "remember": True,
+        "recall": False,
+        "overview": False,
+        "review": False,
+        "forget": True,
+    }
+
+
+def test_a_read_completes_while_a_writer_holds_the_lock(open_as, memory_file):
+    import threading
+
+    memory = open_as()
+    memory.remember([NoteInput("The beacon service listens on port 7070.")])
+    answers = []
+    reader = threading.Thread(target=lambda: answers.append(memory.recall("beacon")))
+    with MemoryFile(memory_file).locked():
+        reader.start()
+        reader.join(timeout=5)
+        finished = not reader.is_alive()
+    reader.join()
+    assert finished, "recall waited for the writer lock"
+    assert [row["text"] for row in answers[0]["notes"]] == [
+        "The beacon service listens on port 7070."
+    ]
+    ops = [json.loads(line)["op"] for line in memory.receipts_path.read_text("utf-8").splitlines()]
+    assert ops == ["remember", "recall"]
 
 
 def test_a_receipt_cut_off_by_a_killed_writer_is_dropped_before_the_next_one(open_as):

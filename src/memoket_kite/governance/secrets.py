@@ -327,7 +327,8 @@ _PROSE_PASSWORD = re.compile(
 )
 # Every ASCII punctuation mark but `-` and `_`, which join plain words (auto-generated, per_user).
 _SYMBOL = re.compile(r"[!\"#$%&'()*+,./:;<=>?@\[\\\]^`{|}~]")
-_SENTENCE_END = re.compile(r"[.:!?]+\Z")
+# The marks that end a sentence; trimmed from the end of a value in linear time.
+_SENTENCE_END = ".:!?"
 # A password someone gives ends its clause. When more of the sentence follows ("SHA-256
 # hashed", "self.pw2 in the fixture") or a call or index does, the words describe it or are code.
 # Closing quotes and brackets end a clause too, as when a note quotes what someone said.
@@ -381,7 +382,7 @@ def _holds_prose_password(view: str) -> bool:
                 return True
             continue
         # A sentence's own full stop is not part of the value: "is stored." stays a plain word.
-        value = _SENTENCE_END.sub("", match[4])
+        value = match[4].rstrip(_SENTENCE_END)
         if not _CLAUSE_END.match(view, match.start(4) + len(value)):
             continue
         if _proves_password(value, quoted=False):

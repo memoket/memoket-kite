@@ -30,9 +30,10 @@ import stat
 import sys
 import time
 import xml.etree.ElementTree as ET
-from collections.abc import Callable, Container, Iterator
+from collections.abc import Callable, Collection, Container, Iterator
 from contextlib import contextmanager, suppress
 from pathlib import Path
+from typing import BinaryIO
 
 from memoket_kite.errors import StorageError
 
@@ -382,25 +383,38 @@ def list_managed(folder: Path, pattern: re.Pattern[str] = STAGED) -> list[str]:
         raise StorageError(f"cannot list the folder {folder}: {error}") from error
 
 
-def remove_managed(folder: Path, pattern: re.Pattern[str] = STAGED) -> None:
+def remove_managed(
+    folder: Path, pattern: re.Pattern[str] = STAGED, *, keep: Collection[str] = ()
+) -> list[str]:
     """Remove the files in the managed `folder` whose whole name `pattern` matches.
 
-    Anything else in the folder is left alone, and so is a folder with such a
-    name. On Windows, a read-only file is made writable before it is removed.
-    After a removal the folder is flushed, so the removal lasts through a
-    crash. A failure raises `StorageError`, so a caller stops before it commits.
+    Names in `keep` stay, and so does anything else in the folder, including a
+    folder with such a name. On Windows, a read-only file is made writable
+    before it is removed. After a removal the folder is flushed, so the removal
+    lasts through a crash. A failure raises `StorageError`, so a caller stops
+    before it commits. Returns the names removed.
     """
-    names = list_managed(folder, pattern)
-    for name in names:
-        try:
-            _remove_file(folder / name)
-        except OSError as error:
-            raise StorageError(f"cannot remove {folder / name}: {error}") from error
-    if names:
+    removed = [name for name in list_managed(folder, pattern) if name not in keep]
+    for name in removed:
+        remove_file(folder / name)
+    if removed:
         try:
             fsync_directory(folder)
         except OSError as error:
             raise StorageError(f"cannot flush the folder {folder}: {error}") from error
+    return removed
+
+
+def remove_file(path: Path) -> None:
+    """Remove the file KITE made at `path`, if any; a folder there is left alone.
+
+    A link at `path` is removed itself, never the file it leads to. A failure
+    raises `StorageError`.
+    """
+    try:
+        _remove_file(path)
+    except OSError as error:
+        raise StorageError(f"cannot remove {path}: {error}") from error
 
 
 def remove_staged(folder: Path) -> None:
@@ -416,19 +430,98 @@ def _remove_file(path: Path) -> None:
     if stat.S_ISDIR(status.st_mode):
         return  # KITE stages files, never folders
     try:
-        os.unlink(path)
+        _unlink(path, status)
     except FileNotFoundError:
         return
     except PermissionError:
         if is_link(status) or not _read_only(status):
             raise
         os.chmod(path, stat.S_IREAD | stat.S_IWRITE)
-        os.unlink(path)
+        _unlink(path, status)
+
+
+def _unlink(path: Path, status: os.stat_result) -> None:
+    """`os.unlink`, retried on Windows while another process holds `path` open.
+
+    Backup and indexing tools open files briefly without sharing their removal.
+    A read-only file is refused at once, so the caller can make it writable.
+    """
+    for pause in (*_REPLACE_PAUSES, None):
+        try:
+            os.unlink(path)
+            return
+        except PermissionError as error:
+            code = getattr(error, "winerror", None)
+            held = code == _SHARING[1] or (code == _SHARING[0] and not _read_only(status))
+            if pause is None or not _windows() or not held:
+                raise
+        time.sleep(pause)
 
 
 def _read_only(status: os.stat_result) -> bool:
     """Whether Windows marks the entry read-only, which blocks removing or replacing it."""
     return bool(getattr(status, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_READONLY)
+
+
+def stage(folder: Path, data: bytes) -> Path:
+    """A new copy of `data` in the managed `folder` that only this account can read, flushed.
+
+    Its name matches `STAGED`, so if the caller is killed before it moves the
+    copy into place, `remove_staged` removes it. Any error removes the copy.
+    """
+    check_managed_folder(folder)
+    descriptor, staged = _new_staged(folder)
+    try:
+        with os.fdopen(descriptor, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+    except BaseException:
+        with suppress(OSError):
+            _remove_file(staged)
+        raise
+    return staged
+
+
+def place(staged: Path, target: Path, *, keep: bool = False) -> None:
+    """Move the copy `staged` to `target` in one step, then flush the folder holding `target`.
+
+    A `target` that is a link or a junction is refused. On Windows, a replace
+    that another process's open handle blocks is retried for about a second.
+    The staged copy is removed in every case, unless `keep` is set: then a copy
+    that could not be moved stays where it is, for the caller to move again.
+    """
+    try:
+        with suppress(FileNotFoundError):
+            if is_link(os.lstat(target)):
+                raise UnsafeLocation(errno.ELOOP, "is a link or junction", str(target))
+        _replace(staged, target)
+    finally:
+        if not keep:
+            with suppress(OSError):
+                _remove_file(staged)  # gone already after a successful replace
+    fsync_directory(target.parent)
+
+
+def private_file(path: Path, mode: int = 0o600) -> bool:
+    """Set `mode` on the file KITE made at `path`; whether it changed anything.
+
+    A link, a junction or anything but a regular file is refused with
+    `UnsafeLocation`, and the mode changes through an open descriptor, so a
+    link put in its place cannot pass the change on to another file. On
+    Windows, where modes set only the read-only flag, nothing changes.
+    """
+    status = os.lstat(path)
+    if is_link(status) or not stat.S_ISREG(status.st_mode):
+        raise UnsafeLocation(errno.EINVAL, "is not a file KITE made", str(path))
+    if _windows() or stat.S_IMODE(status.st_mode) == mode:
+        return False
+    descriptor = open_regular(path)
+    try:
+        change_mode(descriptor, path, mode)
+    finally:
+        os.close(descriptor)
+    return True
 
 
 def _new_staged(folder: Path) -> tuple[int, Path]:
@@ -442,6 +535,13 @@ def _new_staged(folder: Path) -> tuple[int, Path]:
         except FileExistsError:
             continue
     raise FileExistsError(errno.EEXIST, "found no free name for a staged copy", str(folder))
+
+
+def replace_bytes(
+    target: Path, data: bytes, *, staging: Path, check: Callable[[Path], object]
+) -> None:
+    """`replace_durably` for a file whose bytes the caller already holds."""
+    _replace_staged(target, lambda handle: handle.write(data), staging, check, None, None)
 
 
 def replace_durably(
@@ -468,6 +568,21 @@ def replace_durably(
     `FolderNotFlushed` means `target` was replaced but the folder holding it
     could not be flushed.
     """
+
+    def write(handle: BinaryIO) -> None:
+        tree.write(handle, encoding="utf-8", xml_declaration=True)
+
+    _replace_staged(target, write, staging, check, mode, group)
+
+
+def _replace_staged(
+    target: Path,
+    write: Callable[[BinaryIO], object],
+    staging: Path,
+    check: Callable[[Path], object],
+    mode: int | None,
+    group: int | None,
+) -> None:
     check_target(target)
     with suppress(FileNotFoundError):
         if _windows() and _read_only(os.lstat(target)):
@@ -479,7 +594,7 @@ def replace_durably(
             shared = group if mode is not None and (mode >> 3) & 0o7 != mode & 0o7 else None
             if shared is not None:
                 _require_group(handle.fileno(), os.fstat(handle.fileno()), shared, temporary)
-            tree.write(handle, encoding="utf-8", xml_declaration=True)
+            write(handle)
             handle.flush()
             if mode is not None:
                 change_mode(handle.fileno(), temporary, mode)

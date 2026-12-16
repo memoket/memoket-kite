@@ -24,7 +24,13 @@ from memoket_kite.agent.memory import (
     NOTE_SPEAKERS,
 )
 from memoket_kite.agent.project import find_project
-from memoket_kite.agent.store import MemoryFile, memory_location
+from memoket_kite.agent.recovery import (
+    export_memory,
+    export_notes,
+    import_memory,
+    repair_memory,
+)
+from memoket_kite.agent.store import MemoryFile, command_line, memory_location
 from memoket_kite.errors import ConfigurationError, KiteError, StorageError
 from memoket_kite.governance import NoteFacts, Policy, Request, load_policy, recognize
 from memoket_kite.governance.conformance import run_cases
@@ -169,11 +175,70 @@ def _parser() -> argparse.ArgumentParser:
     shown.add_argument("--json", action="store_true", help="print the receipts as JSON lines")
     shown.set_defaults(run=_receipts)
 
-    kept = commands.add_parser("memory", help="check, review or tidy the shared memory")
+    kept = commands.add_parser(
+        "memory", help="check, repair, back up, review or tidy the shared memory"
+    )
     upkeep = kept.add_subparsers(required=True, metavar="ACTION")
     health = upkeep.add_parser("check", parents=[files], help="check the memory file and its logs")
     health.add_argument("--json", action="store_true", help="print the report as JSON")
     health.set_defaults(run=_memory_check)
+    repair = upkeep.add_parser(
+        "repair",
+        parents=[files],
+        help="restore a damaged memory file from its newest good snapshot",
+        description="Restore a damaged or missing memory file from its newest snapshot that "
+        "loads, keeping the damaged file beside it. Also remove leftover staging copies, finish "
+        "an interrupted receipt rotation or merge and make the files private again. While an "
+        "import is cut short, print the commands that finish or undo it.",
+    )
+    repair.add_argument(
+        "--drop-fingerprints",
+        action="store_true",
+        help="when forgotten notes stop every write, as after the salt was lost, remove their "
+        "fingerprints; agents can then write those forgotten texts again",
+    )
+    repair.add_argument("--json", action="store_true", help="print the result as JSON")
+    repair.set_defaults(run=_memory_repair)
+    export = upkeep.add_parser(
+        "export",
+        parents=[files],
+        help="write the memory, its salt, its receipts and the policy to one private file",
+        description="Write one private .tar.gz file with the memory file, its salt, its "
+        "receipts, the policy file and a manifest of checksums, for a backup or another "
+        "computer. The file holds the salt and the full text of every note. PATH must not "
+        "exist yet.",
+    )
+    export.add_argument("path", type=Path, metavar="PATH", help="the file to write")
+    export.add_argument(
+        "--jsonl",
+        action="store_true",
+        help="instead write every note with its full text as JSON lines, one note per line",
+    )
+    export.set_defaults(run=_memory_export)
+    imported = upkeep.add_parser(
+        "import",
+        parents=[files],
+        help="install a file written by kite memory export",
+        description="Check an export's manifest, checksums and memory file, then install it. "
+        "A memory without notes takes it directly. A memory with notes is replaced only with "
+        "--replace, which first keeps the current memory as an export in its sidecar folder, "
+        "until the next forget or replace. Two memories are never merged. An export made under "
+        "other policy rules is refused unless --accept-policy is given. Running an import of "
+        "the same export again finishes one that was cut short.",
+    )
+    imported.add_argument("path", type=Path, metavar="PATH", help="the export to install")
+    imported.add_argument(
+        "--replace",
+        action="store_true",
+        help="replace a memory that has notes; the current memory is kept as an export",
+    )
+    imported.add_argument(
+        "--accept-policy",
+        action="store_true",
+        help="when the export was made under other policy rules, let agents read its notes "
+        "under the rules of this KITE folder",
+    )
+    imported.set_defaults(run=_memory_import)
     due = upkeep.add_parser(
         "review", parents=[location], help="list old todos, near-duplicates and unused notes"
     )
@@ -449,18 +514,151 @@ def _memory_check(args: argparse.Namespace) -> int:
         return 1 if report["problems"] else 0
     print(f"memory: {report['path']}")
     if not report.get("exists", True):
-        print("no notes yet")
-    elif "bytes" in report:
+        print(
+            f"memory file missing, snapshots: {report['snapshots']}"
+            if report["snapshots"]
+            else "no notes yet"
+        )
+    elif "projects" in report:
         print(
             f"{report['notes']} notes in {report['projects']} projects, "
             f"{report['tombstones']} forgotten, {_bytes(report['bytes'])}"
         )
-        print(f"receipts: {_bytes(report['receipt_bytes'])}")
+    elif "bytes" in report:
+        print(f"notes unknown, {_bytes(report['bytes'])}")
+    if "bytes" in report:
+        print(f"receipts: {_bytes(report['receipt_bytes'])}, snapshots: {report['snapshots']}")
+    if report.get("snapshot_current") is False:
+        print("no snapshot holds the current file yet; the next write keeps one")
     for problem in report["problems"]:
         print(f"problem: {problem}", file=sys.stderr)
+    if "repair" in report:
+        print(report["repair"], file=sys.stderr)
     if not report["problems"]:
         print("no problems found")
     return 1 if report["problems"] else 0
+
+
+def _memory_export(args: argparse.Namespace) -> int:
+    if args.jsonl:
+        written = export_notes(args.path, args.memory, args.home)
+        print(f"wrote {written['notes']} notes with their full text to {written['path']}")
+        print("the file holds the text of every note; keep it as private as the memory itself")
+    else:
+        written = export_memory(args.path, args.memory, args.home)
+        print(
+            f"exported {written['notes']} notes and {written['tombstones']} forgotten notes "
+            f"to {written['path']} ({_bytes(written['bytes'])})"
+        )
+        print(
+            "the export holds the salt and the full text of every note; "
+            "keep it as private as the memory itself"
+        )
+    if "warning" in written:
+        print(f"kite: {written['warning']}", file=sys.stderr)
+    return 0
+
+
+def _memory_import(args: argparse.Namespace) -> int:
+    result = import_memory(
+        args.path,
+        args.memory,
+        args.home,
+        replace=args.replace,
+        accept_policy=args.accept_policy,
+        warn=lambda text: print(f"kite: {text}", file=sys.stderr, flush=True),
+    )
+    if result.get("went_back"):
+        print("went back to the memory that an import cut short was replacing")
+    elif result["resumed"]:
+        print("finished an import that was cut short, with the copy it kept then")
+    if result.get("unchanged"):
+        print(f"{result['path']} already holds this export, so nothing was replaced")
+    else:
+        print(
+            f"imported {result['notes']} notes and {result['tombstones']} forgotten notes "
+            f"into {result['path']}, exported {result['created']} by KITE {result['kite']}"
+        )
+    if "kept" in result:
+        kept = result["kept"]
+        print(f"kept the previous memory, with {kept['notes']} notes, at {kept['path']}")
+        print(f"{_go_back(kept, result)}. The next forget or replace deletes this copy")
+    if "earlier" in result:
+        earlier = result["earlier"]
+        print(
+            f"an import kept an earlier memory, with {earlier['notes']} notes, at {earlier['path']}"
+        )
+        print(_go_back(earlier, result))
+    if "damaged" in result:
+        print(f"kept the previous damaged file at {result['damaged']}")
+    print(f"merged the receipts with this memory's own: {result['receipts']} kept")
+    if result["receipts_skipped"]:
+        print(f"skipped {result['receipts_skipped']} lines of the export that are not receipts")
+    return 0
+
+
+def _go_back(kept: dict, result: dict) -> str:
+    words = ["kite", "memory", "import", "--replace", kept["path"], "--memory", result["path"]]
+    return f"to go back to it, run: {command_line(words)}"
+
+
+def _memory_repair(args: argparse.Namespace) -> int:
+    result = repair_memory(args.memory, args.home, drop_fingerprints=args.drop_fingerprints)
+    failed = result["state"] in ("unrepaired", "import") or "not_dropped" in result
+    if args.json:
+        _print_json(result)
+        return 1 if failed else 0
+    print(f"memory: {result['path']}")
+    if result.get("import_ended"):
+        print("ended an import that was cut short; it kept nothing to go back to")
+    if result["state"] == "import":
+        print(f"kite: {result['problem']}", file=sys.stderr)
+    elif result["state"] == "unrepaired":
+        print(f"kite: {result['problem']}", file=sys.stderr)
+        print(
+            "kite: no snapshot passes the checks, so nothing was replaced. Restore the file "
+            "from a backup, or from an export with kite memory import --replace",
+            file=sys.stderr,
+        )
+    elif result["state"] == "restored":
+        restored = result["restored"]
+        print(f"found: {result['problem']}")
+        print(
+            f"restored {restored['notes']} notes from snapshot {restored['snapshot']}, "
+            f"taken {restored['taken']}"
+        )
+        if "damaged" in result:
+            damaged = result["damaged"]
+            print(
+                f"kept the damaged file, with {damaged['notes']} note entries, at {damaged['path']}"
+            )
+    elif result["state"] == "empty":
+        print("no memory file yet; nothing to restore")
+    elif "salt" in result:
+        print(
+            f"put back the salt kept as {result['salt']['restored']}, which matches the "
+            "forgotten notes, so writes work again and their fingerprints are kept"
+        )
+        if "kept" in result["salt"]:
+            print(f"kept the salt it replaced at {result['salt']['kept']}")
+    else:
+        print("the memory file is whole; nothing to restore")
+    tidied = result["tidied"]
+    if tidied["staging"]:
+        print(f"removed {tidied['staging']} leftover staging copies")
+    if tidied["rotation"]:
+        print("finished an interrupted receipt rotation or merge")
+    if tidied["private"]:
+        print(f"made {tidied['private']} files and folders private again")
+    if "not_dropped" in result:
+        print(f"kite: {result['not_dropped']}", file=sys.stderr)
+    elif result.get("dropped") or result.get("salt_removed"):
+        print(
+            f"dropped the fingerprints of {result['dropped']} forgotten notes, so writes work "
+            "again. Agents can now write the text of those forgotten notes back; forget such "
+            "a note again if it returns"
+        )
+    return 1 if failed else 0
 
 
 WHY = {
@@ -552,6 +750,8 @@ def _receipt_row(record: dict) -> tuple[str, str, str, str, str]:
         done.append(f"{len(record['forgot'])} forgotten")
     if record.get("moved"):
         done.append(f"{len(record['moved'])} moved")
+    if record.get("since"):
+        done.append(f"use recorded since {record['since']}")
     call = str(record.get("op", ""))
     if record.get("crossing"):
         call += " (all projects)"

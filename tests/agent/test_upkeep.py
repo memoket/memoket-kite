@@ -569,7 +569,7 @@ def test_an_undecodable_memory_file_is_a_storage_problem(memory_file, encoding):
     memory_file.parent.mkdir(parents=True)
     memory_file.write_bytes(f'<?xml version="1.0" encoding="{encoding}"?><codebook/>'.encode())
     (problem,) = check_memory(memory_file)["problems"]
-    assert "not valid XML" in problem
+    assert f"declares the encoding '{encoding}', and KITE reads only UTF-8" in problem
 
 
 def test_a_dated_receipt_with_wrong_types_is_skipped_and_reported(memory_as, memory_file):

@@ -164,6 +164,15 @@ Use `path` and `receipts_path` on the returned memory to find both files.
   bound project. See [Keep the memory healthy](agent-memory.md#keep-the-memory-healthy).
   `memoket_kite.agent.health.check_memory(memory=None, home=None)` returns the report
   of `kite memory check` without changing anything.
+  `memoket_kite.agent.recovery.repair_memory(memory=None, home=None, *,
+  drop_fingerprints=False)` runs `kite memory repair` and returns what it restored and
+  tidied. See [Snapshots and repair](agent-memory.md#snapshots-and-repair).
+  `export_memory(target, memory=None, home=None)`, `export_notes(target, memory=None,
+  home=None)` and `import_memory(source, memory=None, home=None, *, replace=False,
+  accept_policy=False, warn=None)` in the same module run `kite memory export` and
+  `kite memory import`. `warn`, when given, is called with the policy difference that
+  `accept_policy` accepts, before anything is installed. See
+  [Back up and move](agent-memory.md#back-up-and-move).
 - `NoteError` reports invalid call arguments or a missing project for a project write.
   `PolicyFileError` reports a policy that prevents recall or remember. Both derive from `KiteError`.
 
