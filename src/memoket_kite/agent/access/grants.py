@@ -20,19 +20,13 @@ from memoket_kite.agent.storage.accounts import index as access_index
 from memoket_kite.agent.storage.accounts import location as locations
 from memoket_kite.agent.storage.accounts.index import IndexNotFlushed, locked_index, write_index
 from memoket_kite.agent.storage.accounts.location import Location
-from memoket_kite.agent.storage.accounts.rows import (
-    INDEX_LIMIT,
-    LIFETIME,
-    Grant,
-    decode_grants,
-    parse_time,
-)
+from memoket_kite.agent.storage.accounts.rows import INDEX_LIMIT, LIFETIME, Grant, decode_grants
+from memoket_kite.agent.storage.dates import utc_stamp, valid_stamp
 from memoket_kite.agent.storage.receipts import Receipt
 from memoket_kite.errors import StorageError
 
 # A full grant index plus the header and an escaped Windows receipt path.
 _PENDING_LIMIT = INDEX_LIMIT + (256 << 10)
-_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 
 
 def new_id() -> str:
@@ -72,13 +66,13 @@ def _pending(home: Location) -> _Change | None:
     try:
         if (
             header.keys() != {"op", "at", "log"}
+            or not valid_stamp(header["at"])
             or header["op"] not in ("grant", "revoke")
             or (header["log"] is not None and not isinstance(header["log"], str))
             or len(rows) < 2
             or (header["op"] == "grant" and len(rows) != 2)
         ):
             raise ValueError
-        parse_time(header["at"])
         log = Path(header["log"]) if header["log"] is not None else None
         return _Change(header["op"], header["at"], log, decode_grants(rows[1:]))
     except (TypeError, ValueError, OverflowError):
@@ -98,7 +92,7 @@ def check_pending(home: Location) -> None:
 
 def list_grants(home: Location, now: datetime, *, strict: bool = False) -> list[Grant]:
     """List active grants, returning no grants on read errors unless strict is set."""
-    at = now.astimezone(timezone.utc).strftime(_FORMAT)
+    at = utc_stamp(now)
     try:
         entries = load(home)
         if not entries:
@@ -121,7 +115,7 @@ def list_grants(home: Location, now: datetime, *, strict: bool = False) -> list[
 
 
 def _rows(entries: Sequence[Grant], now: datetime) -> list[dict]:
-    at = now.astimezone(timezone.utc).strftime(_FORMAT)
+    at = utc_stamp(now)
     rows = [entry.as_dict() for entry in entries if entry.expires > at]
     try:
         decode_grants(rows)
@@ -249,8 +243,8 @@ def add(
         tuple(dict.fromkeys(classes)),
         project.id,
         project.name,
-        utc.strftime(_FORMAT),
-        (utc + LIFETIME).strftime(_FORMAT),
+        utc_stamp(utc),
+        utc_stamp(utc + LIFETIME),
         how,
     )
     issue = entry.receipt("grant")
@@ -267,7 +261,7 @@ def revoke(
     home: Location, grant_id: str | None, now: datetime, *, log: Path | None = None
 ) -> list[Grant]:
     """Revoke one grant or all grants if grant_id is None."""
-    at = now.astimezone(timezone.utc).strftime(_FORMAT)
+    at = utc_stamp(now)
     with locked_index(locations.folder(home), "grants"):
         recovered = _recover(home, log, now)
         entries = load(home)

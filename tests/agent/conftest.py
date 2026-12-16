@@ -8,7 +8,7 @@ import os
 import sqlite3
 from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from itertools import count
 from pathlib import Path
 
@@ -104,6 +104,32 @@ def open_as(memory_file, home, demo) -> Callable[..., AgentMemory]:
     start = datetime(2026, 12, 5, 8, 0, tzinfo=timezone.utc)
     clock = minute_clock(start)
 
+    return _memory_factory(memory_file, home, demo, clock)
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.now = datetime(2026, 1, 5, 9, 0, tzinfo=timezone.utc)
+
+    def __call__(self) -> datetime:
+        self.now += timedelta(seconds=1)
+        return self.now
+
+    def advance(self, days: int) -> None:
+        self.now += timedelta(days=days)
+
+
+@pytest.fixture
+def clock() -> Clock:
+    return Clock()
+
+
+@pytest.fixture
+def memory_as(memory_file, home, demo, clock):
+    return _memory_factory(memory_file, home, demo, clock)
+
+
+def _memory_factory(memory_file, home, demo, clock):
     def make(agent: str = "codex", project: Project | None = demo, caller=None) -> AgentMemory:
         who = caller or Caller.agent(agent)
         return AgentMemory(memory_file, caller=who, project=project, home=home, clock=clock)

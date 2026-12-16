@@ -20,7 +20,7 @@ import pytest
 from memoket_kite import StorageError, __version__, _platform
 from memoket_kite.agent import AgentMemory, Caller, NoteInput
 from memoket_kite.agent.hosts import shell
-from memoket_kite.agent.storage import database, receipt_log
+from memoket_kite.agent.storage import database, receipt_log, receipts
 from memoket_kite.agent.storage import store as store_module
 from memoket_kite.agent.storage.files import MemorySidecar
 from memoket_kite.agent.storage.maintenance import archive, backups, recovery
@@ -815,6 +815,37 @@ def _old_note_with_recent_receipts(memory_file: Path, tmp_path: Path, demo) -> s
         log.unlink()  # the old computer kept only its recent receipts
     _opened(memory_file, home, demo, datetime(2026, 11, 20, tzinfo=timezone.utc)).overview()
     return export_memory(tmp_path / "kite-backup.tar.gz", memory_file)["path"]
+
+
+def test_unchanged_import_preserves_usage_gap(memory_file, home, tmp_path, demo, monkeypatch):
+    monkeypatch.setattr(receipt_log, "ROTATE_BYTES", 500)
+    old = _opened(memory_file, home, demo, _clock() - timedelta(days=100))
+    old.remember([NoteInput("The amber lamp is offline.")])
+    bundle = export_memory(tmp_path / "old.tar.gz", memory_file)["path"]
+    recent = _opened(memory_file, home, demo, _clock() - timedelta(days=1))
+    assert recent.recall("amber")["notes"]
+    for _ in range(10):
+        recent.recall("unrelated")
+    used, floor = receipts.usage(receipt_log.read(recent.receipts_path)[0])
+    assert not used and floor is not None
+    for _ in range(2):
+        assert import_memory(bundle, memory_file, clock=_clock)["unchanged"]
+        assert check_memory(memory_file, clock=_clock)["unused"] == []
+        assert receipts.usage(receipt_log.read(recent.receipts_path)[0])[1] >= floor
+
+
+def test_imports_with_equal_timestamps_use_later_history_start(memory_file, moved, tmp_path, demo):
+    folder = tmp_path / "earlier"
+    first = folder / "memory" / "agents.sqlite3"
+    old = _opened(first, folder, demo, _clock() - timedelta(days=100))
+    old.remember([NoteInput("The amber lamp is offline.")])
+    longer = export_memory(tmp_path / "longer.tar.gz", first, folder)["path"]
+    shorter = _old_note_with_recent_receipts(memory_file, tmp_path, demo)
+    import_memory(longer, moved.path, clock=_clock)
+    import_memory(shorter, moved.path, replace=True, clock=_clock)
+    assert check_memory(moved.path, clock=_clock)["unused"] == []
+    reader = _opened(moved.path, moved.path.parent.parent, demo, _clock())
+    assert reader.review()["usage_since"].startswith("2026-11-20")
 
 
 def test_a_second_move_keeps_how_far_back_the_use_of_notes_is_known(

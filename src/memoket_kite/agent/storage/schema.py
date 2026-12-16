@@ -43,6 +43,13 @@ MIGRATIONS = (
             created TEXT NOT NULL, PRIMARY KEY (home, memory, name)
         )""",
     ),
+    (
+        "ALTER TABLE notes ADD COLUMN valid_until TEXT",
+        "ALTER TABLE notes ADD COLUMN sources TEXT",
+        "ALTER TABLE history ADD COLUMN by TEXT",
+        "CREATE UNIQUE INDEX history_note ON history(note_id)",
+        "CREATE INDEX notes_successor ON notes(superseded_by) WHERE superseded_by IS NOT NULL",
+    ),
 )
 SCHEMA_VERSION = len(MIGRATIONS)
 

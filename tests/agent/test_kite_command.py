@@ -161,6 +161,17 @@ def test_receipts_warn_on_partial_last_line(kite, open_as):
     assert "skipped the last line of the receipts, which is incomplete" in err
 
 
+@pytest.mark.parametrize("handoff", [False, True])
+def test_receipt_commands_report_invalid_json(kite, open_as, home, handoff):
+    kite("remember", "Beacon ships on Thursdays.")
+    log = home / "handoffs.jsonl" if handoff else open_as().receipts_path
+    log.write_bytes(b"broken\n")
+    command = ["handoff", "receipts"] if handoff else ["receipts"]
+    code, out, err = kite(*command, "--json")
+    message = "KITE could not use its folder" if handoff else f"line 1 of {log} is not a receipt"
+    assert code == 1 and not out and message in err
+
+
 def test_recall_says_when_nothing_matches(kite):
     assert kite("recall", "lighthouse")[:2] == (0, "no matching notes\n")
 
@@ -300,6 +311,60 @@ def test_memory_check_prints_sizes_and_exits_zero_when_healthy(kite):
     kite("remember", "Beacon uses port 7070.")
     code, out, err = kite("memory", "check")
     assert code == 0 and "1 notes in 1 projects" in out and "no problems found" in out
+
+
+def test_cli_supersede_history_and_chain_forget(kite, other):
+    old = kite("remember", "Ship on Friday.")[1].split()[1]
+    code, out, _ = kite("remember", "Ship on Sunday.", "--supersedes", old)
+    new = out.split()[1]
+    assert code == 0 and f"superseded {old}" in out
+    assert "Friday" not in kite("overview")[1]
+    assert f"superseded by {new} (user at " in kite("history", old)[1]
+    assert kite("history", old, "--project", str(other.root))[0] == 1
+    code, out, _ = kite("history", new, "--project", str(other.root), "--all-projects", "--json")
+    assert code == 0 and [row["id"] for row in json.loads(out)["notes"]] == [old, new]
+    assert kite("remember", "Ship on Tuesday.", "--supersedes", old)[0] == 1
+    assert kite("forget", new, "--chain")[0] == 0
+    assert kite("history", old)[0] == kite("history", new)[0] == 1
+
+
+def test_cli_reports_and_extends_expiry(kite):
+    code, _, err = kite("remember", "Rotate the lamp.", "--valid-until", "2001-02-29")
+    assert code == 1 and "end date" in err
+    _, out, _ = kite("remember", "Rotate the lamp.", "--valid-until", "2000-02-29")
+    note_id = out.split()[1]
+    for command in (("overview",), ("recall", "lamp")):
+        code, out, _ = kite(*command)
+        assert code == 0 and "expired: 1" in out and note_id not in out
+    code, out, _ = kite("memory", "check")
+    assert code == 0 and f"expired: {note_id}" in out
+    assert kite("memory", "extend", note_id, "--valid-until", "2099-12-31")[0] == 0
+    assert "valid through 2099-12-31 UTC" in kite("recall", "lamp")[1]
+    assert "1 extended" in kite("receipts")[1]
+
+
+def test_cli_lists_sources_and_forgets_merged_note(kite, open_as):
+    from memoket_kite.agent import NoteInput
+
+    for agent in ("codex", "cursor"):
+        open_as(agent).remember([NoteInput("Rotate the lamp.", source=f"file:{agent}")])
+    code, out, _ = kite("recall", "lamp")
+    assert code == 0 and out.count("Rotate the lamp.") == 1
+    assert "file:codex" in out and "also by cursor" in out and "file:cursor" in out
+    assert kite("forget", out.split()[0])[0] == 0
+    assert kite("recall", "lamp")[1] == "no matching notes\n"
+
+
+def test_scheduled_prune_skips_early_run(kite):
+    note_id = kite("remember", "Rotate the lamp.")[1].split()[1]
+    kite("forget", note_id)
+    run = ("memory", "prune", "--every-days", "7", "--json")
+    first = json.loads(kite(*run)[1])
+    assert not first["skipped"] and first["pruned"] == 0
+    assert json.loads(kite(*run)[1])["skipped"]
+    assert "0 pruned, 0 deferred" in kite("receipts")[1]
+    records = map(json.loads, kite("receipts", "--json")[1].splitlines())
+    assert sum(row["op"] == "prune" for row in records) == 1
 
 
 def test_memory_review_prints_the_reason_and_the_forget_command(kite):

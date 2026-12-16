@@ -32,9 +32,14 @@ from memoket_kite._durable import (
 from memoket_kite.agent.storage.receipts import (
     SHORTEST,
     Receipt,
+    Records,
+    decode_line,
+    encode_record,
+    logs_coverage,
     parse_record,
     valid_count,
     valid_digest,
+    well_formed,
 )
 from memoket_kite.errors import StorageError
 
@@ -50,11 +55,23 @@ def append(path: Path, receipt: Receipt, at: str) -> None:
     append_record(path, receipt.as_record(at))
 
 
+def _recorded(log: Path, record: dict, data: bytes) -> bool:
+    run = record.get("run")
+    for line in io.BytesIO(_bytes(log)):
+        if not line.endswith(b"\n"):
+            continue
+        if _identity(line) == data:
+            return True
+        if run and b'"run"' in line and (saved := parse_record(line)) and saved.get("run") == run:
+            return True
+    return False
+
+
 def append_record(
     path: Path, record: dict, *, rotate_at: int | None = None, once: bool = False
 ) -> None:
     """Append durably under the log lock. With once, check the archives for retries."""
-    data = (json.dumps(record, separators=(",", ":")) + "\n").encode("utf-8")
+    data = encode_record(record)
     limit = rotate_at or ROTATE_BYTES
     try:
         with _log_lock(path):
@@ -64,7 +81,7 @@ def append_record(
                 if _platform.windows():
                     logs.append(_rotating(path))
                 for log in logs:
-                    if data in io.BytesIO(_bytes(log)):
+                    if _recorded(log, record, data):
                         # A crash could have left the complete line just before fsync.
                         with os.fdopen(_open_log(log, os.O_RDWR), "r+b") as handle:
                             os.fsync(handle.fileno())
@@ -73,13 +90,19 @@ def append_record(
             created = not os.path.lexists(path)
             descriptor = _open_live(path)
             try:
-                end = _complete_end(descriptor)
-                os.ftruncate(descriptor, end)
+                end, partial = _complete_end(descriptor)
+                gap = partial if end else any(os.path.lexists(log) for log in archives(path))
+                if partial:
+                    os.ftruncate(descriptor, end)
                 if end and end + len(data) > limit:
                     os.close(descriptor)
                     descriptor = -1
-                    created = _rotate(path) or created
+                    rotated, missing = _rotate(path)
+                    created |= rotated
+                    gap |= missing
                     descriptor = _open_live(path)
+                if gap and well_formed(record):
+                    data = encode_record(record | {"coverage": record["at"]})
                 written = 0
                 while written < len(data):
                     count = os.write(descriptor, data[written:])
@@ -136,17 +159,15 @@ def managed_paths(path: Path) -> ReceiptPaths:
     )
 
 
-def read(path: Path) -> tuple[list[dict[str, object]], bool]:
-    """Read the archives, then the live log. Ignore and report an incomplete last line.
-
-    A rotation between two of those reads would skip or repeat a log, so a read that
-    sees one tries again, and in the end reads under the writers' lock.
-    """
+def read(path: Path, *, strict: bool = False) -> tuple[Records, bool]:
+    """Read one log generation, reporting gaps and incomplete lines."""
     records, incomplete, _ = read_with_size(path)
+    if strict and records.problems:
+        raise StorageError(records.problems[0])
     return records, incomplete
 
 
-def read_with_size(path: Path) -> tuple[list[dict[str, object]], bool, int]:
+def read_with_size(path: Path) -> tuple[Records, bool, int]:
     """Report the byte count for the same generation that supplied the records."""
     for _ in range(3):
         before = stamp(path)
@@ -160,17 +181,25 @@ def read_with_size(path: Path) -> tuple[list[dict[str, object]], bool, int]:
         return found  # a folder this reader may not write to; the last read stands
 
 
-def _read_all(path: Path) -> tuple[list[dict[str, object]], bool, int]:
-    records: list[dict[str, object]] = []
+def _read_all(path: Path) -> tuple[Records, bool, int]:
+    records = Records()
     try:
         logs = _logs(path)
     except OSError as error:
         raise StorageError(f"could not read the receipts in {path}: {error}") from error
     size = 0
     incomplete = False
+    rotating = _rotating(path)
     for log in logs:
-        found, incomplete, length = _read_one(log)
+        found, partial, length = _read_one(log)
         records += found
+        records.problems.extend(found.problems)
+        if not length and size and log != rotating:
+            records.problems.append(f"missing or empty receipt log {log}")
+            records.continuous_from = len(records)
+        if partial:
+            incomplete = True
+            records.continuous_from = len(records)
         size += length
     return records, incomplete, size
 
@@ -188,21 +217,23 @@ def _logs(path: Path) -> list[Path]:
     return logs
 
 
-def _read_one(path: Path) -> tuple[list[dict[str, object]], bool, int]:
+def _read_one(path: Path) -> tuple[Records, bool, int]:
     try:
         data = _log_data(path)
     except OSError as error:
         raise StorageError(f"could not read the receipts in {path}: {error}") from error
+    records = Records()
     if data is None:
-        return [], False, 0
+        return records, False, 0
     lines = data.split(b"\n")
     incomplete = lines.pop() != b""
-    records = []
     for number, line in enumerate(lines, start=1):
         try:
             records.append(json.loads(line))
-        except ValueError:
-            raise StorageError(f"line {number} of {path} is not a receipt") from None
+        except (ValueError, RecursionError):
+            records.append({})
+            if not records.problems:
+                records.problems.append(f"line {number} of {path} is not a receipt")
     return records, incomplete, len(data)
 
 
@@ -272,28 +303,28 @@ def _check_log(path: Path, *, missing: bool = False) -> os.stat_result | None:
 def _log_data(path: Path) -> bytes | None:
     """The bytes of the log at `path`, or None when there is none, never through a link."""
     try:
-        descriptor = _open_log(path, os.O_RDONLY | getattr(os, "O_BINARY", 0))
+        descriptor = _open_log(path, os.O_RDONLY)
     except FileNotFoundError:
         return None
     with os.fdopen(descriptor, "rb") as handle:
         return handle.read()
 
 
-def _rotate(path: Path) -> bool:
-    """Archive the live log unless a reader blocks the rename."""
+def _rotate(path: Path) -> tuple[bool, bool]:
+    """Return whether the live log moved and whether renumbering could hide a gap."""
     _check_log(path)
-    for log in archives(path):
-        _check_log(log, missing=True)
+    slots = [_check_log(log, missing=True) is not None for log in archives(path)]
+    missing = slots != sorted(slots)
     if _platform.windows() and os.path.lexists(_rotating(path)):
-        return False
+        return False, missing
     try:
         _platform.replace(path, _rotating(path))
     except PermissionError as error:
         if _platform.windows() and not _platform.held_by_another(error):
             raise
-        return False
+        return False, missing
     _promote(path)
-    return True
+    return True, missing
 
 
 def log_bytes(path: Path) -> list[tuple[str, bytes]]:
@@ -319,7 +350,7 @@ def grant_events(path: Path, ids: set[str]) -> set[tuple[str, str]]:
             _settle(path)
             for log in [*archives(path), path]:
                 try:
-                    descriptor = _open_log(log, os.O_RDWR | getattr(os, "O_BINARY", 0))
+                    descriptor = _open_log(log, os.O_RDWR)
                 except FileNotFoundError:
                     continue
                 with os.fdopen(descriptor, "rb") as handle:
@@ -349,14 +380,16 @@ class Merged:
     since: str | None
 
 
-def merge(path: Path, logs: Sequence[bytes]) -> Merged:
-    """Merge valid receipts in time order and resume interrupted publication."""
+def merge(path: Path, logs: Sequence[bytes], *, unchanged_at: str | None = None) -> Merged:
+    """Keep the newest receipts, preserving local coverage on unchanged imports."""
     skipped, since = 0, None
     try:
         with _log_lock(path):
             _settle(path)
-            local = [line for log in [*archives(path), path] for line in _lines(_bytes(log))[0]]
-            have = Counter(local)
+            current = [_bytes(log) for log in [*archives(path), path]]
+            floor = (logs_coverage(current) or unchanged_at) if unchanged_at else None
+            local = [line for data in current for line in io.BytesIO(data) if line.endswith(b"\n")]
+            have = Counter(map(_identity, local))
             merged = [(_time_of(line), line) for line in local]
             for data in logs:
                 for line in io.BytesIO(data):
@@ -365,14 +398,22 @@ def merge(path: Path, logs: Sequence[bytes]) -> Merged:
                         skipped += 1
                         continue
                     since = min(since or record["at"], record["at"])
-                    line = (json.dumps(record, separators=(",", ":")) + "\n").encode("utf-8")
-                    if have[line]:
-                        have[line] -= 1
+                    line = encode_record(record)
+                    key = _identity(line)
+                    if have[key]:
+                        have[key] -= 1
                     else:
                         merged.append((record["at"], line))
             if not merged:
                 return Merged(0, skipped, since)
             merged.sort(key=_moment)
+            if floor and merged[0][0] < floor:
+                for index in reversed(range(len(merged))):
+                    at, line = merged[index]
+                    if record := parse_record(line):
+                        record["coverage"] = max(record.get("coverage", ""), floor)
+                        merged[index] = at, encode_record(record)
+                        break
             chunks = _rotated([line for _, line in merged], ROTATE_BYTES)
             _stage_generation(path, [b"".join(chunk) for chunk in reversed(chunks)])
             _switch(path)
@@ -386,10 +427,12 @@ def _bytes(path: Path) -> bytes:
     return b"" if data is None else data
 
 
-def _lines(data: bytes) -> tuple[list[bytes], int]:
-    """The complete lines of `data`, each with its newline, and whether a partial one follows."""
-    end = data.rfind(b"\n") + 1
-    return [line + b"\n" for line in data[:end].split(b"\n")[:-1]], int(end < len(data))
+def _identity(line: bytes) -> bytes:
+    """Exclude generation-specific coverage when matching events."""
+    if b'"coverage"' in line and (record := parse_record(line)):
+        record.pop("coverage", None)
+        return encode_record(record)
+    return line
 
 
 def _moment(entry: tuple[str, bytes]) -> str:
@@ -397,10 +440,8 @@ def _moment(entry: tuple[str, bytes]) -> str:
 
 
 def _time_of(line: bytes) -> str:
-    try:
-        moment = json.loads(line).get("at")
-    except (ValueError, AttributeError, RecursionError):
-        return ""
+    record = decode_line(line)
+    moment = record.get("at") if isinstance(record, dict) else None
     return moment if isinstance(moment, str) else ""
 
 
@@ -428,7 +469,7 @@ def _stage_generation(path: Path, logs: Sequence[bytes]) -> None:
     private_directory(folder)
     for number, data in enumerate(logs):
         place(stage(folder, data), folder / _slot(path, number).name)
-    entries = [{"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()} for data in logs]
+    entries = [_entry(data) for data in logs]
     marker = json.dumps({"logs": entries}).encode("utf-8")
     place(stage(folder, marker), folder / _GENERATION)
 
@@ -578,15 +619,16 @@ def _rotating(path: Path) -> Path:
     return path.with_name(f"{path.stem}.rotating{path.suffix}")
 
 
-def _complete_end(descriptor: int) -> int:
+def _complete_end(descriptor: int) -> tuple[int, bool]:
     """Find the last newline without reading the whole log."""
-    end = os.lseek(descriptor, 0, os.SEEK_END)
+    end = size = os.lseek(descriptor, 0, os.SEEK_END)
     while end > 0:
         start = max(0, end - 4096)
         os.lseek(descriptor, start, os.SEEK_SET)
         block = os.read(descriptor, end - start)
         found = block.rfind(b"\n")
         if found >= 0:
-            return start + found + 1
+            complete = start + found + 1
+            return complete, complete < size
         end = start
-    return 0
+    return 0, bool(size)

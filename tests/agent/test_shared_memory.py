@@ -833,3 +833,56 @@ def test_a_retry_and_a_conflicting_replacement_keep_only_the_original(open_as, r
     assert result["refused"][0]["index"] == notes.index(replacement)
     assert result["not_found"] == [key] and not result["forgot"]
     assert [row["id"] for row in reader.overview()["notes"]] == [key]
+
+
+def test_merging_into_an_ineligible_target_cannot_replace_any_note(open_as):
+    text = "Read the release notes."
+    first, second, third = open_as("cursor"), open_as("zed"), open_as()
+    (shared,) = stored_ids(first.remember([NoteInput(text, source="file:first.md")]))
+    assert stored_ids(second.remember([NoteInput(text, source="file:second.md")])) == [shared]
+    (own,) = stored_ids(third.remember([NoteInput("Review updated guidelines.")]))
+    assert third.forget([shared])["not_found"] == [shared]
+    before = third.history(shared)["notes"]
+    result = third.remember([NoteInput(text, source="file:third.md", replaces=[shared, own])])
+    assert result["refused"] == [
+        {"index": 0, "field": "replaces", "code": "policy", "rule": "kite.write.replaces"}
+    ]
+    assert result["not_found"] == [shared] and not result["forgot"] and not result["stored"]
+    assert third.history(shared)["notes"] == before
+    assert third.history(own)["notes"][0]["id"] == own
+
+
+@pytest.mark.parametrize("field", ["supersedes", "replaces"])
+@pytest.mark.parametrize("position", ["before", "after", "refused"])
+def test_similarity_excludes_only_retired_targets(open_as, field, position):
+    memory = open_as()
+    text = "The beacon service listens on port 7070 behind the gateway in staging"
+    (old,) = stored_ids(memory.remember([NoteInput(text + ".")]))
+    near = NoteInput(text + " now.")
+    targets = [old, "unknown"] if position == "refused" else [old]
+    change = NoteInput("Replace the beacon service.", **{field: targets})
+    drafts = [change, near] if position == "before" else [near, change]
+    result = memory.remember(drafts)
+    row = next(item for item in result["stored"] if item["index"] == drafts.index(near))
+    expected = [old] if position == "refused" else []
+    assert row.get("similar", []) == expected
+    disclosed = read_receipts(memory)[-1]["notes"]
+    assert [item["id"] for item in disclosed if item["action"] == "share"] == expected
+
+
+@pytest.mark.parametrize("same_writer", [False, True])
+def test_only_an_eligible_retry_can_name_itself_as_a_replacement(open_as, same_writer):
+    writer = open_as()
+    text = "The release window starts on Friday."
+    (old,) = stored_ids(writer.remember([NoteInput(text, source="file:planning.md")]))
+    agent = writer if same_writer else open_as("cursor")
+    result = agent.remember([NoteInput(text, source="file:schedule.md", replaces=[old])])
+    if same_writer:
+        assert result["stored"] == [{"index": 0, "id": old, "existing": True}]
+        assert not result["not_found"]
+    else:
+        assert result["not_found"] == [old] and not result["stored"]
+        assert result["refused"][0]["rule"] == "kite.write.replaces"
+    assert not result["forgot"]
+    (row,) = writer.history(old)["notes"]
+    assert "sources" not in row and row["source"] == "file:planning.md"

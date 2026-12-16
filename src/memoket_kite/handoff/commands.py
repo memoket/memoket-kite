@@ -254,7 +254,7 @@ def _handoff_open(args: argparse.Namespace) -> int:
 
 
 def _handoff_receipts(args: argparse.Namespace) -> int:
-    records, incomplete = receipt_log.read(receipts_path(args.home))
+    records, incomplete = receipt_log.read(receipts_path(args.home), strict=True)
     records = records[-args.last :]
     if incomplete:
         print(

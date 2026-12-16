@@ -14,8 +14,17 @@ from pathlib import Path
 from memoket_kite._durable import open_regular
 from memoket_kite.agent.storage import DamagedMemory
 from memoket_kite.agent.storage import database as sql
+from memoket_kite.agent.storage.dates import valid_stamp
 from memoket_kite.agent.storage.erasure.fingerprint import Fingerprint
-from memoket_kite.agent.storage.notes.records import Note, Snapshot, Tombstone, note_problem
+from memoket_kite.agent.storage.notes.records import (
+    NAME,
+    SCOPES,
+    Note,
+    Snapshot,
+    Tombstone,
+    note_problem,
+)
+from memoket_kite.agent.storage.notes.revisions import decode_sources, validate_links, validate_note
 from memoket_kite.core.algebra import Store
 from memoket_kite.errors import StorageError
 from memoket_kite.storage import GOVERNED
@@ -185,6 +194,7 @@ def encoding_problem(data: bytes) -> str | None:
 
 def _structure_problem(root: ET.Element) -> str | None:
     """Report structure that the governed memory writer cannot preserve."""
+
     if root.tag != "codebook":
         return f"has the root {_tag(root.tag)}, not <codebook>"
     parts = Counter(child.tag for child in root)
@@ -197,8 +207,16 @@ def _structure_problem(root: ET.Element) -> str | None:
         for child in element:
             if child.tag not in allowed:
                 return f"holds {_tag(child.tag)} inside {_tag(element.tag)}"
-        if element.tag == "session" and not _own_lines(element):
-            return "holds a source line that is not the source of exactly one note there"
+        if element.tag == "session":
+            if not _own_lines(element):
+                return "holds a source line that is not the source of exactly one note there"
+            if "project" in element.attrib and not NAME.fullmatch(element.get("project")):
+                return "holds an invalid project id"
+        if element.tag == "fact":
+            if element.get("scope", "project") not in SCOPES:
+                return "holds an invalid note scope"
+            if "at" in element.attrib and not valid_stamp(element.get("at")):
+                return "holds an invalid note timestamp"
     live = [fact.get("id") for fact in root.iter("fact")]
     gone = [item.get("id") for item in root.iterfind("forgotten/gone")]
     if len(live) != len(set(live)):
@@ -207,6 +225,11 @@ def _structure_problem(root: ET.Element) -> str | None:
         return "has a missing or duplicate forgotten note id"
     if set(live).intersection(gone):
         return "lists a note as forgotten that it still holds"
+    if any(_EXTENSIONS.intersection(fact.attrib) for fact in root.iter("fact")):
+        notes = tuple(xml_notes(root))
+        for note in notes:
+            validate_note(note)
+        validate_links(notes)
     return None
 
 
@@ -251,6 +274,9 @@ def _content(root: ET.Element) -> tuple[list[tuple[object, ...]], list[dict[str,
     return rows, [dict(gone.attrib) for gone in root.iterfind("forgotten/gone")]
 
 
+_EXTENSIONS = {"valid-until", "superseded-by", "superseded-at", "superseded-by-agent", "sources"}
+
+
 def xml_notes(root: ET.Element) -> Iterator[Note]:
     for note, *_ in iter_note_rows(root):
         yield note
@@ -264,20 +290,27 @@ def iter_note_rows(
         lines = {line.get("id"): line.text or "" for line in session.findall("line")}
         for fact in session.findall("fact"):
             cited = citations(fact)
+            sources, primary_id = decode_sources(fact.get("sources"))
             note = Note(
                 id=fact.get("id") or "",
                 kind=fact.get("note") or "fact",
                 text=fact.text or "",
                 topics=tuple((fact.get("topics") or "").split()),
                 source=lines.get(cited[0]) if cited else None,
-                scope="everywhere" if fact.get("scope") == "everywhere" else "project",
+                scope=fact.get("scope", "project"),
                 project=session.get("project") or None,
                 project_name=session.get("title") or None,
                 by=fact.get("by") or fact.get("who") or "",
-                at=fact.get("at") or session.get("date") or "",
+                at=fact.get("at", session.get("date", "")),
                 origin=fact.get("origin") or "agent",
                 speaker=fact.get("speaker") or "other",
                 trust=fact.get("trust") or "external",
+                valid_until=fact.get("valid-until"),
+                superseded_by=fact.get("superseded-by"),
+                superseded_at=fact.get("superseded-at"),
+                superseded_by_agent=fact.get("superseded-by-agent"),
+                sources=sources,
+                primary_id=primary_id,
             )
             yield (
                 note,

@@ -37,6 +37,7 @@ from memoket_kite.agent.storage.maintenance.recovery import (
     export_memory,
     export_notes,
     import_memory,
+    prune_fingerprints,
     repair_memory,
 )
 from memoket_kite.agent.storage.notes.codebook import printable
@@ -52,6 +53,8 @@ FIELDS = {
     "scope": "the scope",
     "speaker": "the speaker",
     "replaces": "replaces",
+    "supersedes": "the list of earlier notes",
+    "valid_until": "the end date (YYYY-MM-DD)",
     "note": "the note",
 }
 REFUSED = {
@@ -77,6 +80,16 @@ def configure_memory(commands: argparse._SubParsersAction, files: argparse.Argum
         "--topic", action="append", default=[], help="topic label (repeat for more topics)"
     )
     remember.add_argument("--source", help="a quote, file:path or commit the note comes from")
+    remember.add_argument(
+        "--supersedes",
+        action="append",
+        default=[],
+        metavar="ID",
+        help="keep this earlier note in history (repeat for more notes)",
+    )
+    remember.add_argument(
+        "--valid-until", metavar="YYYY-MM-DD", help="last day to show this note, in UTC"
+    )
     remember.add_argument(
         "--everywhere", action="store_true", help="a preference for every project"
     )
@@ -104,9 +117,18 @@ def configure_memory(commands: argparse._SubParsersAction, files: argparse.Argum
     recall.add_argument("--json", action="store_true", help="print the result as JSON")
     recall.set_defaults(run=_recall)
 
+    history = commands.add_parser(
+        "history", parents=[location], help="show the history of a decision, oldest first"
+    )
+    history.add_argument("id", metavar="ID", help="any note in the chain")
+    history.add_argument("--all-projects", action="store_true", help="include other projects")
+    history.add_argument("--json", action="store_true", help="print the JSON agents receive")
+    history.set_defaults(run=_history)
+
     forget = commands.add_parser("forget", parents=[location], help="forget notes by id")
     forget.add_argument("ids", nargs="+", metavar="ID")
     forget.add_argument("--reason", choices=FORGET_REASONS, default="unspecified")
+    forget.add_argument("--chain", action="store_true", help="forget each note's entire history")
     forget.set_defaults(run=_forget)
 
     overview = commands.add_parser(
@@ -165,17 +187,37 @@ def configure_memory(commands: argparse._SubParsersAction, files: argparse.Argum
         "memory", help="check, repair, back up, review or tidy the shared memory"
     )
     upkeep = kept.add_subparsers(required=True, metavar="ACTION")
-    health = upkeep.add_parser("check", parents=[files], help="check the memory file and its logs")
+    health = upkeep.add_parser(
+        "check", parents=[files], help="check memory and logs, and list expired and unused notes"
+    )
     health.add_argument("--json", action="store_true", help="print the report as JSON")
     health.set_defaults(run=_memory_check)
+    extend = upkeep.add_parser("extend", parents=[location], help="extend the end date of a note")
+    extend.add_argument("id", metavar="ID")
+    extend.add_argument(
+        "--valid-until", required=True, metavar="YYYY-MM-DD", help="last valid day in UTC"
+    )
+    extend.set_defaults(run=_memory_extend)
+    prune = upkeep.add_parser(
+        "prune", parents=[files], help="prune eligible fingerprints and keep exact matches blocked"
+    )
+    prune.add_argument(
+        "--every-days",
+        type=positive,
+        metavar="N",
+        help="run only if due, for example with a daily scheduler and --every-days 30",
+    )
+    prune.add_argument("--json", action="store_true", help="print the result as JSON")
+    prune.set_defaults(run=_memory_prune)
     repair = upkeep.add_parser(
         "repair",
         parents=[files],
         help="restore a damaged memory file from its newest good snapshot",
         description="Restore a damaged or missing memory file from its newest snapshot that "
         "loads, keeping the damaged file beside it. Also remove leftover staging copies, finish "
-        "an interrupted receipt rotation or merge and make the files private again. While an "
-        "import is cut short, print the commands that finish or undo it.",
+        "an interrupted receipt rotation or merge, make the files private again and prune "
+        "eligible fingerprints. For an interrupted import, print the commands that finish "
+        "or undo it.",
     )
     repair.add_argument(
         "--drop-fingerprints",
@@ -345,6 +387,8 @@ def _remember(args: argparse.Namespace) -> int:
         source=args.source,
         scope="everywhere" if args.everywhere else "project",
         speaker=args.speaker,
+        supersedes=args.supersedes,
+        valid_until=args.valid_until,
     )
     result = _memory(args).remember([note])
     if result["refused"]:
@@ -354,10 +398,16 @@ def _remember(args: argparse.Namespace) -> int:
         if "notice" in refused:
             print(refused["notice"], file=sys.stderr)
         return 1
+    if result["not_found"]:
+        for note_id in result["not_found"]:
+            print(f"not found: {note_id}", file=sys.stderr)
+        return 1
     stored = result["stored"][0]
     print(f"{'already stored' if stored.get('existing') else 'stored'} {stored['id']}")
+    for note_id in result.get("superseded", []):
+        print(f"superseded {note_id}")
     if stored.get("similar"):
-        print(f"similar to {', '.join(stored['similar'])}; forget them if this replaces them")
+        print(f"similar to {', '.join(stored['similar'])}")
     return 0
 
 
@@ -368,8 +418,22 @@ def _recall(args: argparse.Namespace) -> int:
         return 0
     if not found["notes"] and not found.get("omitted"):
         print("no matching notes")
+    if found.get("expired"):
+        print(f"expired: {found['expired']}")
     _print_notes(found)
     return 0
+
+
+def _history(args: argparse.Namespace) -> int:
+    found = _memory(args).history(args.id, all_projects=args.all_projects)
+    missing = not found["notes"] and not found.get("omitted")
+    if args.json:
+        print_json(found)
+    elif missing:
+        print(f"not found: {args.id}", file=sys.stderr)
+    else:
+        _print_notes(found)
+    return 1 if missing else 0
 
 
 def _overview(args: argparse.Namespace) -> int:
@@ -386,6 +450,8 @@ def _overview(args: argparse.Namespace) -> int:
     if "totals" in seen:
         totals = seen["totals"]
         print(f"notes: {totals['shared']} shared, {totals['summarized']} held")
+        if totals.get("expired"):
+            print(f"expired: {totals['expired']}")
     if "review" in seen:
         print(f"due for review: {seen['review']['count']} (kite memory review lists them)")
     _print_notes(seen)
@@ -393,7 +459,7 @@ def _overview(args: argparse.Namespace) -> int:
 
 
 def _forget(args: argparse.Namespace) -> int:
-    result = _memory(args).forget(args.ids, reason=args.reason)
+    result = _memory(args).forget(args.ids, reason=args.reason, chain=args.chain)
     for note_id in result["forgot"]:
         print(f"forgot {note_id}")
     for note_id in result["not_found"]:
@@ -403,7 +469,7 @@ def _forget(args: argparse.Namespace) -> int:
 
 def _receipts(args: argparse.Namespace) -> int:
     path = MemoryFile(memory_location(args.memory, args.home)).sidecar.receipts
-    records, incomplete = receipt_log.read(path)
+    records, incomplete = receipt_log.read(path, strict=True)
     damaged = sum(not receipts.well_formed(record) for record in records)
     records = [record for record in records if receipts.well_formed(record)]
     if damaged:
@@ -456,7 +522,10 @@ def _memory_check(args: argparse.Namespace) -> int:
     if "bytes" in report:
         print(f"receipts: {_bytes(report['receipt_bytes'])}, snapshots: {report['snapshots']}")
     if report.get("snapshot_current") is False:
-        print("no snapshot holds the current file yet; the next write keeps one")
+        print("no snapshot holds the current file yet. Repair or the next write will retry.")
+    for reason in ("expired", "unused"):
+        for note_id in report.get(reason, []):
+            print(f"{reason}: {note_id}")
     for problem in report["problems"]:
         print(f"problem: {problem}", file=sys.stderr)
     if "repair" in report:
@@ -464,6 +533,27 @@ def _memory_check(args: argparse.Namespace) -> int:
     if not report["problems"]:
         print("no problems found")
     return 1 if report["problems"] else 0
+
+
+def _memory_extend(args: argparse.Namespace) -> int:
+    result = _memory(args).extend(args.id, args.valid_until)
+    print(f"extended {args.id} through {result['valid_until']} UTC")
+    return 0
+
+
+def _memory_prune(args: argparse.Namespace) -> int:
+    result = prune_fingerprints(args.memory, args.home, every_days=args.every_days)
+    if args.json:
+        print_json(result)
+    elif result["skipped"]:
+        print("pruning is not due yet")
+    else:
+        _print_pruning(result)
+    return 0
+
+
+def _print_pruning(result: dict) -> None:
+    print(f"pruned fingerprints for {result['pruned']} tombstones, deferred {result['deferred']}")
 
 
 def _memory_export(args: argparse.Namespace) -> int:
@@ -571,6 +661,8 @@ def _memory_repair(args: argparse.Namespace) -> int:
         print("the memory file is whole; nothing to restore")
     if result.get("erased"):
         print("erased the text of forgotten notes that another program had kept in the file")
+    if "pruned" in result:
+        _print_pruning(result)
     if count := result.get("removed_secrets"):
         print(f"cleared {count} pending keychain item(s)")
     tidied = result["tidied"]
@@ -596,7 +688,7 @@ def _memory_repair(args: argparse.Namespace) -> int:
 WHY = {
     "old-todo": "todo older than 30 days",
     "similar": "nearly repeats {like}",
-    "unused": "not recalled in 90 days",
+    "unused": "no recent recall or history read",
 }
 
 
@@ -677,13 +769,14 @@ def _receipt_row(record: dict) -> tuple[str, str, str, str, str]:
     """One receipt as a table row; keys an older receipt lacks count as absent."""
     actions = Counter(note.get("action", "") for note in record.get("notes", []))
     done = [f"{count} {DONE.get(action, action)}" for action, count in actions.items()]
-    for key in ("withheld", "refused"):
+    for key in ("withheld", "refused", "expired"):
         if record.get(key):
             done.append(f"{record[key]} {key}")
-    if record.get("forgot"):
-        done.append(f"{len(record['forgot'])} forgotten")
-    if record.get("moved"):
-        done.append(f"{len(record['moved'])} moved")
+    if record.get("op") == "prune":
+        done.extend(f"{record.get(key, 0)} {key}" for key in ("pruned", "deferred"))
+    for key in ("forgot", "moved", "superseded", "merged", "withdrawn", "extended"):
+        if record.get(key):
+            done.append(f"{len(record[key])} {'forgotten' if key == 'forgot' else key}")
     if record.get("grant"):
         done.append(f"{record['grant']} ({record['how']}), {', '.join(record['classes'])}")
     if record.get("since"):
@@ -711,6 +804,13 @@ def _print_note(note: dict) -> None:
     where = f"  {note['project']}" if "project" in note else ""
     whose = "  someone else's words" if note.get("speaker") == "other" else ""
     head = f"{note['id']}  {note['kind']}  {note['at'][:10]}  by {note['by']}{where}{whose}"
+    if note.get("valid_until"):
+        head += f"  valid through {note['valid_until']} UTC"
+    if note.get("superseded_by"):
+        head += (
+            f"  superseded by {note['superseded_by']} "
+            f"({note['superseded_by_agent']} at {note['superseded_at']})"
+        )
     if note["action"] == "summary":
         print(f"{head}  held {', '.join(note['classes'])}".rstrip())
         return
@@ -719,3 +819,6 @@ def _print_note(note: dict) -> None:
     print(f"    {note['text']}")
     if "source" in note:
         print(f"    source: {note['source']}")
+    for source in note.get("sources", [])[1:]:
+        detail = f"  source: {source['source']}" if source.get("source") else ""
+        print(f"    also by {source['by']} at {source['at']}{detail}")

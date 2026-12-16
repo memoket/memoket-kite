@@ -40,6 +40,7 @@ from memoket_kite.agent.storage.accounts.rows import (
     fields,
     read_groups,
 )
+from memoket_kite.agent.storage.dates import utc_stamp, valid_stamp
 from memoket_kite.agent.storage.files import free_backup, locate
 from memoket_kite.errors import StorageError
 
@@ -284,7 +285,7 @@ class _Legacy:
             raise MigrationError(
                 f"{self.path} conflicts with the local {self.key} table. Move the file aside."
             )
-        if row and not receipts.valid_stamp(row[0]):
+        if row and not valid_stamp(row[0]):
             raise MigrationError(f"the migration time for {self.path} is damaged")
         return row[0] if row else None
 
@@ -357,7 +358,7 @@ def _migrate(file: MemoryFile, source: _Legacy) -> None:
     with file.index_write() as db:
         at = source.check(db)
         if at is None:
-            at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            at = utc_stamp(datetime.now(timezone.utc))
             _replace(db, source.key, source.scope, source.rows)
             db.execute("INSERT INTO meta VALUES (?, ?)", (source.marker, at))
         backup = free_backup(source.path, at)

@@ -1,5 +1,6 @@
 """Shared fixtures and fakes for memory access tests."""
 
+import json
 import os
 import stat
 import sys
@@ -94,10 +95,12 @@ def file_mode(path: Path) -> int:
     return stat.S_IMODE(path.stat().st_mode)
 
 
-def assert_absent_from_files(home, value):
+def assert_absent_from_files(home, value, *others):
     for path in home.rglob("*"):
         if path.is_file():
-            assert value.encode() not in path.read_bytes(), path
+            data = path.read_bytes()
+            for text in (value, *others):
+                assert text.encode() not in data, path
 
 
 def fail_grant_save(monkeypatch, *, after_commit=False):
@@ -172,6 +175,11 @@ def stored_ids(result: dict) -> list[str]:
     return [entry["id"] for entry in result["stored"]]
 
 
+def remember_id(memory, text, **fields):
+    (entry,) = memory.remember([NoteInput(text, **fields)])["stored"]
+    return entry["id"]
+
+
 def join_children(children, expected=0, timeout=45):
     try:
         for child in children:
@@ -219,3 +227,16 @@ def holding(
         if word in data:
             found.append(path.relative_to(folder).as_posix())
     return found
+
+
+def note_ids(found):
+    return [row["id"] for row in found["notes"]]
+
+
+def receipt_record(minute: int, op: str = "recall", **fields) -> dict:
+    record = {"at": f"2026-12-05T08:{minute:02d}:00Z", "agent": "codex", "op": op}
+    return record | {"project": None, "notes": [], "withheld": minute} | fields
+
+
+def receipt_lines(*records) -> bytes:
+    return b"".join(json.dumps(r, separators=(",", ":")).encode() + b"\n" for r in records)

@@ -11,10 +11,11 @@ from pathlib import Path
 from typing import Any
 
 from memoket_kite._durable import same_folder
-from memoket_kite.agent.access import grants, keychain, secret_names, secret_offers
+from memoket_kite.agent.access import grants, keychain, secret_names, secret_offers, secrets
 from memoket_kite.agent.access.reader import (
     AccessRequest,
     Reader,
+    ReadGroups,
     SessionScopes,
     approval_digest,
     visible_fields,
@@ -26,28 +27,25 @@ from memoket_kite.agent.notes import (
     MAX_LIMIT,
     MAX_NOTES,
     MAX_QUERY,
-    NO_PROJECT,
     PERSON,
     Caller,
     NoteError,
     NoteInput,
-    utc_stamp,
 )
 from memoket_kite.agent.operations import recall, writes
 from memoket_kite.agent.operations.recall import GUIDANCE, REVIEW_SHOWN
 from memoket_kite.agent.operations.screening import (
-    InvalidField,
     classify,
     required_ids,
-    screen,
     screen_batch,
 )
 from memoket_kite.agent.storage import receipt_log, receipts
 from memoket_kite.agent.storage.accounts import index as access_index
+from memoket_kite.agent.storage.dates import utc_stamp, valid_day
 from memoket_kite.agent.storage.erasure.fingerprint import Fingerprint
 from memoket_kite.agent.storage.files import memory_location
-from memoket_kite.agent.storage.notes.edit import Edit
-from memoket_kite.agent.storage.notes.records import Note, Snapshot, xml_text
+from memoket_kite.agent.storage.notes.records import NAME, Note, Snapshot
+from memoket_kite.agent.storage.notes.revisions import history_order, linked_notes
 from memoket_kite.agent.storage.receipts import Receipt
 from memoket_kite.agent.storage.store import MemoryFile
 from memoket_kite.core.algebra import tokenize
@@ -93,7 +91,7 @@ class AgentMemory:
         self._policies = PolicySource(self.home)
         self._clock = clock
         # Caches are keyed by the whole note, so a note edited by hand is judged afresh.
-        self._recognized: dict[Note, frozenset[str]] = {}
+        self._recognized: dict[Note, ReadGroups] = {}
         self._recognized_by: Policy | None = None
         self._prints: dict[Note, Fingerprint] = {}
         self._keys: dict[Note, tuple[str, ...]] = {}
@@ -142,48 +140,17 @@ class AgentMemory:
     def add_secret(self, name: str, value: str, note: str, backend: keychain.Keychain) -> str:
         """Screen the public placeholder before putting the value in the system keychain."""
         self._require_person()
-        keychain.validate_name(name)
-        if self.project is None:
-            raise NoteError(NO_PROJECT)
-        if not value or value in name or value in xml_text(note):
-            raise NoteError("give a nonempty secret and keep it out of the name and note")
-        policy = self._policy()
-        text = f"A secret named {name} is kept in the system keychain."
-        if note.strip():
-            text += " " + note.strip()
-        try:
-            draft = screen(NoteInput(text, source=f"keychain:{name}"), policy)
-        except InvalidField:
-            raise NoteError("invalid secret placeholder. Check its length") from None
-        if "secret" in classify(xml_text(note), None, (), policy)[0]:
-            raise NoteError("the optional note holds a secret")
-        memory = access_index.memory_id(self.path)
-        with secret_names.locked(self._file), self._file.edit(policy=policy) as edit:
-            entries = secret_names.committed(edit)
-            if secret_names.find(entries, self.path, name) is not None:
-                raise NoteError("that secret name is already in use")
-            self._check_unindexed(name, edit.snapshot)
-            decision, _ = writes.decide_write(self, draft, edit, policy)
-            if decision.action != "store":
-                raise NoteError(f"the policy refused the placeholder ({decision.rule})")
-            at = self._now()
-            note_id = edit.add(draft, writer=self.caller.writer, project=self.project, at=at)
-            entry = secret_names.SecretName(memory, name, note_id, at)
-            receipt = Receipt("remember", self.caller.name, self._project_id)
-            receipt.decided(decision.rule)
-            receipt.disclosed(note_id, "store", decision.rule)
-            writes.commit_batch(self, edit, receipt, at, backend, entries, [(entry, value)])
-        return note_id
-
-    @staticmethod
-    def _check_unindexed(name: str, snapshot: Snapshot) -> None:
-        for saved, note_id in secret_names.placeholders(snapshot.notes):
-            if saved == name:
-                raise NoteError(
-                    f"that name is in use by unindexed placeholder {note_id}. Check whether "
-                    "another KITE folder manages it. To reuse the name on a new machine, run "
-                    f"kite forget {note_id} --reason private in its project first"
-                )
+        return secrets.add(
+            self._file,
+            self.project,
+            self._policy,
+            self._now,
+            self._account,
+            name,
+            value,
+            note,
+            backend,
+        )
 
     def list_secrets(self) -> list[tuple[secret_names.SecretName, bool]]:
         """Report both terminal placeholders and inline agent placeholders."""
@@ -195,33 +162,9 @@ class AgentMemory:
     ) -> None:
         """Remove the secret and its indexed placeholder, even in another project."""
         self._require_person()
-        keychain.validate_name(name)
-        if secret_names.resume(self._file, name, backend, confirm_missing):
-            return
-        with secret_names.locked(self._file):
-            entries = secret_names.committed(self._file)
-            entry = secret_names.find(entries, self.path, name)
-            if entry is None:
-                self._check_unindexed(name, self._file.snapshot())
-                raise NoteError("no secret with that name in this memory")
-            if confirm_missing:
-                backend = None
-            elif backend is None:
-                backend = secret_names.backend_for(self.path, entry)
-            with self._file.edit() as edit:
-                request = secret_names.stage_removal(edit, entry, backend)
-                matches = [note for note in edit.snapshot.notes if entry.matches(note)]
-                if matches:
-                    at = self._now()
-                    edit.forget(matches, by=self.caller.name, at=at, reason="private")
-                    receipt = Receipt("forget", self.caller.name, matches[0].project)
-                    receipt.forgot = [entry.note]
-                    self._drop({entry.note})
-                    self._account(receipt, at, changed=edit.commit())
-                else:
-                    edit.commit()
-                if request:
-                    secret_names.finish_removal(self._file, request, backend)
+        secrets.remove(
+            self._file, self._now, self._account, self._drop, name, backend, confirm_missing
+        )
 
     def secret_offer(self, notes: Sequence[NoteInput]) -> secret_offers.Offer | None:
         """Find values eligible for a keychain offer without holding locks during consent."""
@@ -256,8 +199,8 @@ class AgentMemory:
                         notes[index], text=draft.text, topics=draft.topics, source=draft.source
                     )
                 try:
-                    return writes.remember(
-                        self, redacted, values, backend, before, offer.copies, once=once
+                    return self._remember(
+                        redacted, values, backend, before, offer.copies, once=once
                     )
                 except secret_offers.StoreFailed as error:
                     reason = str(error)
@@ -271,7 +214,32 @@ class AgentMemory:
         self, notes: Sequence[NoteInput], *, once: SessionScopes | None = None
     ) -> dict[str, list[object]]:
         """Screen each note separately. Commit accepted notes and replacements together."""
-        return writes.remember(self, notes, {}, None, [], once=once)
+        return self._remember(notes, {}, None, [], once=once)
+
+    def _remember(
+        self,
+        notes: Sequence[NoteInput],
+        values: dict[int, dict[str, str]],
+        backend: keychain.Keychain | None,
+        before: list[secret_names.SecretName],
+        copies: dict[int, str] | None = None,
+        *,
+        once: SessionScopes | None = None,
+    ) -> dict[str, list[object]]:
+        if not notes:
+            raise NoteError("give at least one note")
+        if len(notes) > MAX_NOTES:
+            raise NoteError(f"give at most {MAX_NOTES} notes per call")
+        policy = self._policy()
+        receipt = Receipt("remember", self.caller.name, self._project_id)
+        batch = writes.Batch(self._reader(policy, receipt, once), notes, self.path, values, copies)
+        at = self._now()
+        with self._file.edit(policy=policy) as edit:
+            candidates = list(self._candidates(self._fresh(edit.snapshot).notes, False))
+            result = batch.apply(edit, candidates, at, self._key, self._print)
+            self._drop(set(receipt.forgot) | set(receipt.withdrawn))
+            secrets.commit_batch(self._account, edit, receipt, at, backend, before, batch.items)
+        return result
 
     def recall(
         self,
@@ -291,9 +259,8 @@ class AgentMemory:
             raise NoteError(f"limit must be a whole number from 1 to {MAX_LIMIT}")
         policy = self._policy()
         receipt = Receipt("recall", self.caller.name, self._project_id, crossing=all_projects)
-        notes = self._candidates(self._snapshot().notes, all_projects)
-        reader = Reader(self, policy, receipt, once)
-        decided = reader.decisions(notes)
+        reader = self._reader(policy, receipt, once)
+        decided = reader.current(self._candidates(self._snapshot().notes, receipt.crossing))
         views = reader.visible(decided)
         # A class search must still find a released note whose text omits that label.
         labels = {
@@ -305,7 +272,35 @@ class AgentMemory:
                 row = row | {"classes": labels[row["id"]]}
             return self._bag(row)
 
-        return recall.answer(self, receipt, recall.ranked(views, terms, bag)[:limit], {})
+        extra = {"expired": receipt.expired} if receipt.expired else {}
+        return self._publish(
+            recall.answer(self.project, receipt, recall.ranked(views, terms, bag)[:limit], extra)
+        )
+
+    def history(
+        self, note_id: str, *, all_projects: bool = False, once: SessionScopes | None = None
+    ) -> dict[str, object]:
+        """Read linked revisions under the current policy, including expired notes."""
+        if not isinstance(note_id, str) or not NAME.fullmatch(note_id):
+            raise NoteError("give a valid note id")
+        policy = self._policy()
+        receipt = Receipt("history", self.caller.name, self._project_id, crossing=all_projects)
+        candidates = list(self._candidates(self._snapshot().notes, all_projects))
+        notes = linked_notes(candidates, {note_id})
+        reader = self._reader(policy, receipt, once)
+        decided = reader.decisions(history_order(notes))
+        views = reader.visible(decided)
+        visible = {view["id"]: view for view in views}
+        if note_id not in visible:
+            return self._publish(recall.answer(self.project, receipt, [], {}))
+        for note in notes:
+            if note.id in visible and note.superseded_by in visible:
+                visible[note.id].update(
+                    superseded_by=note.superseded_by,
+                    superseded_at=note.superseded_at,
+                    superseded_by_agent=note.superseded_by_agent,
+                )
+        return self._publish(recall.answer(self.project, receipt, views, {}, anchor=note_id))
 
     def access_request(
         self, ids: Sequence[str], *, once: SessionScopes | None = None
@@ -315,28 +310,27 @@ class AgentMemory:
         if self.caller.origin != "agent" or self.project is None:
             return AccessRequest(eligible=(), excluded=wanted, wanted=wanted)
         receipt = Receipt("request_access", self.caller.name, self.project.id)
-        reader = Reader(self, self._policy(), receipt, once)
+        reader = self._reader(self._policy(), receipt, once)
         self._snapshot()
         candidates = [self._live[key] for key in wanted if key in self._live]
         local = (n for n in self._candidates(candidates, False) if n.scope == "project")
         decided = reader.decisions(local)
-        eligible = [
-            (note, decision.rule, sorted(decision.decided_by))
-            for note, decision, _ in decided
-            if decision.asked
-        ]
-        covered = tuple((key, *details) for key, details in reader.covered.items())
-        found = tuple(note.id for note, _, _ in eligible)
+        eligible = {
+            note.id: reader.holds[note.id] for note, decision, _ in decided if decision.asked
+        }
+        classes = {name for hold in eligible.values() for name in hold.classes}
+        recognized = {name for _, decision, names in decided if decision.asked for name in names}
+        broad = {name for hold in eligible.values() if not hold.specific for name in hold.classes}
         return AccessRequest(
-            eligible=found,
-            excluded=tuple(key for key in wanted if key not in found and key not in reader.covered),
-            classes=tuple(sorted({name for _, _, classes in eligible for name in classes})),
-            classless=tuple(
-                approval_digest(note, rule) for note, rule, classes in eligible if not classes
-            ),
-            snapshot=approval_digest(eligible, [self._live[key] for key in reader.covered]),
+            eligible=tuple(eligible),
+            excluded=tuple(key for key in wanted if key not in reader.holds),
+            classes=tuple(sorted(classes)),
+            classless=tuple(hold.digest for hold in eligible.values() if hold.specific),
+            class_scope=tuple(sorted(broad)),
+            other_classes=tuple(sorted(recognized - classes)),
+            snapshot=approval_digest(self.caller, self.project, reader.holds),
             wanted=wanted,
-            covered=covered,
+            covered=tuple((key, *details) for key, details in reader.covered.items()),
         )
 
     def record_refusal(self, op: str, count: int = 1) -> None:
@@ -430,8 +424,8 @@ class AgentMemory:
             describe(receipt)
             self._record(receipt)
             if answer == "once" and once is not None:
-                if request.classes:
-                    once.classes.add(frozenset(request.classes))
+                if request.class_scope:
+                    once.classes.add(frozenset(request.class_scope))
                 once.classless.update(request.classless)
         return {
             "granted": True,
@@ -451,24 +445,32 @@ class AgentMemory:
             "errors": len(errors),
         }
         if errors:
-            return recall.answer(self, receipt, [], {"policy": status | {"notice": POLICY_BROKEN}})
-        reader = Reader(self, policy, receipt, once)
-        decided = reader.decisions(self._candidates(self._snapshot().notes, False))
+            return self._publish(
+                recall.answer(
+                    self.project, receipt, [], {"policy": status | {"notice": POLICY_BROKEN}}
+                )
+            )
+        reader = self._reader(policy, receipt, once)
+        decided = reader.current(self._candidates(self._snapshot().notes, receipt.crossing))
         views = reader.visible(decided)
         newest = views[::-1][:DEFAULT_LIMIT]
-        due, likes = recall.due(decided, reader)
-        extra = {"totals": recall.totals(views), "policy": status}
-        return recall.answer(self, receipt, newest, extra, due[:REVIEW_SHOWN], len(due), likes)
+        due, likes = recall.due(decided, reader, self._clock(), self._print, *self._recalls()[1:])
+        totals = recall.totals(views)
+        if receipt.expired:
+            totals["expired"] = receipt.expired
+        extra = {"totals": totals, "policy": status}
+        return self._publish(
+            recall.answer(self.project, receipt, newest, extra, due[:REVIEW_SHOWN], len(due), likes)
+        )
 
     def review(self, *, all_projects: bool = False) -> dict[str, object]:
         """List visible old todos, near-duplicates and unused notes."""
         policy = self._policy()
         receipt = Receipt("review", self.caller.name, self._project_id, crossing=all_projects)
-        notes = self._candidates(self._snapshot().notes, all_projects)
-        reader = Reader(self, policy, receipt)
-        decided = reader.decisions(notes)
+        reader = self._reader(policy, receipt)
+        decided = reader.current(self._candidates(self._snapshot().notes, receipt.crossing))
         reader.visible(decided)
-        due, likes = recall.due(decided, reader)
+        due, likes = recall.due(decided, reader, self._clock(), self._print, *self._recalls()[1:])
         recall.disclose(receipt, due, likes)
         self._record(receipt)
         here = {note.id for note in self._candidates([note for note, _, _ in decided], False)}
@@ -513,25 +515,54 @@ class AgentMemory:
             "project": {"name": self.project.name, "id": self.project.id},
         }
 
-    def forget(self, ids: Sequence[str], *, reason: str = "unspecified") -> dict[str, object]:
+    def extend(self, note_id: str, valid_until: str) -> dict[str, object]:
+        """Extend an end date without reviving a superseded note."""
+        if self.caller != PERSON:
+            raise NoteError("only the person can extend a note")
+        at = self._now()
+        if not valid_day(valid_until) or valid_until < at[:10]:
+            raise NoteError("give today or a later date in YYYY-MM-DD form")
+        receipt = Receipt("extend", self.caller.name, self._project_id)
+        with self._file.edit() as edit:
+            notes = self._candidates(edit.snapshot.notes, False)
+            note = next((item for item in notes if item.id == note_id), None)
+            if note is None or note.superseded_at is not None:
+                raise NoteError("no current note with that id in reach")
+            if note.valid_until is None or valid_until <= note.valid_until:
+                raise NoteError("give a date later than the note's current end date")
+            edit.extend(note, valid_until)
+            receipt.extended.append(note.id)
+            self._account(receipt, at, changed=edit.commit())
+        return {"extended": receipt.extended, "valid_until": valid_until}
+
+    def forget(
+        self, ids: Sequence[str], *, reason: str = "unspecified", chain: bool = False
+    ) -> dict[str, object]:
         """Remove reachable notes, even when a broken policy prevents reads and writes."""
         wanted = required_ids(ids)
+        if not isinstance(chain, bool):
+            raise NoteError("chain must be true or false")
         if reason not in FORGET_REASONS:
             raise NoteError(f"reason must be one of {', '.join(FORGET_REASONS)}")
         at = self._now()
         receipt = Receipt("forget", self.caller.name, self._project_id)
         policy, errors = self._policies.current()
         with self._file.edit() as edit:
-            readable = None if errors else Reader(self, policy, receipt)
-            gone = self._removable(edit, set(wanted), readable)
-            receipt.forgot = self._remove(edit, list(gone.values()), reason, at)
-            self._drop(set(receipt.forgot))
+            readable = None if errors else self._reader(policy, receipt)
+            candidates = list(self._candidates(self._fresh(edit.snapshot).notes, False))
+            targets = writes.removable(candidates, set(wanted), self.caller, readable, chain=chain)
+            reached = writes.remove(edit, list(targets.values()), self.caller, reason, at, receipt)
+            self._drop(reached)
             self._account(receipt, at, changed=edit.commit())
-        return {
+        result = {
             "forgot": receipt.forgot,
-            "not_found": [note_id for note_id in wanted if note_id not in receipt.forgot],
+            "not_found": [note_id for note_id in wanted if note_id not in reached],
             "guidance": FORGET_REACH,
         }
+        if receipt.withdrawn:
+            result["withdrawn"] = receipt.withdrawn
+            result["guidance"] = "Only your provenance was removed from withdrawn notes."
+        return result
 
     @property
     def _project_id(self) -> str | None:
@@ -546,6 +577,29 @@ class AgentMemory:
             raise PolicyFileError(POLICY_BROKEN)
         return policy
 
+    def _reader(
+        self, policy: Policy, receipt: Receipt, once: SessionScopes | None = None
+    ) -> Reader:
+        if policy is not self._recognized_by:
+            self._recognized.clear()
+            self._recognized_by = policy
+        return Reader(
+            caller=self.caller,
+            project=self.project,
+            interactive=self.interactive,
+            clock=self._clock,
+            load_grants=lambda at: grants.list_grants(self._file, at),
+            recognized=self._recognized,
+            policy=policy,
+            receipt=receipt,
+            once=once,
+        )
+
+    def _publish(self, answer: tuple[dict[str, object], Receipt]) -> dict[str, object]:
+        payload, receipt = answer
+        self._record(receipt)
+        return payload
+
     def _candidates(self, notes: Sequence[Note], all_projects: bool) -> Iterator[Note]:
         """Include other projects only when the requesting caller has a project."""
         project_id = self._project_id
@@ -558,34 +612,18 @@ class AgentMemory:
             ):
                 yield note
 
-    def _removable(self, edit: Edit, ids: set[str], reader: Reader | None) -> dict[str, Note]:
-        """Exclude session approvals when checking permission to remove another writer's notes."""
-        if not ids:
-            return {}
-        targets = [note for note in self._candidates(edit.snapshot.notes, False) if note.id in ids]
-        if self.caller.origin != "agent":
-            return {note.id: note for note in targets}
-        readable = reader.readable(targets) if reader else []
-        allowed = {note.id for note, rule in readable if rule != "kite.read.once"}
-        return {
-            note.id: note
-            for note in targets
-            if note.id in allowed or (note.by == self.caller.name and note.origin == "agent")
-        }
-
-    def _remove(self, edit: Edit, gone: list[Note], reason: str, at: str) -> list[str]:
-        if gone:
-            edit.forget(gone, by=self.caller.name, at=at, reason=reason)
-        return [note.id for note in gone]
-
     def _snapshot(self) -> Snapshot:
-        return self._fresh(self._file.snapshot())
+        return self._fresh(self._file.snapshot(self._seen))
 
     def _fresh(self, snapshot: Snapshot) -> Snapshot:
         """Drop cached details of notes no longer in the file, such as forgotten ones."""
         if snapshot is not self._seen:
             live = {note.id: note for note in snapshot.notes}
-            changed = {note_id for note_id, note in self._live.items() if live.get(note_id) != note}
+            changed = {
+                key
+                for key, old in self._live.items()
+                if (current := live.get(key)) is not old and current != old
+            }
             self._drop(changed)
             self._live, self._seen = live, snapshot
         return snapshot
@@ -618,12 +656,16 @@ class AgentMemory:
             row.get("project"),
             row.get("text"),
             row.get("source"),
+            tuple((source["by"], source.get("source")) for source in row["sources"])
+            if "sources" in row
+            else (),
             tuple(row.get("topics", ())),
             tuple(row.get("classes", ())),
         )
-        if key not in self._bags:
-            self._bags[key] = recall.terms_for(row)
-        return self._bags[key]
+        bag = self._bags.get(key)
+        if bag is None:
+            self._bags[key] = bag = recall.terms_for(row)
+        return bag
 
     def _print(self, note: Note) -> Fingerprint:
         made = self._prints.get(note)
@@ -635,19 +677,11 @@ class AgentMemory:
         """Cache last reads and coverage until the receipt logs change."""
         stamp = receipt_log.stamp(self._file.sidecar.receipts)
         if stamp != self._usage[0]:
-            used: dict[str, str] = {}
             try:
                 records, _ = receipt_log.read(self._file.sidecar.receipts)
             except StorageError:
                 records = []
-            dated = [record for record in records if receipts.well_formed(record)]
-            for record in dated:
-                if record.get("op") == "recall":
-                    for note in record.get("notes", []):
-                        if isinstance(note_id := note.get("id"), str):
-                            used[note_id] = max(used.get(note_id, ""), record["at"])
-            # An import brings notes whose use was recorded only as far back as its receipts.
-            self._usage = (stamp, used, receipts.coverage(dated))
+            self._usage = (stamp, *receipts.usage(records))
         return self._usage
 
     def _record(self, receipt: Receipt) -> None:

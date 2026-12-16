@@ -26,7 +26,9 @@ from memoket_kite.agent.storage import DamagedMemory, receipt_log, receipts
 from memoket_kite.agent.storage import database as sql
 from memoket_kite.agent.storage.accounts import index as access_index
 from memoket_kite.agent.storage.accounts.rows import DamagedAccess, MigrationError
-from memoket_kite.agent.storage.erasure.salt import SALT_BYTES, read_salt, salt_problem
+from memoket_kite.agent.storage.dates import utc_stamp
+from memoket_kite.agent.storage.erasure import retention
+from memoket_kite.agent.storage.erasure.salt import SALT_BYTES, read_salt, salt_key, salt_problem
 from memoket_kite.agent.storage.files import SNAPSHOT_NAME
 from memoket_kite.agent.storage.maintenance import archive, backups
 from memoket_kite.agent.storage.maintenance.archive import NOTES_FILE, POLICY_FILE, SALT_FILE
@@ -112,7 +114,7 @@ def repair_memory(
                 "problem": problem,
                 "restored": {
                     "snapshot": version.name,
-                    "taken": taken.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    "taken": utc_stamp(taken),
                     "notes": len(xml_snapshot(restored_root).notes),
                 },
             }
@@ -122,19 +124,55 @@ def repair_memory(
             put = _put_back_salt(file, root, clock)
             if put is not None:
                 report["salt"] = put
+            retention.finish_prune(file)
         if removed := secret_names.repair(file):
             report["removed_secrets"] = removed
         if drop_fingerprints and "salt" not in report:
             report |= _drop_fingerprints(file)
-        if root is not None and not file.sidecar.holds_current(data):
-            try:
-                with sql.connection(file.path) as db:
-                    file.sidecar.keep_version(db)
-            except (OSError, StorageError) as error:
-                raise StorageError(
-                    f"could not keep a current snapshot of {file.path}: {error}"
-                ) from error
+        elif root is not None and salt_problem(root, own, file.sidecar.directory / "salt") is None:
+            report |= retention.prune(file, root, clock(), own, repairing=True)
+        if root is not None:
+            if report.get("erased") or report.get("dropped") or report.get("pruned"):
+                data = file.sidecar.xml_bytes()
+            if not file.sidecar.holds_current(data):
+                try:
+                    with sql.connection(file.path) as db:
+                        file.sidecar.keep_version(db)
+                except (OSError, StorageError) as error:
+                    raise StorageError(
+                        f"could not keep a current snapshot of {file.path}: {error}"
+                    ) from error
     return report
+
+
+def prune_fingerprints(
+    memory: str | os.PathLike[str] | None = None,
+    home: str | os.PathLike[str] | None = None,
+    *,
+    every_days: int | None = None,
+    clock: Clock = _utc_now,
+) -> dict[str, object]:
+    """Prune eligible fingerprints when the requested interval has elapsed."""
+    if every_days is not None and (type(every_days) is not int or every_days < 1):
+        raise StorageError("the pruning interval must be a positive number of days")
+    file = open_file(memory, home)
+    with file.locked():
+        if (pending := file.sidecar.pending_import()) is not None:
+            raise StorageError(file.sidecar.pending_message(pending))
+        file.sidecar.remove_staged()
+        data, root, problem = backups.inspect(file)
+        if problem and (data is not None or file.sidecar.versions()):
+            raise StorageError(f"{problem}. {file.sidecar.repair_hint()}")
+        if root is not None:
+            retention.finish_prune(file)
+        now = clock()
+        if every_days and not retention.due(file, now, every_days):
+            return {"pruned": 0, "deferred": 0, "skipped": True}
+        path = file.sidecar.directory / "salt"
+        salt = read_salt(path)
+        if root is not None and (issue := salt_problem(root, salt, path)) is not None:
+            raise StorageError(f"{issue}. Run {file.sidecar.repair_command}")
+        return retention.prune(file, root, now, salt) | {"skipped": False}
 
 
 def export_memory(
@@ -171,6 +209,7 @@ def export_memory(
                 f"KITE keeps, run: {file.sidecar.repair_command}. Add --drop-fingerprints if the salt "
                 "was lost"
             )
+        retention.finish_prune(file)
         packed, manifest = archive.bundle(file, data, root, salt, home, clock)
     archive.publish(out, packed)
     return {
@@ -186,7 +225,7 @@ def export_notes(
     memory: str | os.PathLike[str] | None = None,
     home: str | os.PathLike[str] | None = None,
 ) -> dict[str, object]:
-    """Write all live notes to a private JSON lines file."""
+    """Write all retained revisions as private JSON lines, including expired and superseded notes."""
     file = open_file(memory, home)
     out = archive.new_file(target)
     with file.locked():
@@ -247,7 +286,10 @@ def import_memory(
         sql.check_folder(file.path)
         pending = file.sidecar.pending_import()
         report["resumed"] = pending is not None
-        logs = sorted((name for name in files if archive.LOG_NAME.fullmatch(name)), key=_log_order)
+        logs = [files.get(log.name, b"") for log in receipt_log.archives(file.sidecar.receipts)]
+        if "receipts.rotating.jsonl" in files:
+            logs.append(files["receipts.rotating.jsonl"])
+        logs.append(files.get("receipts.jsonl", b""))
         back = pending is not None and pending["rollback_archive"] == digest
         if pending is not None and not back and pending["archive"] != digest:
             how = file.sidecar.pending_message(pending)
@@ -263,7 +305,8 @@ def import_memory(
             if salt_problem(root, read_salt(here_salt), here_salt) is not None:
                 _install_salt(file, root, salt, clock=clock)
             file.migrate()
-            merged = receipt_log.merge(file.sidecar.receipts, [files[name] for name in logs])
+            at = utc_stamp(clock())
+            merged = receipt_log.merge(file.sidecar.receipts, logs, unchanged_at=at)
             try:
                 file.finish_erase()
             except StorageError as error:
@@ -291,8 +334,18 @@ def import_memory(
                 )
         file.sidecar.remove_staged()
         if pending is None:
+            forgotten = root.find("forgotten")
+            incoming_key = forgotten.get("key") if forgotten is not None else None
             pending = backups.set_aside(
-                file, origin, digest, home, accepted=accepted, replace=replace, clock=clock
+                file,
+                origin,
+                digest,
+                home,
+                incoming=snapshot,
+                incoming_key=salt_key(salt) if salt else incoming_key,
+                accepted=accepted,
+                replace=replace,
+                clock=clock,
             )
         if pending["replaces"]:
             read = [origin, pending["source"]]
@@ -305,12 +358,12 @@ def import_memory(
         how = file.sidecar.pending_message(pending)
         try:
             # Record the coverage boundary before readers can see imported notes.
-            since = receipts.logs_coverage([files[name] for name in logs])
+            since = receipts.logs_coverage(logs)
             key = "rollback_receipt_at" if back else "receipt_at"
             retry = report["resumed"] and key in pending
             if key not in pending:
                 # A resumed undo needs its own stable receipt timestamp.
-                pending[key] = clock().astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                pending[key] = utc_stamp(clock())
                 file.sidecar.begin_import(pending)
             receipt = _import_receipt(str(pending[key]), since)
             receipt_log.append_record(file.sidecar.receipts, receipt, once=bool(retry))
@@ -321,7 +374,7 @@ def import_memory(
         _install_salt(file, root, salt)
         unerased = file.install(data)
         try:
-            merged = receipt_log.merge(file.sidecar.receipts, [files[name] for name in logs])
+            merged = receipt_log.merge(file.sidecar.receipts, logs)
         except StorageError as error:
             raise StorageError(
                 f"the memory was imported, but {error}. {how[0].upper()}{how[1:]}"
@@ -354,14 +407,6 @@ def _install_salt(
 def _import_receipt(at: str, since: str | None) -> dict[str, object]:
     """Record the start of the imported receipt history."""
     return receipts.Receipt("import", "user", None).as_record(at) | {"since": min(since or at, at)}
-
-
-def _log_order(name: str) -> tuple[int, int]:
-    """Archives oldest first, then a log set aside for rotation, then the live log."""
-    middle = name[len("receipts.") : -len(".jsonl")]
-    if middle.isdigit():
-        return 0, -int(middle)
-    return (1, 0) if middle == "rotating" else (2, 0)
 
 
 def _holds(file: MemoryFile, root: ET.Element) -> bool:

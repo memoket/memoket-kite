@@ -13,7 +13,7 @@ from memoket_kite.agent.mcp import create_server
 from memoket_kite.agent.notes import MAX_IDS
 from memoket_kite.agent.storage import receipt_log, receipts
 
-from .helpers import answer_with, fail_grant_save, read_receipts
+from .helpers import answer_with, fail_grant_save, read_receipts, remember_id
 from .helpers import anyio_backend as anyio_backend
 from .helpers import backend as backend
 
@@ -795,3 +795,80 @@ async def test_declining_a_mixed_batch_preserves_earlier_approval(open_as, other
         assert await _request(client, [local, pay]) == {"granted": False}
         assert await _request(client, [local]) == approved
         assert len(questions) == 2 and "1 note (salary)" in questions[1].message
+
+
+@pytest.fixture
+def mixed_hold(open_as, write_policy):
+    text = "Check the schedule."
+    first = open_as("cursor")
+    key = remember_id(first, text, source="file:calendar")
+    assert remember_id(open_as("zed"), text, source=VISIT) == key
+    solo = remember_id(first, VISIT)
+    write_policy(
+        {
+            "rules": {
+                "read": [
+                    {"id": "ask-health", "if": {"class": "health"}, "then": "ask"},
+                    {"id": "ask-rest", "if": {"agent": "codex"}, "then": "ask"},
+                ]
+            }
+        }
+    )
+    return key, solo
+
+
+@pytest.mark.parametrize("mode", ["auto", "legacy"])
+async def test_mixed_hold_includes_all_classes_but_only_approves_the_revision(
+    open_as, mixed_hold, mode
+):
+    key, solo = mixed_hold
+    questions = []
+    async with _client(open_as(), questions, "once", mode=mode) as client:
+        result = await _request(client, [key])
+        assert result["granted"]
+        (question,) = questions
+        assert all(
+            word in question.message
+            for word in (
+                "codex",
+                "1 note",
+                "health",
+                "demo",
+                "only the requested notes",
+            )
+        )
+        assert not any(text in question.message for text in (VISIT, "file:calendar"))
+        assert set(_options(question)) == {"once", "no"}
+        assert len((await _call(client, "history", note_id=key))["notes"][0]["sources"]) == 2
+        assert (await _call(client, "history", note_id=solo))["notes"][0]["held"] == "ask"
+
+
+@pytest.mark.parametrize("first", [0, 1])
+async def test_refusal_covers_a_class_held_by_one_contributor(open_as, mixed_hold, first):
+    questions = []
+    async with _client(open_as(), questions, "no") as client:
+        assert not (await _request(client, [mixed_hold[first]]))["granted"]
+        denied = await _request(client, [mixed_hold[1 - first]])
+        assert "declined earlier" in denied["how"]
+        assert len(questions) == 1
+
+
+async def test_ambiguous_reply_cannot_release_any_requested_note(open_as, home):
+    ids = _ids(open_as("cursor"), VISIT, PAY)
+    reader = open_as()
+    async with Client(create_server(reader), elicitation_callback=_manual_reply) as client:
+        await client.list_tools()
+        args = {"ids": ids, "reason": REASON}
+        question = await client.session.call_tool("request_access", args, allow_input_required=True)
+        result = await client.call_tool(
+            "request_access",
+            args,
+            request_state=question.request_state,
+            input_responses={
+                "permission": types.ElicitResult(action="accept", content={"answer": "always"}),
+                "salary": types.ElicitResult(action="decline"),
+            },
+        )
+        assert VISIT not in result.model_dump_json() and PAY not in result.model_dump_json()
+        assert all(row["held"] == "ask" for row in (await _call(client, "overview"))["notes"])
+    assert not grants.load(home)

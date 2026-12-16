@@ -6071,6 +6071,7 @@ function sharedMemoryOp(tool) {
   switch (tool) {
     case "mcp__kite_memory__request_access":
     case "mcp__kite_memory__recall":
+    case "mcp__kite_memory__history":
     case "mcp__kite_memory__overview":
       return "read";
     case "mcp__kite_memory__remember":

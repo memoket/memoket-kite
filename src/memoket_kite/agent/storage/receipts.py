@@ -4,14 +4,19 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import re
 from collections import Counter
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 from functools import lru_cache
 
-from memoket_kite.agent.storage.notes.records import NAME
+from memoket_kite.agent.storage.dates import utc_stamp, valid_stamp
+from memoket_kite.agent.storage.notes.records import NAME, Note
+from memoket_kite.errors import ConfigurationError
 
+UNUSED_DAYS = 90
 OPS = (
     "remember",
     "recall",
@@ -24,13 +29,28 @@ OPS = (
     "grant",
     "revoke",
     "request_access",
+    "history",
+    "extend",
+    "prune",
 )
 ACTIONS = ("share", "summary", "store", "existing")
-_STAMP = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
 # Note ids, agent names, rule ids and project ids all have this form.
-_LISTS = ("forgot", "moved")
-_COUNTS = ("withheld", "refused")
-_FIELDS = {"at", "agent", "op", "project", "crossing", "notes", *_LISTS, *_COUNTS, "rules", "since"}
+_LISTS = ("forgot", "moved", "superseded", "merged", "withdrawn", "extended")
+_COUNTS = ("withheld", "refused", "expired", "pruned", "deferred")
+_FIELDS = {
+    "at",
+    "agent",
+    "op",
+    "project",
+    "crossing",
+    "notes",
+    *_LISTS,
+    *_COUNTS,
+    "rules",
+    "since",
+    "run",
+    "coverage",
+}
 _GRANT_FIELDS = {"grant", "classes", "how"}
 _GRANT_ID = re.compile(r"g-[0-9a-f]{12}")
 _CLASS = re.compile(r"[a-z][a-z0-9_-]{0,31}")
@@ -51,6 +71,13 @@ class Receipt:
     notes: list[dict[str, str]] = field(default_factory=list)
     forgot: list[str] = field(default_factory=list)
     moved: list[str] = field(default_factory=list)
+    superseded: list[str] = field(default_factory=list)
+    merged: list[str] = field(default_factory=list)
+    withdrawn: list[str] = field(default_factory=list)
+    extended: list[str] = field(default_factory=list)
+    expired: int = 0
+    pruned: int = 0
+    deferred: int = 0
     withheld: int = 0
     refused: int = 0
     rules: Counter[str] = field(default_factory=Counter)
@@ -83,8 +110,11 @@ class Receipt:
         }
         if self.crossing:
             record["crossing"] = True
-        if self.moved:
-            record["moved"] = self.moved
+        for key in ("moved", "superseded", "merged", "withdrawn", "extended", "expired"):
+            if value := getattr(self, key):
+                record[key] = value
+        if self.op == "prune":
+            record.update(pruned=self.pruned, deferred=self.deferred)
         if self.op in ("grant", "revoke"):
             record.update(classes=list(self.classes), how=self.how, grant=self.grant)
         return record | {
@@ -96,12 +126,12 @@ class Receipt:
         }
 
 
-def well_formed(record: object) -> bool:
-    """Whether a record is a receipt: only receipt fields, each of its type and form.
+def encode_record(record: dict) -> bytes:
+    return (json.dumps(record, separators=(",", ":")) + "\n").encode("utf-8")
 
-    A receipt holds a time, names, ids, policy outcomes and counts. Readers skip any other
-    record, and an import never copies one, so no other text reaches the logs that way.
-    """
+
+def well_formed(record: object) -> bool:
+    """Accept only text-free receipt fields and valid policy outcomes."""
     if type(record) is not dict:
         return False
     op = record.get("op")
@@ -120,6 +150,14 @@ def well_formed(record: object) -> bool:
             allow_empty=op == "grant" and record.get("how") == "once",
         ):
             return False
+    if "coverage" in record and not valid_stamp(record["coverage"]):
+        return False
+    if "run" in record and (
+        op != "prune"
+        or type(record["run"]) is not str
+        or not re.fullmatch(r"[0-9a-f]{32}", record["run"])
+    ):
+        return False
     if ("since" in record) != (op == "import") or (
         "since" in record and not valid_stamp(record["since"])
     ):
@@ -187,10 +225,6 @@ def _named(value: str) -> bool:
     return NAME.fullmatch(value) is not None
 
 
-def valid_stamp(value: object) -> bool:
-    return type(value) is str and _STAMP.fullmatch(value) is not None
-
-
 def valid_digest(value: object) -> bool:
     return isinstance(value, str) and _SHA256.fullmatch(value) is not None
 
@@ -199,41 +233,87 @@ def valid_count(value: object) -> bool:
     return type(value) is int and value >= 0
 
 
-def parse_record(line: bytes) -> dict[str, object] | None:
+def decode_line(line: bytes) -> object:
     try:
-        record = json.loads(line)
+        return json.loads(line)
     except (ValueError, RecursionError):
         return None
+
+
+def parse_record(line: bytes) -> dict[str, object] | None:
+    record = decode_line(line)
     return record if well_formed(record) else None
 
 
-def coverage(records: Iterable[object]) -> str | None:
-    """How far back the use of a memory's notes is recorded, by its receipts, or None.
+class Records(list[dict[str, object]]):
+    """Receipts from one generation, including reads before the last gap."""
 
-    That is the oldest receipt, unless an import brought the notes: then it is no earlier
-    than how far back the receipts of the newest import reached.
-    """
-    dated = [record for record in records if well_formed(record)]
-    if not dated:
-        return None
-    since = min(str(record["at"]) for record in dated)
-    imports = [record for record in dated if record["op"] == "import"]
-    if imports:
-        since = max(since, str(max(imports, key=_at)["since"]))
-    return since
+    def __init__(self) -> None:
+        super().__init__()
+        self.continuous_from = 0
+        self.problems: list[str] = []
+
+
+def usage(records: Iterable[object]) -> tuple[dict[str, str], str | None]:
+    """Last known disclosures and the start of continuous coverage."""
+    used: dict[str, str] = {}
+    floor = coverage(records, used=used)
+    return used, floor
+
+
+def coverage(records: Iterable[object], *, used: dict[str, str] | None = None) -> str | None:
+    """A gap limits evidence of inactivity but does not undo known reads."""
+    start = records.continuous_from if isinstance(records, Records) else 0
+    oldest = None
+    installed = ("", "")
+    floor = ""
+    for index, record in enumerate(records):
+        if not well_formed(record):
+            oldest = None
+            continue
+        at = record["at"]
+        if record["op"] in ("recall", "history"):
+            # An anonymous disclosure counts in the CLI totals but cannot prove inactivity.
+            anonymous = False
+            for row in record.get("notes", ()):
+                if "id" not in row:
+                    anonymous = True
+                elif used is not None and row.get("action", "share") in ("share", "summary"):
+                    key = row["id"]
+                    used[key] = max(used.get(key, ""), at)
+            if anonymous:
+                oldest = None
+                continue
+        if index < start:
+            continue
+        oldest = min(oldest or at, at)
+        floor = max(floor, record.get("coverage", ""))
+        if record["op"] == "import":
+            installed = max(installed, (at, record["since"]))
+    return max(oldest, installed[1], floor) if oldest else None
 
 
 def logs_coverage(logs: Sequence[bytes]) -> str | None:
-    """`coverage` of the receipts in `logs`, as an export carries them."""
-    return coverage(
-        record
-        for data in logs
-        for line in io.BytesIO(data)
-        if len(line) >= SHORTEST
-        and line.endswith(b"\n")
-        and (record := parse_record(line)) is not None
-    )
+    """Coverage of an export in slot order, with empty bytes for a missing log."""
+
+    def records() -> Iterable[object]:
+        for data in logs:
+            if not data:
+                yield None
+            for line in io.BytesIO(data):
+                yield decode_line(line) if len(line) >= SHORTEST and line.endswith(b"\n") else None
+
+    return coverage(records())
 
 
-def _at(record: dict) -> str:
-    return str(record["at"])
+def unused_before(now: datetime, since: str | None) -> str | None:
+    """Only flag inactivity when receipts cover the entire configured interval."""
+    raw = os.environ.get("KITE_UNUSED_DAYS", str(UNUSED_DAYS))
+    if not re.fullmatch(r"[0-9]{1,6}", raw) or not 1 <= int(raw) <= 365000:
+        raise ConfigurationError("KITE_UNUSED_DAYS must be a whole number from 1 to 365000")
+    before = utc_stamp(now - timedelta(days=int(raw)))
+    return before if since is not None and since <= before else None
+
+
+def unused(note: Note, used: dict[str, str], before: str | None) -> bool:
+    return before is not None and note.at < before and used.get(note.id, "") < before

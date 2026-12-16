@@ -1,54 +1,29 @@
-"""How the shared memory stays tidy over months: repeats, review, moved projects and logs."""
+"""Review, duplicate detection and memory checks."""
 
 from __future__ import annotations
 
 import gc
 import json
-import os
 import sqlite3
 import sys
 import weakref
 from contextlib import closing
-from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
 
 from memoket_kite import StorageError
-from memoket_kite.agent import PERSON, AgentMemory, Caller, NoteError, NoteInput
+from memoket_kite.agent import PERSON, NoteError, NoteInput
 from memoket_kite.agent.operations.recall import REVIEW_SHOWN
 from memoket_kite.agent.storage import receipt_log
 from memoket_kite.agent.storage.maintenance.health import check_memory
 from memoket_kite.agent.storage.notes.codebook import FORMAT
-from memoket_kite.agent.storage.receipts import Receipt
 
-from .helpers import hold_health_notes, join_children
-
-
-class Clock:
-    def __init__(self) -> None:
-        self.now = datetime(2026, 1, 5, 9, 0, tzinfo=timezone.utc)
-
-    def __call__(self) -> datetime:
-        self.now += timedelta(seconds=1)
-        return self.now
-
-    def advance(self, days: int) -> None:
-        self.now += timedelta(days=days)
-
-
-@pytest.fixture
-def clock() -> Clock:
-    return Clock()
-
-
-@pytest.fixture
-def memory_as(memory_file, home, demo, clock):
-    def make(agent: str = "codex", project=demo, caller=None) -> AgentMemory:
-        who = caller or Caller.agent(agent)
-        return AgentMemory(memory_file, caller=who, project=project, home=home, clock=clock)
-
-    return make
+from .helpers import (
+    hold_health_notes,
+    note_ids,
+    remember_id,
+)
 
 
 def _one(result: dict) -> dict:
@@ -62,12 +37,17 @@ def test_an_agent_repeating_a_note_it_can_read_gets_the_existing_id(memory_as):
     assert again == {"index": 0, "id": first["id"], "existing": True}
 
 
-def test_a_repeat_with_another_source_is_kept_and_points_at_the_earlier_note(memory_as):
+def test_repeat_with_another_source_merges(memory_as):
     first = _one(memory_as("claude-code").remember([NoteInput("Releases ship on Thursdays.")]))
     again = _one(
         memory_as("codex").remember([NoteInput("Releases ship on Thursdays.", source="file:x.md")])
     )
-    assert "existing" not in again and again["similar"] == [first["id"]]
+    assert again == {"index": 0, "id": first["id"], "existing": True}
+    (row,) = memory_as().recall("thursdays")["notes"]
+    assert row["sources"] == [
+        {"by": "claude-code", "at": "2026-01-05T09:00:01Z"},
+        {"by": "codex", "at": "2026-01-05T09:00:02Z", "source": "file:x.md"},
+    ]
 
 
 def test_a_held_note_by_another_writer_is_never_matched_or_named(memory_as):
@@ -145,6 +125,44 @@ def test_unused_review_requires_ninety_days_of_receipts(memory_as, clock):
     assert found["notes"] == [] and found["usage_since"] is not None
 
 
+@pytest.mark.parametrize("damage", ["live", "middle", "tail", "archive", "notes", "time"])
+def test_unused_requires_continuous_receipts(memory_as, clock, monkeypatch, damage):
+    memory = memory_as()
+    note = remember_id(memory, "The amber lamp is offline.")
+    clock.advance(99)
+    path = memory.receipts_path
+    archive = receipt_log.archives(path)[-1]
+    if damage in ("live", "middle", "archive"):
+        monkeypatch.setattr(receipt_log, "ROTATE_BYTES", 1)
+    assert note_ids(memory.recall("amber")) == [note]
+    if damage in ("middle", "archive"):
+        memory.overview()
+    if damage in ("live", "middle"):
+        (path if damage == "live" else archive).unlink()
+    elif damage in ("tail", "archive"):
+        target = path if damage == "tail" else archive
+        target.write_bytes(target.read_bytes()[:-4])
+    else:
+        first, last = path.read_bytes().splitlines()
+        record = json.loads(last)
+        if damage == "notes":
+            record["notes"] = "broken"
+        else:
+            record["at"] = "2025-31-99T99:99:99Z"
+        path.write_bytes(first + b"\n" + json.dumps(record).encode() + b"\n")
+
+    clock.advance(1)
+    checked = check_memory(memory.path, clock=clock)
+    assert checked["unused"] == []
+    if damage in ("tail", "archive"):
+        assert checked["incomplete_receipt"]
+    assert memory.review()["notes"] == []
+    assert "review" not in memory_as().overview()
+    assert check_memory(memory.path, clock=clock)["unused"] == []
+    clock.advance(91)
+    assert check_memory(memory.path, clock=clock)["unused"] == [note]
+
+
 def test_overview_shows_at_most_five_review_rows_but_counts_all(memory_as, clock):
     memory = memory_as()
     for number in range(REVIEW_SHOWN + 2):
@@ -211,106 +229,6 @@ def test_schema_versions_control_upgrades(memory_as, memory_file, exported_xml):
         memory_as("claude-code").recall("beacon")
 
 
-def test_receipt_logs_rotate_and_keep_three_archives(tmp_path):
-    path = tmp_path / "receipts.jsonl"
-    for number in range(40):
-        receipt_log.append_record(path, {"n": number, "pad": "x" * 80}, rotate_at=1000)
-    logs = [*receipt_log.archives(path), path]
-    assert all(log.exists() for log in logs)
-    assert not path.with_name("receipts.4.jsonl").exists()
-    records, incomplete = receipt_log.read(path)
-    numbers = [record["n"] for record in records]
-    assert numbers == sorted(numbers) and numbers[-1] == 39 and not incomplete
-    assert sum(log.stat().st_size for log in logs) <= 4 * 1000
-
-
-def test_a_rotation_keeps_complete_lines_only(tmp_path):
-    path = tmp_path / "receipts.jsonl"
-    receipt_log.append_record(path, {"n": 0, "pad": "x" * 600}, rotate_at=1000)
-    with open(path, "ab") as log:
-        log.write(b'{"n": "half')
-    receipt_log.append_record(path, {"n": 1, "pad": "x" * 600}, rotate_at=1000)
-    records, incomplete = receipt_log.read(path)
-    assert [record["n"] for record in records] == [0, 1] and not incomplete
-
-
-def _append_many(path, first, count):
-    for number in range(first, first + count):
-        receipt_log.append_record(path, {"n": number}, rotate_at=64)
-
-
-def test_writers_in_several_processes_keep_every_receipt_the_logs_can_hold(tmp_path):
-    import multiprocessing
-
-    path = tmp_path / "receipts.jsonl"
-    workers = [
-        multiprocessing.get_context("spawn").Process(target=_append_many, args=(path, 100 * k, 40))
-        for k in range(4)
-    ]
-    for worker in workers:
-        worker.start()
-    join_children(workers, timeout=60)
-    records, incomplete = receipt_log.read(path)
-    numbers = [record["n"] for record in records]
-    assert not incomplete and len(numbers) == len(set(numbers))
-    for k in range(4):
-        mine = [n for n in numbers if 100 * k <= n < 100 * k + 40]
-        assert mine == sorted(mine)
-    assert numbers[-1] % 100 == 39
-
-
-def test_a_rotation_interrupted_midway_is_finished_by_the_next_writer(tmp_path, monkeypatch):
-    path = tmp_path / "receipts.jsonl"
-    for number in range(6):
-        receipt_log.append_record(path, {"n": number}, rotate_at=24)
-    real = receipt_log._promote
-    calls = []
-
-    def crash_once(log):
-        calls.append(log)
-        if len(calls) == 2:  # the first call only checks for leftovers
-            raise OSError("disk went away")
-        real(log)
-
-    monkeypatch.setattr(receipt_log, "_promote", crash_once)
-    with pytest.raises(StorageError):
-        receipt_log.append_record(path, {"n": 6}, rotate_at=24)
-    assert [r["n"] for r in receipt_log.read(path)[0]] == [0, 1, 2, 3, 4, 5]
-    monkeypatch.setattr(receipt_log, "_promote", real)
-    receipt_log.append_record(path, {"n": 7}, rotate_at=24)
-    control = tmp_path / "control.jsonl"
-    for number in [0, 1, 2, 3, 4, 5, 7]:
-        receipt_log.append_record(control, {"n": number}, rotate_at=24)
-    assert receipt_log.read(path)[0] == receipt_log.read(control)[0]
-
-
-@pytest.mark.parametrize("rotations, scans, expected", [(1, 2, [1, 2, 3, 4]), (3, 4, [3, 4, 5, 6])])
-def test_reader_retries_rotation_before_using_the_lock(
-    tmp_path, monkeypatch, rotations, scans, expected
-):
-    path = tmp_path / "receipts.jsonl"
-    for number in range(4):
-        receipt_log.append_record(path, {"n": number}, rotate_at=8)
-    read_all = receipt_log._read_all
-    attempts = 0
-
-    def rotate(log):
-        nonlocal attempts
-        attempts += 1
-        result = read_all(log)
-        if attempts <= rotations:
-            receipt_log.append_record(path, {"n": 3 + attempts}, rotate_at=8)
-        return result
-
-    monkeypatch.setattr(receipt_log, "_read_all", rotate)
-    records, incomplete = receipt_log.read(path)
-    assert attempts == scans
-    assert not incomplete
-    assert [record["n"] for record in records] == expected
-    for slot, number in zip(receipt_log.archives(path), expected[:-1], strict=True):
-        assert slot.read_bytes() == b'{"n":%d}\n' % number
-
-
 def test_check_reports_sizes_and_finds_nothing_wrong_in_a_fresh_memory(memory_as, memory_file):
     memory = memory_as()
     note = _one(memory.remember([NoteInput("Beacon uses port 7070.")]))["id"]
@@ -351,40 +269,16 @@ def test_check_of_a_missing_memory_reports_no_notes(tmp_path):
     assert report["exists"] is False and report["problems"] == []
 
 
-def test_a_receipt_records_moved_ids_only_when_something_moved():
-    receipt = Receipt("recall", "codex", None)
-    at = "2026-01-01T00:00:00Z"
-    assert "moved" not in receipt.as_record(at)
-    receipt.moved.append("m20260101F1")
-    assert receipt.as_record(at)["moved"] == ["m20260101F1"]
-
-
-def test_a_rotation_that_cannot_rename_the_live_log_keeps_every_archive(tmp_path, monkeypatch):
-    path = tmp_path / "receipts.jsonl"
-    for number in range(12):
-        receipt_log.append_record(path, {"n": number}, rotate_at=24)
-    before = {log.name: log.read_bytes() for log in receipt_log.archives(path)}
-    real_replace = os.replace
-
-    def refuse_live(source, target):
-        if str(source) == str(path):
-            error = PermissionError("in use")
-            error.winerror = 32
-            raise error
-        real_replace(source, target)
-
-    monkeypatch.setattr(receipt_log.os, "replace", refuse_live)
-    for number in range(12, 15):
-        receipt_log.append_record(path, {"n": number}, rotate_at=24)
-    assert {log.name: log.read_bytes() for log in receipt_log.archives(path)} == before
-    assert [r["n"] for r in receipt_log.read(path)[0]][-3:] == [12, 13, 14]
-
-
 def test_another_writers_note_with_a_differently_spelled_source_is_kept(memory_as):
     text = "Build docs before release."
     first = _one(memory_as("claude-code").remember([NoteInput(text, source="file:docs/a-b.md")]))
     again = _one(memory_as("codex").remember([NoteInput(text, source="file:docs/a/b.md")]))
-    assert "existing" not in again and again["similar"] == [first["id"]]
+    assert again == {"index": 0, "id": first["id"], "existing": True}
+    (row,) = memory_as().recall("release")["notes"]
+    assert [source["source"] for source in row["sources"]] == [
+        "file:docs/a-b.md",
+        "file:docs/a/b.md",
+    ]
 
 
 def test_review_across_projects_never_pairs_notes_of_two_projects(memory_as, other):

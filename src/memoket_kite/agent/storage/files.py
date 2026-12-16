@@ -30,6 +30,7 @@ from memoket_kite._durable import (
 from memoket_kite.agent.hosts.shell import command_line, repair_command
 from memoket_kite.agent.storage import DamagedMemory, receipt_log, receipts, schema
 from memoket_kite.agent.storage import database as sql
+from memoket_kite.agent.storage.dates import valid_stamp
 from memoket_kite.agent.storage.erasure.salt import fingerprinted, read_salt, salt_problem
 from memoket_kite.agent.storage.notes.codebook import read_legacy, to_bytes
 from memoket_kite.agent.storage.notes.rows import render_codebook
@@ -450,7 +451,7 @@ def _pending_record(record: object) -> bool:
         and isinstance(record.get("source"), str)
         and receipts.valid_digest(record.get("archive"))
         and all(
-            key not in record or receipts.valid_stamp(record[key])
+            key not in record or valid_stamp(record[key])
             for key in ("receipt_at", "rollback_receipt_at")
         )
         and isinstance(record.get("replaces"), bool)

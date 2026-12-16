@@ -106,6 +106,9 @@ def detect(checked: Sequence[tuple[int, ScreenedNote]], rejected: Sequence[str])
                 previous = max(previous, end)
             parts.append((name, text[previous:]))
         parts.extend(("replaces", note_id) for note_id in draft.replaces)
+        parts.extend(("supersedes", note_id) for note_id in draft.supersedes)
+        if draft.valid_until:
+            parts.append(("valid_until", draft.valid_until))
 
     copies = {}
     for index, parts in residual.items():

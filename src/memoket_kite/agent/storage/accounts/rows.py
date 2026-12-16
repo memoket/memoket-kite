@@ -6,10 +6,11 @@ import json
 import re
 import sqlite3
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import timedelta
 from pathlib import Path
 
-from memoket_kite.agent.storage import DamagedMemory, database, receipts
+from memoket_kite.agent.storage import DamagedMemory, database
+from memoket_kite.agent.storage.dates import parse_stamp, utc_stamp, valid_stamp
 from memoket_kite.agent.storage.notes.records import NAME, Note
 from memoket_kite.agent.storage.receipts import Receipt, valid_grant
 from memoket_kite.errors import ConfigurationError, StorageError
@@ -25,7 +26,6 @@ class MigrationError(StorageError):
     """A legacy index cannot be applied to this memory."""
 
 
-_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 LIFETIME = timedelta(days=182)
 _FIELDS = {"id", "agent", "classes", "project", "projectName", "granted", "expires", "how"}
 
@@ -64,14 +64,6 @@ class Grant:
         }
 
 
-def parse_time(value: str) -> datetime:
-    # strptime accepts missing zeroes, but grant dates must sort chronologically as text.
-    parsed = datetime.strptime(value, _FORMAT)
-    if parsed.strftime(_FORMAT) != value:
-        raise ValueError
-    return parsed
-
-
 def decode_grants(rows: list[dict]) -> list[Grant]:
     """Reject the entire index if any entry is invalid or ambiguous."""
     found = {}
@@ -83,13 +75,12 @@ def decode_grants(rows: list[dict]) -> list[Grant]:
             or not re.fullmatch(r"[0-9a-f]{12}", row["project"])
             or not isinstance(row["projectName"], str)
             or not row["projectName"]
-            or not isinstance(row["granted"], str)
             or row["how"] not in ("cli", "ask")
         ):
             raise ValueError
         row["projectName"].encode("utf-8")
-        granted = parse_time(row["granted"])
-        if (granted + LIFETIME).strftime(_FORMAT) != row["expires"]:
+        granted = parse_stamp(row["granted"])
+        if granted is None or utc_stamp(granted + LIFETIME) != row["expires"]:
             raise ValueError
         found[row["id"]] = Grant(
             row["id"],
@@ -146,11 +137,10 @@ def decode_secret_names(rows: list[dict]) -> list[SecretName]:
         if (
             not re.fullmatch(r"[a-f0-9]{24}", entry.memory)
             or not NAME.fullmatch(entry.note)
-            or not receipts.valid_stamp(entry.created)
+            or not valid_stamp(entry.created)
             or pair in seen
         ):
             raise ValueError
-        datetime.strptime(entry.created, "%Y-%m-%dT%H:%M:%SZ")
         entries.append(entry)
         seen.add(pair)
     return entries

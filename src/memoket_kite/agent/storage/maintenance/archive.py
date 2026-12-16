@@ -21,6 +21,7 @@ from pathlib import Path
 from memoket_kite import __version__, _platform
 from memoket_kite._durable import fsync_directory, remove_file
 from memoket_kite.agent.storage import receipt_log, receipts
+from memoket_kite.agent.storage.dates import utc_stamp, valid_stamp
 from memoket_kite.agent.storage.erasure.fingerprint import VERSION
 from memoket_kite.agent.storage.notes.codebook import (
     FORMAT,
@@ -54,7 +55,6 @@ _MEMBERS = len(_LIMITS) + receipt_log.KEEP + 2
 # Tags and attributes can take far more memory than the compressed XML.
 _MARKS = 1 << 22
 _MARKS_PER_BYTE = 8
-_TIME = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
 _KITE_VERSION = re.compile(r"[0-9A-Za-z][0-9A-Za-z.+!_-]{0,63}")
 _POLICY_PARTS = (
     ("classes", lambda rules: rules["classes"]),
@@ -97,7 +97,7 @@ def bundle(
         "memory_format": int(root.get("format", "1")),
         "fingerprints": VERSION,
         "kite": __version__,
-        "created": created.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "created": utc_stamp(created),
         "notes": len(snapshot.notes),
         "tombstones": len(snapshot.tombstones),
         "policy": fingerprint,
@@ -271,7 +271,7 @@ def _check_manifest(manifest: object, source: Path) -> dict[str, dict]:
         or bundle != BUNDLE
         or not receipts.valid_count(written)
         or not all(receipts.valid_count(manifest.get(key)) for key in ("notes", "tombstones"))
-        or not _matches(_TIME, manifest.get("created"))
+        or not valid_stamp(manifest.get("created"))
         or not _matches(_KITE_VERSION, manifest.get("kite"))
         or (policy is not None and not receipts.valid_digest(policy))
         or not isinstance(files, dict)

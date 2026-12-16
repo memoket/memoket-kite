@@ -16,6 +16,8 @@ from memoket_kite._durable import list_managed, place, read_regular
 from memoket_kite.agent.storage import DamagedMemory
 from memoket_kite.agent.storage import database as sql
 from memoket_kite.agent.storage.accounts.rows import DamagedAccess, MigrationError
+from memoket_kite.agent.storage.dates import utc_stamp
+from memoket_kite.agent.storage.erasure import retention
 from memoket_kite.agent.storage.erasure.salt import read_salt, salt_problem
 from memoket_kite.agent.storage.files import DAMAGED, KEPT_COPY, REPLACED
 from memoket_kite.agent.storage.maintenance import archive
@@ -100,6 +102,8 @@ def set_aside(
     digest: str,
     home: str | os.PathLike[str] | None,
     *,
+    incoming: Snapshot,
+    incoming_key: str | None,
     accepted: dict[str, str | None] | None,
     replace: bool,
     clock: Callable[[], datetime],
@@ -113,7 +117,7 @@ def set_aside(
         "version": 1,
         "source": str(origin),
         "archive": digest,
-        "receipt_at": clock().astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "receipt_at": utc_stamp(clock()),
         "replaces": False,
         "rollback": None,
         "rollback_archive": None,
@@ -171,10 +175,13 @@ def set_aside(
     record["replaces"] = True
     if rollback is not None:
         xml, salt, kept_root = rollback
-        if root is not None and problem:
-            if salt is not None:
-                keep(file, salt, "salt")
-            file.migrate()
+        retention.check_import(held or xml_snapshot(kept_root), salt, incoming, incoming_key)
+        if root is not None:
+            if problem:
+                if salt is not None:
+                    keep(file, salt, "salt")
+                file.migrate()
+            retention.finish_prune(file)
         packed, _ = archive.bundle(file, xml, kept_root, salt, home, clock)
         name = f"{REPLACED}{stamp}.tar.gz"
         keep(file, packed, name)

@@ -115,6 +115,13 @@ for (const server of ['kite_memory', 'codex_apps__kite_memory']) {
     assert.equal(recall.source === 'shared', local)
     assert.deepEqual(recall.items.filter(item => item.source === 'shared').map(item => [item.title, item.origin?.label]),
       local ? [[note.text, 'by Claude Code']] : [])
+    const history = await assess('history', { note_id: 'm1' }, { notes: [
+      { id: 'm1', ...note, action: 'share', superseded_by: 'm2' },
+      { id: 'm2', kind: 'fact', action: 'summary', classes: ['health'], rule: 'kite.read.sensitive' },
+    ] })
+    assert.equal(history.source === 'shared', local)
+    assert.deepEqual(history.items.filter(item => item.source === 'shared').map(item => [item.ref, item.depth]),
+      local ? [['m1', 'full'], ['m2', 'subject']] : [])
     const remember = await assess('remember', { notes: [note] }, { stored: [{ index: 0, id: 'm2' }], refused: [], forgot: [] })
     assert.equal(remember.payloads?.some(payload => payload.name === 'Shared memory') ?? false, local)
     if (local) {

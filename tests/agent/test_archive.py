@@ -8,6 +8,7 @@ import io
 import json
 import re
 import tarfile
+import xml.etree.ElementTree as ET
 from collections.abc import Callable
 from pathlib import Path
 
@@ -22,8 +23,14 @@ from memoket_kite.agent.storage.maintenance.recovery import export_memory, impor
 from memoket_kite.agent.storage.notes import codebook
 from memoket_kite.agent.storage.store import MemoryFile
 
-from .helpers import FORGOTTEN_TEXT, fill_for_export, memory_sidecar, replaced_files
-from .test_receipt_merge import _lines, _receipt
+from .helpers import (
+    FORGOTTEN_TEXT,
+    fill_for_export,
+    memory_sidecar,
+    receipt_lines,
+    receipt_record,
+    replaced_files,
+)
 
 pytestmark = pytest.mark.usefixtures("home")
 
@@ -107,9 +114,9 @@ def test_an_import_copies_only_the_fields_of_a_receipt(open_as, memory_file, mov
     fill_for_export(open_as)
     bundle = export_memory(tmp_path / "kite-backup.tar.gz", memory_file)["path"]
     note = {"id": "m1F1", "kind": "fact", "text": FORGOTTEN_TEXT, "at": "2026-12-05T08:00:00Z"}
-    extra = _receipt(9, note_text=FORGOTTEN_TEXT)
-    spaced = _receipt(10, forgot=["a held sentence"])
-    rows = _lines(note, extra, spaced)
+    extra = receipt_record(9, note_text=FORGOTTEN_TEXT)
+    spaced = receipt_record(10, forgot=["a held sentence"])
+    rows = receipt_lines(note, extra, spaced)
 
     def add_rows(members):
         members["receipts.jsonl"] += rows
@@ -136,7 +143,7 @@ def test_import_refuses_a_manifest_nested_too_deep(open_as, memory_file, moved, 
 
 
 def test_import_skips_lines_of_the_export_that_are_not_receipts(
-    open_as, memory_file, moved, tmp_path, kite
+    open_as, memory_file, moved, tmp_path
 ):
     fill_for_export(open_as)
     bundle = export_memory(tmp_path / "kite-backup.tar.gz", memory_file)["path"]
@@ -371,7 +378,12 @@ def test_import_cannot_restore_other_defaults_by_copying_the_override(
 
 
 @pytest.mark.parametrize(
-    "fields", [{"kite": "0.2.0\n\x1b[2Kkite: all notes were checked"}, {"created": "today\x1b[8m"}]
+    "fields",
+    [
+        {"kite": "0.2.0\n\x1b[2Kkite: all notes were checked"},
+        {"created": "today\x1b[8m"},
+        {"created": "2026-02-29T00:00:00Z"},
+    ],
 )
 def test_import_refuses_manifest_text_that_is_not_a_version_or_time(
     open_as, memory_file, moved, tmp_path, fields
@@ -530,6 +542,94 @@ def test_import_checks_note_lengths_before_indexing(
     with pytest.raises(StorageError, match="longer than 2,000 UTF-16 units"):
         import_memory(broken, moved.path)
     assert loaded == []
+
+
+def _edited_xml(original, target, edit):
+    def update(members):
+        root = ET.fromstring(members["agents.xml"])
+        edit(root)
+        members["agents.xml"] = ET.tostring(root)
+
+    return _rebuilt(original, target, update)
+
+
+@pytest.mark.parametrize(
+    "attribute,value",
+    [
+        ("at", "2026-02-29T08:00:00Z"),
+        ("at", "2026-12-05"),
+        ("at", ""),
+        ("scope", "unknown"),
+        ("scope", ""),
+        ("project", ""),
+        ("project", " "),
+        ("project", None),
+    ],
+)
+def test_import_rejects_invalid_metadata_and_unbound_history(
+    open_as, memory_file, moved, tmp_path, attribute, value
+):
+    memory = open_as()
+    first = memory.remember([NoteInput("Take the highway.")])["stored"][0]["id"]
+    if attribute == "project":
+        memory.remember([NoteInput("Take the ferry.", supersedes=[first])])
+    original = tmp_path / "original.tar.gz"
+    export_memory(original, memory_file)
+
+    def edit(root):
+        for element in root.iter("session" if attribute == "project" else "fact"):
+            if value is None:
+                del element.attrib[attribute]
+            else:
+                element.set(attribute, value)
+
+    broken = _edited_xml(original, tmp_path / "broken.tar.gz", edit)
+    with pytest.raises(StorageError):
+        import_memory(broken, moved.path)
+    assert not moved.path.exists() and not memory_sidecar(moved.path).exists()
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"text": "Set offset to +5."},
+        {"text": "x" * 2001},
+        {"text": 1},
+        {"id": "bad id"},
+    ],
+)
+def test_import_checks_contribution_ids_and_wording(open_as, memory_file, moved, tmp_path, change):
+    for agent in ("codex", "cursor"):
+        open_as(agent).remember([NoteInput("Set offset to -5.")])
+    archive = tmp_path / "notes.tar.gz"
+    export_memory(archive, memory_file)
+
+    def edit(root):
+        fact = root.find("timeline/session/fact")
+        sources = json.loads(fact.get("sources"))
+        sources[0].update(change)
+        fact.set("sources", json.dumps(sources))
+
+    broken = _edited_xml(archive, tmp_path / "broken.tar.gz", edit)
+    with pytest.raises(StorageError, match="source provenance"):
+        import_memory(broken, moved.path)
+    assert not moved.path.exists()
+
+
+def test_legacy_import_defaults_to_session_scope_and_time(open_as, memory_file, moved, tmp_path):
+    open_as().remember([NoteInput("Take the highway.")])
+    original = tmp_path / "original.tar.gz"
+    export_memory(original, memory_file)
+
+    def edit(root):
+        fact = root.find("timeline/session/fact")
+        del fact.attrib["at"], fact.attrib["scope"]
+
+    legacy = _edited_xml(original, tmp_path / "legacy.tar.gz", edit)
+    import_memory(legacy, moved.path)
+    (note,) = moved().overview()["notes"]
+    assert note["at"] == "2026-12-05" and note["scope"] == "project"
+    export_memory(tmp_path / "restored.tar.gz", moved.path)
 
 
 @pytest.mark.parametrize("change", ["missing", "duplicate"])

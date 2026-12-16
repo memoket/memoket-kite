@@ -8,20 +8,19 @@ import xml.etree.ElementTree as ET
 from collections.abc import Sequence
 from contextlib import closing
 from dataclasses import dataclass
-from datetime import date
 from pathlib import Path
 
-from memoket_kite.agent.storage import database as sql
 from memoket_kite.agent.storage import schema
-from memoket_kite.agent.storage.notes.codebook import check_tree, xml_tombstones
-from memoket_kite.agent.storage.notes.records import Note, Snapshot
+from memoket_kite.agent.storage.dates import valid_day, valid_stamp
+from memoket_kite.agent.storage.notes.codebook import check_tree
+from memoket_kite.agent.storage.notes.records import NAME, SCOPES, Snapshot
 from memoket_kite.agent.storage.notes.rows import (
     CODEBOOK_TEXT,
-    NOTE_TEXT,
     ROW_FIELDS,
+    decode_notes,
+    note_rows,
     read_snapshot,
     render_codebook,
-    text_fields,
 )
 from memoket_kite.errors import StorageError
 
@@ -35,18 +34,19 @@ _ADDED_LIMIT = 256
 def read_edit(db: sqlite3.Connection, root: ET.Element) -> tuple[Snapshot, WriteCheck | None]:
     """Read every note once and retain the evidence needed for validation."""
     try:
-        with closing(db.cursor()) as cursor:
-            cursor.row_factory = None
-            rows = cursor.execute(f"SELECT {ROW_FIELDS} FROM notes ORDER BY position").fetchall()
+        rows = note_rows(db, ROW_FIELDS)
     except (sqlite3.Error, UnicodeError):
         return read_snapshot(db, root), None
     found = _loadable(rows)
     if found is None:
-        for row in rows:
-            text_fields(sql.checked_row(None, row[:13]), NOTE_TEXT)
-    notes = tuple(Note(*row[:3], tuple(row[3].split()), *row[4:13]) for row in rows)
-    snapshot = Snapshot(notes, tuple(xml_tombstones(root)))
-    return snapshot, (WriteCheck(True, *found) if found is not None else WriteCheck(False))
+        return read_snapshot(db, root), WriteCheck(False)
+    snapshot = decode_notes(db, root, rows)
+    # A shared legacy session takes its project from the first row when rendered.
+    if any(note.superseded_at for note in snapshot.notes) and len({r[14] for r in rows}) != len(
+        rows
+    ):
+        return snapshot, WriteCheck(False)
+    return snapshot, WriteCheck(True, *found)
 
 
 def _xml_characters(text: str) -> bool:
@@ -60,19 +60,9 @@ def _xml_characters(text: str) -> bool:
     return text.isascii() or _NOT_CHARACTERS.search(data) is None
 
 
-def _unit_date(day: str) -> bool:
-    """Whether KITE's loader takes `day` as the date of a session."""
-    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
-        return False
-    try:
-        date.fromisoformat(day)
-    except ValueError:
-        return False
-    return True
-
-
 def _loadable(rows: Sequence[tuple]) -> tuple[frozenset[str], frozenset[str]] | None:
     """Return unique note and citation ids when each row is safe to render."""
+
     if not rows:
         return frozenset(), frozenset()
     columns = tuple(zip(*rows))
@@ -96,7 +86,10 @@ def _loadable(rows: Sequence[tuple]) -> tuple[frozenset[str], frozenset[str]] | 
         and all(map(str.strip, ids))
         and "" not in sessions
         and tuple(map(str.strip, sessions)) == sessions
-        and all(map(_unit_date, set(days)))
+        and set(columns[5]).issubset(SCOPES)
+        and all(NAME.fullmatch(project) for project in set(columns[6]) if project is not None)
+        and all(map(valid_stamp, set(columns[9])))
+        and all(map(valid_day, set(days)))
     ):
         return None
     unique, lines = frozenset(ids), frozenset(cited)

@@ -27,6 +27,7 @@ from memoket_kite.agent.storage import DamagedMemory, receipt_log, receipts, sch
 from memoket_kite.agent.storage import database as sql
 from memoket_kite.agent.storage.accounts import index as access_index
 from memoket_kite.agent.storage.accounts.rows import DamagedAccess
+from memoket_kite.agent.storage.dates import utc_stamp, valid_stamp
 from memoket_kite.agent.storage.erasure.fingerprint import VERSION
 from memoket_kite.agent.storage.erasure.salt import ensure_salt, read_salt, salt_problem
 from memoket_kite.agent.storage.files import (
@@ -117,13 +118,11 @@ class MemoryFile:
             return None
         with sql.connection(self.path) as db:
             meta = read_meta(db)
-        if meta.get("migration_digest") == digest and receipts.valid_stamp(
-            meta.get("migration_time")
-        ):
+        if meta.get("migration_digest") == digest and valid_stamp(meta.get("migration_time")):
             return None
         return f"both {self.path} and {self.legacy} exist. Move the XML file aside"
 
-    def snapshot(self) -> Snapshot:
+    def snapshot(self, previous: Snapshot | None = None) -> Snapshot:
         """Read one consistent version. Do not hold a read transaction while ranking."""
         if self.sidecar.has_legacy() or access_index.needs_migration(self):
             with self.locked():
@@ -139,7 +138,7 @@ class MemoryFile:
         try:
             with self.current_database() as db:
                 root = read_header(db, self.path)
-                return read_snapshot(db, root)
+                return read_snapshot(db, root, previous)
         except DamagedMemory as error:
             raise DamagedMemory(f"{error}. {self.sidecar.repair_hint()}") from error
 
@@ -202,7 +201,7 @@ class MemoryFile:
                     data,
                     root,
                 )
-            at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            at = utc_stamp(datetime.now(timezone.utc))
             backup = free_backup(path, at)
             extra = {
                 "migration_digest": digest,

@@ -43,7 +43,7 @@ from memoket_kite.core import algebra, vocab
 from memoket_kite.core.algebra import Store
 from memoket_kite.governance.policy import PolicySource, policy_fingerprint
 
-from .helpers import minute_clock
+from .helpers import minute_clock, remember_id
 
 CASES = int(os.environ.get("KITE_FUZZ_CASES", "400"))
 SEED = int(os.environ.get("KITE_FUZZ_SEED", "20261216"))
@@ -912,3 +912,64 @@ def test_only_incremental_writes_can_skip_full_validation(tmp_path, home, demo, 
     mover = AgentMemory(legacy, caller=PERSON, project=moved, home=home)
     assert set(mover.move_project(demo.id)["moved"]) == exported[0]
     assert committed(path) == exported
+
+
+def test_revision_columns_match_full_validation(memory_file, home, demo):
+    def memory(name):
+        return AgentMemory(memory_file, caller=Caller.agent(name), project=demo, home=home)
+
+    first = memory("codex")
+    old = remember_id(first, "Ships depart at dawn.")
+    new = remember_id(first, "Ships depart at noon.", supersedes=[old], valid_until="2099-12-31")
+    remember_id(memory("cursor"), "Ships depart at noon.", source="file:ports.md")
+    probe = Probe(memory_file, home=home)
+    probe.tally = Tally()
+    rng = random.Random(SEED)
+    mutations = [
+        ("notes", "valid_until", "id", new, ["2028-02-29", "2025-02-29", None]),
+        ("notes", "sources", "id", new, ["[]", "[null]", "{}", "null", None]),
+        ("notes", "superseded_by", "id", old, [None, old, new, "gone"]),
+        ("history", "note_id", "note_id", old, [new, old, "gone"]),
+        ("history", "at", "note_id", old, ["2026-08-01T00:00:00Z", "2026-07-32T00:00:00Z"]),
+        ("history", "by", "note_id", old, ["cursor", "not a name", None]),
+        ("history", "action", "note_id", old, ["supersede", "other"]),
+    ]
+    for table, column, key, value, samples in mutations:
+        for expression, args in [
+            *(("?", (text,)) for text in samples),
+            *(_value(rng) for _ in range(15)),
+        ]:
+            probe.case = f"{table}.{column} = {expression} {args!r:.32}"
+            with sql.connection(memory_file, write=True) as db:
+                try:
+                    db.execute(
+                        f"UPDATE {table} SET {column}={expression} WHERE {key}=?", (*args, value)
+                    )
+                except sqlite3.IntegrityError:
+                    continue
+                probe.compare(db, None, (), "after mutation")
+                root = note_rows.read_header(db, memory_file)
+                read = _outcome(lambda: note_rows.read_snapshot(db, root))
+                edit = _outcome(lambda: write_check.read_edit(db, root))
+                assert read == edit, (probe.case, read, edit)
+                if read:
+                    assert _reference(db, memory_file)[1] is not None
+                    continue
+                change = Edit(db, root, b"x" * 32, probe, None, None, _owned=True)
+                change.add(
+                    Draft(
+                        "fact",
+                        "Tide tables.",
+                        (),
+                        None,
+                        "project",
+                        frozenset(),
+                        valid_until=rng.choice(["2099-01-01", None, "malformed"]),
+                    ),
+                    writer=Caller.agent("codex").writer,
+                    project=demo,
+                    at="2026-12-14T00:00:00Z",
+                )
+                probe.compare(db, change._rows, change._added, "after insert")
+    assert any("check accepts" in name for name in probe.tally.counts)
+    assert any("whole load refuses" in name for name in probe.tally.counts)

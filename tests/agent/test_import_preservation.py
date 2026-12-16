@@ -93,7 +93,7 @@ def test_install_does_not_rebuild_an_existing_database_after_populate_fails(
     assert secret_names.load(home) == [secret]
 
 
-@pytest.mark.parametrize("state", ["missing", "mismatched"])
+@pytest.mark.parametrize("state", ["missing", "mismatched", "kept"])
 def test_import_protects_forgotten_legacy_notes_without_current_salt(
     open_as, memory_file, moved, tmp_path, state
 ):
@@ -108,7 +108,11 @@ def test_import_protects_forgotten_legacy_notes_without_current_salt(
     file.legacy.write_bytes(xml)
     if state == "mismatched":
         (file.sidecar.directory / "salt").write_bytes(b"X" * 32)
-    with pytest.raises(StorageError, match="repair.*--drop-fingerprints"):
+    if state == "kept":
+        salt = (memory._file.sidecar.directory / "salt").read_bytes()
+        (file.sidecar.directory / "replaced-20261201T000000Z.salt").write_bytes(salt)
+    reason = "restore a forgotten" if state == "kept" else "repair.*--drop-fingerprints"
+    with pytest.raises(StorageError, match=reason):
         import_memory(archive, file.path, file.home, replace=True)
     assert file.legacy.read_bytes() == xml
     assert not file.path.exists() and file.sidecar.pending_import() is None

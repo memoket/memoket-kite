@@ -350,3 +350,11 @@ def test_grant_receipts_merge_only_the_authorized_disclosures(home, demo):
     path = home / "receipts.jsonl"
     assert receipt_log.merge(path, [incoming]).skipped == len(invalid)
     assert receipt_log.read(path) == (valid, False)
+
+
+def test_grant_uses_four_digit_years(home, demo):
+    when = datetime(999, 1, 1, tzinfo=timezone.utc)
+    grant = grants.add(home, "codex", ["health"], demo, when)
+    assert grant.granted == "0999-01-01T00:00:00Z"
+    assert grant.expires == "0999-07-02T00:00:00Z"
+    assert grants.list_grants(home, when) == [grant]

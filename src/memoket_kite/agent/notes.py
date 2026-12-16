@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import datetime, timezone
 
 from memoket_kite.agent.storage.notes.records import KITE_KINDS, NAME, Writer
 from memoket_kite.errors import ConfigurationError, KiteError
@@ -59,7 +58,7 @@ PERSON = Caller("user", "user")
 
 @dataclass(frozen=True)
 class NoteInput:
-    """A note attributed to the caller unless its speaker is other."""
+    """A note with its speaker, provenance, end date and links to earlier notes."""
 
     text: str
     kind: str = "fact"
@@ -68,7 +67,5 @@ class NoteInput:
     scope: str = "project"
     speaker: str = "self"
     replaces: Sequence[str] = ()
-
-
-def utc_stamp(moment: datetime) -> str:
-    return moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    supersedes: Sequence[str] = ()
+    valid_until: str | None = None

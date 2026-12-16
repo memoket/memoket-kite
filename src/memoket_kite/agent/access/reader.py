@@ -3,21 +3,20 @@
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Iterator, Sequence
-from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from collections.abc import Callable, Iterator, Sequence
+from dataclasses import dataclass, field, replace
+from datetime import datetime
+from typing import Any
 
 from memoket_kite.agent.access import grants
-from memoket_kite.agent.notes import PERSON
+from memoket_kite.agent.hosts.project import Project
+from memoket_kite.agent.notes import PERSON, Caller
 from memoket_kite.agent.operations.screening import classify
-from memoket_kite.agent.storage.notes.records import Note, note_problem
+from memoket_kite.agent.storage.dates import utc_stamp
+from memoket_kite.agent.storage.notes.records import Note, expired, note_problem
 from memoket_kite.agent.storage.receipts import Receipt
 from memoket_kite.governance import Decision, NoteFacts, Policy, Request
 from memoket_kite.governance.policy import place_of
-
-if TYPE_CHECKING:
-    from memoket_kite.agent.memory import AgentMemory
-
 
 # Treat oversized notes as secrets because recognition reads only a bounded prefix.
 OUTSIDE_LIMITS = frozenset({"secret"})
@@ -31,9 +30,18 @@ class AccessRequest:
     excluded: tuple[str, ...]
     classes: tuple[str, ...] = ()
     classless: tuple[bytes, ...] = ()
+    class_scope: tuple[str, ...] = ()
+    other_classes: tuple[str, ...] = ()
     snapshot: bytes = b""
     wanted: tuple[str, ...] = ()
     covered: tuple[tuple[str, str, str | None], ...] = ()
+
+
+@dataclass(frozen=True)
+class _Hold:
+    classes: frozenset[str]
+    specific: bool
+    digest: bytes
 
 
 @dataclass
@@ -43,10 +51,10 @@ class SessionScopes:
     classes: set[frozenset[str]] = field(default_factory=set)
     classless: set[bytes] = field(default_factory=set)
 
-    def covers(self, note: Note | None, decision: Decision) -> bool:
-        if decision.decided_by:
-            return any(decision.decided_by <= scope for scope in self.classes)
-        return note is not None and approval_digest(note, decision.rule) in self.classless
+    def covers(self, hold: _Hold) -> bool:
+        if hold.specific:
+            return hold.digest in self.classless
+        return any(hold.classes <= scope for scope in self.classes)
 
 
 def approval_digest(*parts: object) -> bytes:
@@ -63,6 +71,12 @@ def visible_fields(
         row.update(text=note.text, topics=list(note.topics))
         if note.source is not None:
             row["source"] = note.source
+        if note.sources is not None:
+            row["sources"] = [
+                {"by": item.by, "at": item.at}
+                | ({"source": item.source} if item.source is not None else {})
+                for item in note.contributors
+            ]
     else:
         row["classes"] = sorted(classes)
         if decision.asked:
@@ -74,7 +88,28 @@ def visible_fields(
         row["scope"] = note.scope
     if note.speaker == "other":
         row["speaker"] = "other"
+    if note.valid_until is not None:
+        row["valid_until"] = note.valid_until
     return row | {"by": note.by, "at": note.at, "action": decision.action, "rule": decision.rule}
+
+
+ReadGroups = tuple[tuple[frozenset[str], str, str], ...]
+
+
+def _read_classes(note: Note, policy: Policy) -> ReadGroups:
+    """Check both the union and each contribution with its own writer and trust."""
+    if note_problem(note) is not None:
+        return ((OUTSIDE_LIMITS, note.trust, note.by),)
+    primary = classify(note.text, note.source, note.topics, policy)[0]
+    if not note.sources:
+        return ((primary, note.trust, note.by),)
+    groups = [(primary, note.trust, note.by)]
+    for item in note.sources:
+        classes, _ = classify(item.text or note.text, item.source, item.topics, policy)
+        groups.append((classes, item.trust, item.by))
+    combined = frozenset().union(*(classes for classes, _, _ in groups))
+    unions = [(combined, trust, by) for _, trust, by in groups]
+    return tuple(dict.fromkeys(unions + groups))
 
 
 class Reader:
@@ -82,7 +117,12 @@ class Reader:
 
     def __init__(
         self,
-        memory: AgentMemory,
+        caller: Caller,
+        project: Project | None,
+        interactive: bool,
+        clock: Callable[[], datetime],
+        load_grants: Callable[[datetime], Sequence[grants.Grant]],
+        recognized: dict[Note, ReadGroups],
         policy: Policy,
         receipt: Receipt,
         once: SessionScopes | None = None,
@@ -90,47 +130,84 @@ class Reader:
         self.once = once
         self.covered: dict[str, tuple[str, str | None]] = {}
         self.requestable: set[str] = set()
-        self.memory = memory
+        self.holds: dict[str, _Hold] = {}
+        self.caller = caller
+        self.project = project
+        self.project_id = project.id if project else None
+        self.interactive = interactive
+        self._clock = clock
+        self._load_grants = load_grants
+        self._recognized = recognized
         self.policy = policy
         self.receipt = receipt
-        self.person = memory.caller == PERSON
-        agent = "cli" if self.person and not memory.interactive else memory.caller.name
+        self.person = caller == PERSON
+        agent = "cli" if self.person and not interactive else caller.name
         self.request = Request(agent, crossing=receipt.crossing)
         self._grants: list[grants.Grant] | None = None
 
-    def decide(self, facts: NoteFacts, note: Note | None = None) -> Decision:
-        decision = self.policy.decide_read(facts, self.request)
+    def _policy_result(
+        self, facts: NoteFacts, groups: ReadGroups, request: Request
+    ) -> tuple[Decision, tuple[Decision, ...]]:
+        first = self.policy.decide_read(facts, request)
+        if len(groups) <= 1:
+            return first, (first,)
+        results = [first]
+        for classes, trust, by in groups[1:]:
+            source = replace(facts, classes=classes, trust=trust, by=by)
+            results.append(self.policy.decide_read(source, request))
+        for action in ("withhold", "summary"):
+            for result in results:
+                if result.action == action and not result.asked:
+                    return result, ()
+        asks = [result for result in results if result.asked]
+        if not asks:
+            return first, ()
+        classes = frozenset().union(*(r.decided_by for r in asks))
+        return replace(asks[0], decided_by=classes), tuple(results)
+
+    def decide(
+        self, facts: NoteFacts, note: Note | None = None, groups: ReadGroups = ()
+    ) -> Decision:
+        decision, results = self._policy_result(facts, groups, self.request)
         if self.person:
-            if self.memory.interactive and decision.action == "summary":
+            if self.interactive and decision.action == "summary":
                 return Decision("share", "kite.read.person")
             return decision
-        if not decision.asked or facts.place != "same-project" or self.memory.project is None:
+        if not decision.asked or facts.place != "same-project" or self.project is None:
             return decision
         # Access requests always use the local rules, even for an all-projects search.
         if note is not None and (
             not self.request.crossing
-            or self.policy.decide_read(facts, Request(self.request.agent)).asked
+            or self._policy_result(facts, groups, Request(self.request.agent))[0].asked
         ):
             self.requestable.add(note.id)
-        grant = self._matching_grant(decision.decided_by) if decision.decided_by else None
+        specific = any(result.asked and not result.decided_by for result in results)
+        checking = self.receipt.op == "request_access"
+        digest = b""
+        if checking or (specific and self.once is not None):
+            digest = approval_digest(self.request.agent, note, groups, results)
+        hold = _Hold(decision.decided_by, specific, digest)
+        if checking and note is not None:
+            self.holds[note.id] = hold
+        grant = None if specific else self._matching_grant(hold.classes)
         if grant is not None:
             if note is not None:
                 self.receipt.authorized(note.id, grant.id)
                 self.covered[note.id] = ("kite.read.granted", grant.id)
             return Decision("share", "kite.read.granted")
-        if self.once is None or not self.once.covers(note, decision):
+        if self.once is None or not self.once.covers(hold):
             return decision
         if note is not None:
             self.covered[note.id] = ("kite.read.once", None)
         return Decision("share", "kite.read.once")
 
     def _matching_grant(self, classes: frozenset[str]) -> grants.Grant | None:
-        assert self.memory.project is not None
+        assert self.project is not None
         if self._grants is None:
             self._grants = [
                 grant
-                for grant in grants.list_grants(self.memory._file, self.memory._clock())
-                if grant.agent == self.request.agent and grant.project in self.memory.project.ids
+                for grant in self._load_grants(self._clock())
+                if grant.agent == self.request.agent and grant.project in self.project.ids
             ]
         return next((grant for grant in self._grants if classes.issubset(grant.classes)), None)
 
@@ -142,40 +219,50 @@ class Reader:
     ) -> list[tuple[Note, Decision, frozenset[str]]]:
         """Return read decisions and recognized classes for each note."""
         policy = self.policy
-        recognized = self.memory._recognized
-        if policy is not self.memory._recognized_by:
-            recognized.clear()
-            self.memory._recognized_by = policy
+        recognized = self._recognized
         decisions = {}
         decided = []
         for note in notes:
-            classes = recognized.get(note)
-            if classes is None:
-                if note_problem(note) is None:
-                    classes, _ = classify(note.text, note.source, note.topics, policy)
-                else:
-                    classes = OUTSIDE_LIMITS
-                recognized[note] = classes
-            place = place_of(note.scope, note.project, self.memory._project_id)
-            inputs = (classes, place, note.speaker, note.origin, note.trust, note.by)
+            groups = recognized.get(note)
+            if groups is None:
+                groups = _read_classes(note, policy)
+                recognized[note] = groups
+            place = place_of(note.scope, note.project, self.project_id)
+            inputs = (groups, place, note.speaker, note.origin)
             decision = decisions.get(inputs)
             if decision is None:
-                facts = NoteFacts(*inputs[:5], by=note.by)
-                decision = self.decide(facts, note)
-                if not decision.asked and decision.rule not in (
-                    "kite.read.granted",
-                    "kite.read.once",
-                ):
+                classes, trust, by = groups[0]
+                facts = NoteFacts(classes, place, note.speaker, note.origin, trust, by=by)
+                decision = self.decide(facts, note, groups)
+                if not decision.asked and note.id not in self.covered:
                     decisions[inputs] = decision
-            decided.append((note, decision, classes))
+            decided.append((note, decision, groups[0][0]))
         return decided
 
     def readable(self, notes: Sequence[Note]) -> list[tuple[Note, str]]:
         """Return fully readable local notes with their deciding rules."""
-        decided = self.decisions(self.memory._candidates(notes, False))
+        decided = self.decisions(notes)
         return [
             (note, decision.rule) for note, decision, _ in decided if decision.action == "share"
         ]
+
+    def current(self, candidates: Iterator[Note]) -> list[tuple[Note, Decision, frozenset[str]]]:
+        """Count visible expirations without reviving superseded notes."""
+        receipt = self.receipt
+        heads = (note for note in candidates if note.superseded_at is None)
+        decided = self.decisions(heads)
+        if not any(note.valid_until for note, _, _ in decided):
+            return decided
+        today = utc_stamp(self._clock())[:10]
+        current = []
+        for item in decided:
+            note, decision, _ = item
+            if decision.action != "withhold" and expired(note, today):
+                receipt.decided(decision.rule)
+                receipt.expired += 1
+            else:
+                current.append(item)
+        return current
 
     def visible(
         self, decided: Sequence[tuple[Note, Decision, frozenset[str]]]

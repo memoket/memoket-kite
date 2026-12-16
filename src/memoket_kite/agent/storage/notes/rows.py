@@ -9,6 +9,7 @@ from contextlib import closing
 from pathlib import Path
 
 from memoket_kite.agent.storage import DamagedMemory
+from memoket_kite.agent.storage import database as sql
 from memoket_kite.agent.storage.accounts import rows as access_rows
 from memoket_kite.agent.storage.erasure.salt import FINGERPRINTS
 from memoket_kite.agent.storage.notes.codebook import (
@@ -18,12 +19,15 @@ from memoket_kite.agent.storage.notes.codebook import (
     xml_tombstones,
 )
 from memoket_kite.agent.storage.notes.records import KITE_KINDS, Note, Snapshot
+from memoket_kite.agent.storage.notes.revisions import decode_sources, validate_links, validate_note
 from memoket_kite.storage import GOVERNED
 
 NOTE_FIELDS = (
     "id, kind, text, topics, source, scope, project, project_name, by, at, origin, speaker, trust"
 )
-ROW_FIELDS = f"{NOTE_FIELDS}, classes, session_id, session_date, source_id"
+_REVISION_FIELDS = "valid_until, superseded_by, sources"
+LEGACY_FIELDS = f"{NOTE_FIELDS}, classes, session_id, session_date, source_id"
+ROW_FIELDS = f"{LEGACY_FIELDS}, {_REVISION_FIELDS}"
 # The columns of a note row that must hold text: all but source, project and project_name.
 NOTE_TEXT = (0, 1, 2, 3, 5, 8, 9, 10, 11, 12)
 # A codebook row adds classes, session_id and session_date, and the optional source_id.
@@ -66,13 +70,74 @@ def read_header(db: sqlite3.Connection, path: Path) -> ET.Element:
     return root
 
 
-def read_snapshot(db: sqlite3.Connection, root: ET.Element) -> Snapshot:
-    with closing(db.execute(f"SELECT {NOTE_FIELDS} FROM notes ORDER BY position")) as rows:
-        notes = tuple(
-            Note(*row[:3], tuple(row[3].split()), *row[4:])
-            for row in (text_fields(row, NOTE_TEXT) for row in rows)
-        )
-    return Snapshot(notes, tuple(xml_tombstones(root)))
+def _history(db: sqlite3.Connection) -> dict[str, tuple[str, str]]:
+    events = {}
+    with closing(db.execute("SELECT note_id, at, by, action FROM main.history")) as rows:
+        for row in rows:
+            key, at, actor, action = text_fields(row, (0, 1, 2, 3))
+            if action != "supersede" or key in events:
+                raise DamagedMemory("the memory holds an invalid history entry")
+            events[key] = at, actor
+    return events
+
+
+def decode_notes(
+    db: sqlite3.Connection, root: ET.Element, rows: list[tuple], previous: Snapshot | None = None
+) -> Snapshot:
+    """Reuse a cached note only if its row and separate history entry match."""
+    history = _history(db)
+    linked = bool(history)
+    notes = []
+    cached = previous._read_rows if previous is not None else ()
+    for position, row in enumerate(rows):
+        event = history.pop(row[0], None) if history else None
+        if position < len(cached) and row == cached[position]:
+            old = previous.notes[position]
+            if event == (
+                (old.superseded_at, old.superseded_by_agent) if old.superseded_at else None
+            ):
+                rows[position] = cached[position]
+                notes.append(old)
+                continue
+        if previous is not None:
+            text_fields(sql.checked_row(None, row), NOTE_TEXT)
+        until, successor, sources = row[-3:]
+        if until is None and successor is None and sources is None and event is None:
+            note = Note(*row[:3], tuple(row[3].split()), *row[4:13])
+        else:
+            at, actor = event or (None, None)
+            note = Note(
+                *row[:3],
+                tuple(row[3].split()),
+                *row[4:13],
+                until,
+                successor,
+                at,
+                actor,
+                *decode_sources(sources),
+            )
+            validate_note(note)
+        notes.append(note)
+    if history:
+        raise DamagedMemory("the memory holds history for a missing note")
+    if linked:
+        validate_links(notes)
+    return Snapshot(
+        tuple(notes), tuple(xml_tombstones(root)), tuple(rows) if previous is not None else ()
+    )
+
+
+def note_rows(db: sqlite3.Connection, fields: str) -> list[tuple]:
+    with closing(db.cursor()) as cursor:
+        cursor.row_factory = None
+        return cursor.execute(f"SELECT {fields} FROM notes ORDER BY position").fetchall()
+
+
+def read_snapshot(
+    db: sqlite3.Connection, root: ET.Element, previous: Snapshot | None = None
+) -> Snapshot:
+    rows = note_rows(db, f"{NOTE_FIELDS}, {_REVISION_FIELDS}")
+    return decode_notes(db, root, rows, previous or Snapshot())
 
 
 def render_codebook(
@@ -82,13 +147,19 @@ def render_codebook(
     access_rows.validate(db)
     root = read_header(db, path)
     if rows is not None:
-        return _render_notes(root, rows)
-    # Tracebacks can retain cursors and their locks after validation fails.
-    with closing(db.execute(f"SELECT {ROW_FIELDS} FROM main.notes ORDER BY position")) as notes:
-        return _render_notes(root, notes)
+        return _render_notes(root, rows, {})
+    legacy = db.execute("PRAGMA main.user_version").fetchone()[0] < 3
+    fields = f"{LEGACY_FIELDS}, NULL, superseded_by, NULL" if legacy else ROW_FIELDS
+    history = {} if legacy else _history(db)
+    # A validation error can keep a cursor with unread rows alive in its traceback.
+    # Close it before the connection so SQLite releases the writer lock immediately.
+    with closing(db.execute(f"SELECT {fields} FROM main.notes ORDER BY position")) as notes:
+        return _render_notes(root, notes, history)
 
 
-def _render_notes(root: ET.Element, rows: Iterable[tuple]) -> ET.Element:
+def _render_notes(
+    root: ET.Element, rows: Iterable[tuple], history: dict[str, tuple[str, str]]
+) -> ET.Element:
     vocab, timeline = root.find("vocab"), root.find("timeline")
     topics = {ROOT_TOPIC: vocab.find("topic")}
     sessions = {}
@@ -113,6 +184,9 @@ def _render_notes(root: ET.Element, rows: Iterable[tuple]) -> ET.Element:
             session_id,
             day,
             source_id,
+            valid_until,
+            successor,
+            sources,
         ) = row
         if session_id not in sessions:
             attrs = {"id": session_id, "date": day, "t": at[11:16], "agent": by}
@@ -131,9 +205,18 @@ def _render_notes(root: ET.Element, rows: Iterable[tuple]) -> ET.Element:
             "speaker": speaker,
             "trust": trust,
             "classes": classes,
-            "at": at,
-            "by": by,
         }
+        if at != day:
+            fact["at"] = at
+        fact["by"] = by
+        if valid_until is not None:
+            fact["valid-until"] = valid_until
+        if successor is not None:
+            fact["superseded-by"] = successor
+        if note_id in history:
+            fact["superseded-at"], fact["superseded-by-agent"] = history.pop(note_id)
+        if sources is not None:
+            fact["sources"] = sources
         if source is not None:
             fact["src"] = source_id or ""
             ET.SubElement(session, "line", id=fact["src"], who=by).text = source
@@ -152,4 +235,6 @@ def _render_notes(root: ET.Element, rows: Iterable[tuple]) -> ET.Element:
                     born=session_id,
                 )
             ET.SubElement(topics[code], "use", unit=session_id, bucket=day[:7])
+    if history:
+        raise DamagedMemory("the memory holds history for a missing note")
     return root

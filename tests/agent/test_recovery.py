@@ -12,6 +12,7 @@ import xml.etree.ElementTree as ET
 from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -23,6 +24,7 @@ from memoket_kite.agent.hosts.shell import repair_command
 from memoket_kite.agent.storage import DamagedMemory, receipt_log
 from memoket_kite.agent.storage.erasure.salt import salt_problem
 from memoket_kite.agent.storage.files import KEEP_SNAPSHOTS, MemorySidecar
+from memoket_kite.agent.storage.maintenance import health
 from memoket_kite.agent.storage.maintenance.health import check_memory
 from memoket_kite.agent.storage.maintenance.recovery import NOT_BLOCKED, repair_memory
 from memoket_kite.agent.storage.notes.codebook import parse_memory
@@ -72,6 +74,20 @@ def test_every_commit_keeps_a_private_snapshot_and_only_the_newest_few(open_as, 
     assert_private(file.sidecar.snapshots, folder=True)
     for path in versions:
         assert_private(path)
+
+
+def test_health_check_validates_file_and_decodes_once(open_as, memory_file):
+    note = NoteInput("Beacon uses port 7070.", valid_until="2026-12-05")
+    for agent in ("codex", "zed"):
+        open_as(agent).remember([note])
+    with (
+        patch.object(health, "xml_snapshot", wraps=health.xml_snapshot) as decode,
+        patch.object(health, "loads", wraps=health.loads) as validate,
+    ):
+        report = check_memory(memory_file, clock=_clock)
+    assert len(report["expired"]) == 1 and not report["problems"]
+    decode.assert_called_once()
+    validate.assert_called_once()
 
 
 def test_a_damaged_file_stops_every_tool_and_names_the_repair_command(open_as, memory_file, home):
@@ -316,6 +332,8 @@ def test_a_snapshot_that_cannot_be_kept_does_not_fail_the_write(
         assert check_memory(memory_file)["snapshot_current"] is False
         code, out, _ = kite("memory", "check")
         assert code == 0 and "no snapshot holds the current file yet" in out
+        with pytest.raises(StorageError, match="snapshot.*disk full"):
+            repair_memory(memory_file)
     assert Path(os.environ["KITE_HOME"]) == memory_file.parent.parent
     memory.remember([NoteInput("Beacon caches for a minute.")])
     assert check_memory(memory_file)["snapshot_current"] is True

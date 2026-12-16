@@ -6,6 +6,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from memoket_kite.agent.notes import MAX_IDS, NOTE_KINDS, NOTE_SPEAKERS, NoteError, NoteInput
+from memoket_kite.agent.storage.dates import valid_day
 from memoket_kite.agent.storage.notes.records import (
     MAX_TOPIC,
     MAX_TOPICS,
@@ -32,6 +33,7 @@ class ScreenedNote(Draft):
 
     speaker: str
     replaces: tuple[str, ...]
+    supersedes: tuple[str, ...]
     fields: FieldClasses
 
 
@@ -75,10 +77,18 @@ def screen(note: NoteInput, policy: Policy, *, keep_repeated_topics: bool = Fals
         raise InvalidField("scope")
     if note.speaker not in NOTE_SPEAKERS:
         raise InvalidField("speaker")
+    if note.valid_until is not None and not valid_day(note.valid_until):
+        raise InvalidField("valid_until")
     try:
         replaces = _note_ids(note.replaces)
     except ValueError:
         raise InvalidField("replaces") from None
+    try:
+        supersedes = _note_ids(note.supersedes)
+    except ValueError:
+        raise InvalidField("supersedes") from None
+    if replaces and supersedes:
+        raise InvalidField("supersedes")
     classes, fields = classify(text, source, topics, policy)
     return ScreenedNote(
         kind=note.kind,
@@ -89,6 +99,8 @@ def screen(note: NoteInput, policy: Policy, *, keep_repeated_topics: bool = Fals
         classes=classes,
         speaker=note.speaker,
         replaces=replaces,
+        supersedes=supersedes,
+        valid_until=note.valid_until,
         fields=fields,
     )
 

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from memoket_kite.agent.storage.erasure.fingerprint import Fingerprint, same_text
 from memoket_kite.governance._jstext import utf16_length
@@ -28,6 +28,20 @@ _NOT_XML = re.compile("[^\t\n\x20-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
 
 
 @dataclass(frozen=True)
+class Source:
+    """A contribution inherits the primary wording unless it has its own spelling."""
+
+    by: str
+    at: str
+    source: str | None
+    trust: str
+    topics: tuple[str, ...]
+    kind: str
+    text: str | None = None
+    id: str | None = None
+
+
+@dataclass(frozen=True)
 class Note:
     id: str
     kind: str
@@ -42,6 +56,19 @@ class Note:
     origin: str
     speaker: str
     trust: str
+    valid_until: str | None = None
+    superseded_by: str | None = None
+    superseded_at: str | None = None
+    superseded_by_agent: str | None = None
+    sources: tuple[Source, ...] | None = None
+    primary_id: str | None = None
+
+    @property
+    def contributors(self) -> tuple[Source, ...]:
+        primary = Source(
+            self.by, self.at, self.source, self.trust, self.topics, self.kind, id=self.primary_id
+        )
+        return (primary, *(self.sources or ()))
 
 
 @dataclass(frozen=True)
@@ -54,6 +81,7 @@ class Draft:
     source: str | None
     scope: str
     classes: frozenset[str]
+    valid_until: str | None = field(default=None, kw_only=True)
 
 
 @dataclass(frozen=True)
@@ -83,6 +111,8 @@ class Snapshot:
 
     notes: tuple[Note, ...] = ()
     tombstones: tuple[Tombstone, ...] = ()
+    # Decoded rows share note strings and must be discarded on erasure.
+    _read_rows: tuple[tuple, ...] = field(default=(), repr=False, compare=False)
 
 
 def xml_text(text: str) -> str:
@@ -113,3 +143,8 @@ def note_problem(note: Note) -> str | None:
     ):
         return "an unknown origin, speaker or trust"
     return None
+
+
+def expired(note: Note | Draft, today: str) -> bool:
+    """End dates include the entire UTC day."""
+    return note.valid_until is not None and note.valid_until < today

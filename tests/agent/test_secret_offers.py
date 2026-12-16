@@ -58,9 +58,16 @@ async def test_one_question_covers_secrets_in_text_source_and_topics(
     ]
     questions, data = await _offer(memory, notes, mode=mode)
     (question,) = questions
-    assert "codex wants to remember a secret (" in question.message
-    assert (
-        "Keep it in the system keychain? The memory keeps only a placeholder." in question.message
+    assert all(
+        word in question.message
+        for word in (
+            "codex",
+            "demo",
+            "3 secrets",
+            "2 notes",
+            "system keychain",
+            "placeholder",
+        )
     )
     assert all(kind in question.message for kind in ("password", "pin", "github"))
     assert "DB_PASSWORD" not in question.message and "Door" not in question.message
@@ -314,12 +321,13 @@ async def test_copies_in_other_drafts_are_refused_before_writing_or_echoing(
     assert_absent_from_files(home, PASSWORD)
 
 
-async def test_a_replacement_id_cannot_echo_the_offered_value(open_as, backend):
-    note = {"text": f"Password: {PASSWORD}", "replaces": [PASSWORD]}
+@pytest.mark.parametrize("field", ["replaces", "supersedes"])
+async def test_revision_id_cannot_echo_offered_secret(open_as, backend, field):
+    note = {"text": f"Password: {PASSWORD}", field: [PASSWORD]}
     questions, data = await _offer(open_as(), [note, PUBLIC])
     assert not questions and not backend.values and not data["not_found"]
     assert [row["index"] for row in data["stored"]] == [1]
-    assert data["refused"][0]["field"] == "replaces"
+    assert data["refused"][0]["field"] == field
 
 
 async def test_repeated_secret_topics_count_before_deduplication(open_as, backend):
@@ -418,3 +426,34 @@ async def test_failed_writes_keep_names_consistent_with_stored_placeholders(
             assert all(row["refused"] == 0 for row in records)
             if failure == "after":
                 assert records[-1]["notes"][0]["id"] == entry.note
+
+
+@pytest.mark.parametrize("mode", ["auto", "legacy"])
+@pytest.mark.parametrize("change", ["classes", "project", "agent"])
+async def test_changed_keychain_offer_needs_new_consent(
+    open_as, backend, write_policy, other, mode, change
+):
+    from memoket_kite.agent import Caller
+
+    memory = open_as()
+    questions = []
+    keep = answer_with(questions, "keep")
+
+    async def change_while_waiting(context, params):
+        if change == "classes":
+            write_policy({"classes": {"flowers": {"tier": "ask", "words": ["orchid"]}}})
+        elif change == "project":
+            memory.project = other
+        else:
+            memory.caller = Caller.agent("zed")
+        return await keep(context, params)
+
+    async with Client(
+        create_server(memory), mode=mode, elicitation_callback=change_while_waiting
+    ) as client:
+        note = {"text": f"Door PIN: {PIN}", "source": "orchid"}
+        reply = await client.call_tool("remember", {"notes": [note]})
+    assert not backend.values and not memory.overview()["notes"]
+    assert reply.is_error and PIN not in reply.model_dump_json()
+    assert "flowers" not in questions[0].message
+    assert any(row["op"] == "remember" and row["refused"] for row in read_receipts(memory))

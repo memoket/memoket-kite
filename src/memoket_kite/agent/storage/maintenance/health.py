@@ -5,6 +5,8 @@ from __future__ import annotations
 import os
 import stat
 import xml.etree.ElementTree as ET
+from collections.abc import Callable
+from datetime import datetime, timezone
 from pathlib import Path
 
 from memoket_kite import _platform
@@ -16,20 +18,29 @@ from memoket_kite.agent.storage.accounts import index as access_index
 from memoket_kite.agent.storage.erasure.salt import SALT_BYTES, read_salt, salt_problem
 from memoket_kite.agent.storage.files import KEEP_SNAPSHOTS, STAGED_FILES
 from memoket_kite.agent.storage.notes.codebook import loads, parse_memory, read_legacy, xml_snapshot
-from memoket_kite.agent.storage.notes.records import note_problem
+from memoket_kite.agent.storage.notes.records import Snapshot, expired, note_problem
+from memoket_kite.agent.storage.receipts import unused, unused_before
 from memoket_kite.agent.storage.store import MemoryFile, open_file
 from memoket_kite.errors import StorageError
 from memoket_kite.governance.policy import PolicySource, kite_home
 
 
 def check_memory(
-    memory: str | os.PathLike[str] | None = None, home: str | os.PathLike[str] | None = None
+    memory: str | os.PathLike[str] | None = None,
+    home: str | os.PathLike[str] | None = None,
+    *,
+    clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
 ) -> dict[str, object]:
     """Report sizes and every problem that needs the person's action. Changes nothing."""
     file = open_file(memory, home)
     path = file.path
     problems: list[str] = []
-    report: dict[str, object] = {"path": str(path), "problems": problems}
+    report: dict[str, object] = {
+        "path": str(path),
+        "problems": problems,
+        "expired": [],
+        "unused": [],
+    }
 
     blocked = False
     if _platform.windows():
@@ -80,19 +91,32 @@ def check_memory(
     else:
         if pending is not None:
             problems.append(file.sidecar.pending_message(pending))
-    root = _check_file(file, report, problems, blocked)
+    checked = _check_file(file, report, problems, blocked)
+    root, snapshot = checked if checked is not None else (None, None)
+    records = _check_sidecar(file, root, report, problems)
+    if snapshot is not None:
+        now = clock().astimezone(timezone.utc)
+        today = now.date().isoformat()
+        used, since = receipts.usage(records or [])
+        before = unused_before(now, since)
+        for note in snapshot.notes:
+            if note.superseded_at is not None:
+                continue
+            if expired(note, today):
+                report["expired"].append(note.id)
+            elif unused(note, used, before):
+                report["unused"].append(note.id)
     if root is not None or not report.get("exists", True):
         try:
             secret_names.check_pending(file)
         except StorageError as error:
             problems.append(str(error))
-    _check_sidecar(file, root, report, problems)
     return report
 
 
 def _check_file(
     file: MemoryFile, report: dict, problems: list[str], blocked: bool
-) -> ET.Element | None:
+) -> tuple[ET.Element, Snapshot] | None:
     """Parse the file the way readers do, then validate it the way every write does."""
     path = file.path
     versions: list[Path] | None = None
@@ -192,12 +216,12 @@ def _check_file(
         problems += _private(backup, 0o600)
     for entry in access_index.backups(file):
         problems += _private(entry, 0o600)
-    return root
+    return root, snapshot
 
 
 def _check_sidecar(
     file: MemoryFile, root: ET.Element | None, report: dict, problems: list[str]
-) -> None:
+) -> list[dict[str, object]] | None:
     salt_path = file.sidecar.directory / "salt"
     report |= {"receipt_bytes": 0, "incomplete_receipt": False}
     try:
@@ -258,9 +282,11 @@ def _check_sidecar(
     except StorageError as error:
         problems.append(str(error))
         return
+    problems.extend(records.problems)
     damaged = sum(not receipts.well_formed(record) for record in records)
     if damaged:
         problems.append(f"{damaged} receipts are damaged; review and kite receipts skip them")
+    return records
 
 
 def _check_merge(path: Path, problems: list[str]) -> None:
