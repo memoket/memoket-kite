@@ -23,6 +23,7 @@
           "properties": { "secret": { "$ref": "#/$defs/secretClass" } },
           "additionalProperties": { "$ref": "#/$defs/profileClass" }
         },
+        "cues": { "$ref": "#/$defs/cues" },
         "rules": {
           "type": "object",
           "additionalProperties": false,
@@ -108,6 +109,7 @@
         "alert": { "type": "boolean" },
         "talkOnly": { "type": "boolean" },
         "words": { "$ref": "#/$defs/terms", "minItems": 1 },
+        "context": { "$ref": "#/$defs/terms", "description": "Entries of words that count in a note only when a value follows them or their field does not read as work. A class whose tier is never ignores them." },
         "except": { "$ref": "#/$defs/terms" }
       }
     },
@@ -122,7 +124,7 @@
       }
     },
     "classOverride": {
-      "description": "Changes to a built-in class: tier, alert and talkOnly replace; words and except are edited.",
+      "description": "Changes to a built-in class: tier, alert and talkOnly replace; words, context and except are edited.",
       "type": "object",
       "additionalProperties": false,
       "minProperties": 1,
@@ -131,6 +133,7 @@
         "alert": { "type": "boolean" },
         "talkOnly": { "type": "boolean" },
         "words": { "$ref": "#/$defs/termEdits" },
+        "context": { "$ref": "#/$defs/termEdits" },
         "except": { "$ref": "#/$defs/termEdits" }
       }
     },
@@ -144,6 +147,18 @@
         "alert": { "type": "boolean" },
         "talkOnly": { "type": "boolean" },
         "words": { "$ref": "#/$defs/terms", "minItems": 1 },
+        "context": { "$ref": "#/$defs/terms", "description": "Entries of words that count in a note only when a value follows them or their field does not read as work. A class whose tier is never ignores them." },
+        "except": { "$ref": "#/$defs/terms" }
+      }
+    },
+    "cues": {
+      "description": "What a note says around a class's context words. Only a profile sets them in 0.1.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "personal": { "$ref": "#/$defs/terms" },
+        "possessive": { "$ref": "#/$defs/terms" },
+        "software": { "$ref": "#/$defs/terms" },
         "except": { "$ref": "#/$defs/terms" }
       }
     },

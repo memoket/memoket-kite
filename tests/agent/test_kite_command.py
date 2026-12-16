@@ -192,6 +192,17 @@ def test_policy_check_lists_errors_by_path_and_exits_one(kite, write_policy):
     assert err.rstrip().endswith("1 error")
 
 
+def test_policy_check_escapes_lone_surrogates_in_error_paths(kite, write_policy, monkeypatch):
+    escaped = "\\" + "ud800"
+    write_policy('{"classes": {"money": {"context' + escaped + '": ["invoice"]}}}')
+    out = io.TextIOWrapper(io.BytesIO(), encoding="utf-8")
+    monkeypatch.setattr("sys.stdout", out)
+    code = kite("policy", "check")[0]
+    out.flush()
+    assert code == 1
+    assert ("$.classes.money.context" + escaped) in out.buffer.getvalue().decode("utf-8")
+
+
 def test_policy_show_prints_the_merged_policy(kite, write_policy):
     write_policy({"classes": {"money": {"words": ["escrow"]}}})
     code, out, _ = kite("policy", "show")

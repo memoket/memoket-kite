@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
@@ -23,12 +24,33 @@ EXTENDS = "kite-default@0.1"
 _PROFILE_NAME = re.compile(r"[a-z][a-z0-9-]{0,63}")
 _CLASS_NAME = re.compile(r"[a-z][a-z0-9_-]{0,31}")
 _RULE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
-_TERM = re.compile(rf"(?!!)[{SPACE_CHARS}]*[^{SPACE_CHARS}]")
+_TERM = re.compile(rf"[{SPACE_CHARS}]*(?!!)[^{SPACE_CHARS}]")
 _TERM_EDIT = re.compile(rf"!?[{SPACE_CHARS}]*[^{SPACE_CHARS}!]")
 _LABEL = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
 _HOST = re.compile(rf"{_LABEL}(?:\.{_LABEL})*|\*\.{_LABEL}(?:\.{_LABEL})+")
+# JSON decoding combines valid pairs. Any remaining surrogate cannot round-trip as UTF-8.
+_SURROGATE = re.compile("[\ud800-\udfff]")
+
+# Both runtimes must be able to compile the resulting pattern.
+TERM_LIMIT = 200
+LIST_LIMIT = 1000
 
 Check = Callable[[Any, str], None]
+
+
+def _entry_key(entry: Any) -> str:
+    """Match duplicate entries using JavaScript numbers and null for nonfinite values."""
+    if isinstance(entry, int) and not isinstance(entry, bool) and abs(entry) > 2**53:
+        try:
+            entry = float(entry)
+        except OverflowError:
+            return "null"
+    if isinstance(entry, float):
+        if not math.isfinite(entry):
+            return "null"
+        if entry.is_integer():
+            entry = int(entry)
+    return json.dumps(entry, sort_keys=True)
 
 
 @dataclass(frozen=True)
@@ -77,6 +99,7 @@ class _Checker:
         else:
             fields["profile"] = self.text(_PROFILE_NAME.fullmatch, "must be a profile name")
             fields["version"] = self.exactly("0.1")
+            fields["cues"] = self.cues
             self.object(
                 data, "$", fields, ("profile", "version", "classes", "rules", "places", "alerts")
             )
@@ -120,7 +143,7 @@ class _Checker:
             return
         if non_empty and not value:
             self.fail(path, "must not be empty")
-        if unique and len({json.dumps(entry, sort_keys=True) for entry in value}) != len(value):
+        if unique and len({_entry_key(entry) for entry in value}) != len(value):
             self.fail(path, "must not repeat an entry")
         for index, element in enumerate(value):
             item(element, f"{path}[{index}]")
@@ -139,6 +162,8 @@ class _Checker:
     def string(self, value: Any, path: str) -> None:
         if not isinstance(value, str):
             self.fail(path, "must be a string")
+        elif _SURROGATE.search(value):
+            self.fail(path, "must not hold an unpaired surrogate")
 
     def boolean(self, value: Any, path: str) -> None:
         if not isinstance(value, bool):
@@ -152,7 +177,9 @@ class _Checker:
 
     def text(self, accepts: Callable[[str], object], message: str) -> Check:
         def check(value: Any, path: str) -> None:
-            if not isinstance(value, str) or not accepts(value):
+            if isinstance(value, str) and _SURROGATE.search(value):
+                self.fail(path, "must not hold an unpaired surrogate")
+            elif not isinstance(value, str) or not accepts(value):
                 self.fail(path, message)
 
         return check
@@ -166,8 +193,23 @@ class _Checker:
             else "must be a word that does not start with !"
         )
 
-        item = self.text(regex.match, message)
-        return lambda value, path: self.array(value, path, item, non_empty=non_empty)
+        word = self.text(regex.match, message)
+
+        def item(value: Any, path: str) -> None:
+            if (
+                isinstance(value, str)
+                and len(value.encode("utf-16-le", "surrogatepass")) > 2 * TERM_LIMIT
+            ):
+                self.fail(path, f"must be at most {TERM_LIMIT} UTF-16 code units")
+            else:
+                word(value, path)
+
+        def check(value: Any, path: str) -> None:
+            if isinstance(value, list) and len(value) > LIST_LIMIT:
+                self.fail(path, f"must hold at most {LIST_LIMIT} entries")
+            self.array(value, path, item, non_empty=non_empty)
+
+        return check
 
     def hosts(self, value: Any, path: str) -> None:
         host = self.text(
@@ -197,6 +239,7 @@ class _Checker:
                     "alert": self.boolean,
                     "talkOnly": self.boolean,
                     "words": self.terms(edits=existing, non_empty=not existing),
+                    "context": self.terms(edits=existing),
                     "except": self.terms(edits=existing),
                 }
                 required = ("tier", "words") if self.user else ("tier", "alert", "words")
@@ -205,6 +248,11 @@ class _Checker:
             self.object(entry, at, fields, required, non_empty=not required)
         if not self.user and "secret" not in value:
             self.fail(path, "needs secret")
+
+    def cues(self, value: Any, path: str) -> None:
+        words = self.terms(edits=False)
+        names = ("personal", "possessive", "software", "except")
+        self.object(value, path, dict.fromkeys(names, words))
 
     def rule_lists(self, value: Any, path: str) -> None:
         def rules(op: str) -> Check:

@@ -4,21 +4,35 @@ from __future__ import annotations
 
 import functools
 import re
-from collections.abc import Iterable, Iterator
+from bisect import bisect_left, bisect_right
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
 from memoket_kite.governance._jstext import (
     SPACE,
     SPACE_CHARS,
+    SPACE_SET,
     from_utf16_view,
     js_trim,
     utf16_view,
 )
 from memoket_kite.governance.secrets import holds_note_secret, holds_secret
+from memoket_kite.governance.values import CARD_NUMBER as _CARD_NUMBER
+from memoket_kite.governance.values import SQL_INSERT as _SQL_INSERT
+from memoket_kite.governance.values import TEST_CONTEXT as _TEST_CONTEXT
+from memoket_kite.governance.values import VALUE_CHARS as _VALUE_CHARS
+from memoket_kite.governance.values import (
+    example_iban_spans,
+    given_names,
+    ibans,
+    published_card_spans,
+    resident_ids,
+    routing_numbers,
+)
 
 if TYPE_CHECKING:
-    from memoket_kite.governance.policy import Policy
+    from memoket_kite.governance.policy import NoteCues, Policy, PolicyClass
 
 Mode = Literal["content", "label", "note"]
 
@@ -31,8 +45,99 @@ SHORT_CONTENT = 600
 _HIT_CAP = 50
 
 # Case-sensitive terms a word list cannot express: `Dr Chen` is a doctor, `DR plan`
-# is not. `Dr. Chen` matches the word `dr.` instead.
+# is not. In notes the period in `Dr. Chen` is optional.
 _TITLE_PATTERNS = {"health": re.compile(r"(?<![A-Za-z0-9])Dr[ \t]+[A-Z][a-z]+")}
+_NOTE_TITLE_PATTERNS = {"health": re.compile(r"(?<![A-Za-z0-9])Dr\.?[ \t]+[A-Z][a-z]+")}
+# These labels also appear in ordinary software terms. Require a matching value.
+_BANK_SHORT_NAME = (
+    r"(?<![创構构新重搭组組自修扩擴内內封其提递遞转轉外成社移初高选選命集当當空心手家打员員施加美分"
+    r"完开開务務进進发發运運流并並平可单單多每首本该該同换換整执執])(?:工|建|农|農|中|招|交)行卡"
+)
+_NOTE_LABELS: dict[str, tuple[tuple[re.Pattern[str], str], ...]] = {
+    "money": (
+        (
+            re.compile(
+                r"(?<![a-z0-9_-])(?:(?:bank|credit|debit|prepaid)[ \t_-]?cards?|iban|sort[ \t]+code|bsb"
+                r"|401\(?k\)?|403\(?b\)?|(?:roth[ \t]+)?ira)(?![a-z0-9_-])"
+                r"|银行卡|銀行卡|储蓄卡|儲蓄卡|借记卡|借記卡|卡号|卡號|"
+                + _BANK_SHORT_NAME
+                + r"|邮储卡|郵儲卡|银联|銀聯"
+                r"|支付宝(?:账号|账户|帐号|帐户)|支付寶(?:帳號|帳戶|賬號|賬戶)"
+                r"|微信(?:支付)?(?:账号|账户|帐号|帐户|帳號|帳戶|賬號|賬戶)"
+                r"|(?:证券|股票)账户|(?:證券|股票)帳戶|开户行|開戶行",
+                re.IGNORECASE | re.ASCII,
+            ),
+            "value",
+        ),
+        (
+            re.compile(
+                r"(?<![a-z0-9_-])(?:visa|master[ \t-]?card|amex|american[ \t]+express|discover[ \t]+card"
+                r"|jcb|maestro|diners(?:[ \t]+club)?|union[ \t-]?pay|cards?)(?![a-z0-9_-])|カード",
+                re.IGNORECASE | re.ASCII,
+            ),
+            "card",
+        ),
+        (
+            re.compile(
+                r"(?<![a-z0-9_-])(?:a\/c|acct(?:[ \t_-]*(?:no\.?|number|num|#))?"
+                r"|account[ \t_-]*(?:no\.?|number|num|#)|card[ \t_-]*(?:no\.?|num(?:ber)?|#)"
+                r"|cc[ \t_-]*(?:#|no\.?|num(?:ber)?)|checking|savings)(?:(?<=[#.])|(?![a-z0-9_-]))"
+                r"|收款(?:账户|账号|帐户|帐号|帳戶|帳號)|对公(?:账户|账号)|對公(?:帳戶|帳號)"
+                r"|(?:汇款|匯款|邮局|郵局)(?:账号|账户|帳號|帳戶)|口座番号|口座|普通預金|当座預金|支店|記号",
+                re.IGNORECASE | re.ASCII,
+            ),
+            "number",
+        ),
+    ),
+    "identity": (
+        (
+            re.compile(
+                r"(?<![a-z0-9_-])(?:national[ \t]+insurance(?:[ \t]+(?:number|no\.?))?|ni[ \t]+number"
+                r"|nhs[ \t]+(?:number|no\.?)|aadhaa?r(?:[ \t]+(?:number|no\.?|card))?"
+                r"|social[ \t]+insurance[ \t]+number|tax[ \t]+file[ \t]+number|hkid|nino|itin"
+                r"|dl[ \t_-]*(?:#|no\.?|number)|medicare[ \t]+(?:number|no\.?|card)"
+                r"|personalausweis(?:[ \t_-]*(?:nr\.?|nummer))?|(?:my|his|her|your|their)[ \t]+social)"
+                r"(?:(?<=[#.])|(?![a-z0-9_-]))"
+                r"|マイナンバー|個人番号|パスポート(?:番号)?|運転免許証(?:番号)?|在留カード(?:番号)?|保険証(?:番号)?",
+                re.IGNORECASE | re.ASCII,
+            ),
+            "value",
+        ),
+        (
+            re.compile(
+                r"(?<![A-Za-z0-9_-])(?:SIN|NI|NHS|CPF|TFN|NRIC|BSN|PESEL|DNI|NIE|NIF|CURP|EIN)(?![A-Za-z0-9_-])",
+                re.ASCII,
+            ),
+            "value",
+        ),
+        (
+            re.compile(
+                r"(?<![a-z0-9_-])pan(?:[ \t]+(?:card|number|no\.?))?(?![a-z0-9_-])",
+                re.IGNORECASE | re.ASCII,
+            ),
+            "pan",
+        ),
+        (
+            re.compile(r"(?<![a-z0-9_-])my[ \t]+number(?![a-z0-9_-])", re.IGNORECASE | re.ASCII),
+            "mynumber",
+        ),
+    ),
+    "salary": (
+        (
+            re.compile(
+                r"(?<![a-z0-9_-])(?:bonus(?:es)?|total[ \t]+comp(?:ensation)?|comp|tc|ctc"
+                r"|take[ \t-]?home(?:[ \t]+pay)?|base[ \t]+(?:pay|salary)|annual[ \t]+(?:pay|income)"
+                r"|(?:got|get|gets|getting|gave|a|my|pay)[ \t]+raise"
+                r"|(?:hourly|daily|day|consulting|billing)[ \t]+rate"
+                r"|(?:i|she|he|they)(?:[ \t]+(?:now|still|only|currently|probably))?[ \t]+"
+                r"(?:earn|earns|earned|earning|make|makes|made|making)|offer(?=[ \t]*:))(?![a-z0-9_-])"
+                r"|年収|月給|給料|給与|ボーナス|手取り|時給|年俸|賞与",
+                re.IGNORECASE | re.ASCII,
+            ),
+            "amount",
+        ),
+    ),
+}
 
 _PRINTABLE_ASCII = re.compile(r"[\x20-\x7e]+")
 # The ASCII words of a text, cut where the term regexes' edges cut them.
@@ -40,6 +145,283 @@ _TOKEN = re.compile(r"[A-Za-z0-9]+")
 _LETTERS_AND_DIGITS = frozenset("abcdefghijklmnopqrstuvwxyz0123456789")
 _SPACE_RUN = re.compile(f"{SPACE}+")
 _CURLY_APOSTROPHES = str.maketrans({"\u2018": "'", "\u2019": "'"})
+_TERM_SPACES = re.compile(r" +")
+_LABEL_TERM_SPACES = re.compile(r"(?<![ -])-*[ ][ -]*")
+
+# Pin lowercase mappings to keep UTF-16 offsets stable across Unicode versions.
+# Each run stores hexadecimal start, count, delta and step.
+_FOLD_RUNS = (
+    "00C0:23:32:1 00D8:7:32:1 0100:24:1:2 0132:3:1:2 0139:8:1:2 014A:23:1:2 0178:1:-121:1 "
+    "0179:3:1:2 0181:1:210:1 0182:2:1:2 0186:1:206:1 0187:1:1:1 0189:2:205:1 018B:1:1:1 "
+    "018E:1:79:1 018F:1:202:1 0190:1:203:1 0191:1:1:1 0193:1:205:1 0194:1:207:1 "
+    "0196:1:211:1 0197:1:209:1 0198:1:1:1 019C:1:211:1 019D:1:213:1 019F:1:214:1 "
+    "01A0:3:1:2 01A6:1:218:1 01A7:1:1:1 01A9:1:218:1 01AC:1:1:1 01AE:1:218:1 01AF:1:1:1 "
+    "01B1:2:217:1 01B3:2:1:2 01B7:1:219:1 01B8:1:1:1 01BC:1:1:1 01C4:1:2:1 01C5:1:1:1 "
+    "01C7:1:2:1 01C8:1:1:1 01CA:1:2:1 01CB:9:1:2 01DE:9:1:2 01F1:1:2:1 01F2:2:1:2 "
+    "01F6:1:-97:1 01F7:1:-56:1 01F8:20:1:2 0220:1:-130:1 0222:9:1:2 023A:1:10795:1 "
+    "023B:1:1:1 023D:1:-163:1 023E:1:10792:1 0241:1:1:1 0243:1:-195:1 0244:1:69:1 "
+    "0245:1:71:1 0246:5:1:2 0370:2:1:2 0376:1:1:1 037F:1:116:1 0386:1:38:1 0388:3:37:1 "
+    "038C:1:64:1 038E:2:63:1 0391:17:32:1 03A3:9:32:1 03CF:1:8:1 03D8:12:1:2 03F4:1:-60:1 "
+    "03F7:1:1:1 03F9:1:-7:1 03FA:1:1:1 03FD:3:-130:1 0400:16:80:1 0410:32:32:1 "
+    "0460:17:1:2 048A:27:1:2 04C0:1:15:1 04C1:7:1:2 04D0:48:1:2 0531:38:48:1 1E00:75:1:2 "
+    "1E9E:1:-7615:1 1EA0:48:1:2 FF21:26:32:1"
+)
+
+
+def _fold_table(ascii: bool) -> dict[int, int]:
+    table = {code: code + 32 for code in range(0x41, 0x5B)} if ascii else {}
+    for run in _FOLD_RUNS.split():
+        start, count, delta, step = run.split(":")
+        code = int(start, 16)
+        for _ in range(int(count)):
+            table[code] = code + int(delta)
+            code += int(step)
+    return table
+
+
+_TERM_FOLD = _fold_table(ascii=True)
+# Titles and given names rely on ASCII capitals.
+_TEXT_FOLD = _fold_table(ascii=False)
+
+_QUOTED_CODE = re.compile(r"```[\s\S]*?```|`[^`\n\r\u2028\u2029]*`")
+_ASCII_RUN = re.compile(r"[!-~]+")
+_CODE_MARK = re.compile(r"[.\\/@(]")
+_CODE_SHAPE = re.compile(
+    r":\/\/|\\|(?<![A-Za-z0-9_])\/[A-Za-z0-9_.~-]"
+    r"|(?<![0-9])\/[^/]*\/|\/[0-9]*[^0-9/][^/]*\/|\/[0-9]+\/(?![0-9])"
+    r"|[A-Za-z0-9_]\.[A-Za-z_][A-Za-z0-9_]"
+)
+_CALL = re.compile(r"[A-Za-z0-9_]\((?![0-9]|s\))")
+# A parenthetical description such as `MRI(brain)` can resemble a function call.
+_DESCRIPTION = re.compile(
+    r"\((?![^)]{0,40}[a-z][A-Z])[A-Za-z\u3400-\u9fff](?:[A-Za-z0-9\u3400-\u9fff '&/+.-]|, ){0,39}\)"
+)
+_RUN_START = "<([{'\"*@"
+_CODE_TAIL = ".,;:!?"
+_RUN_END = ".,;:!?)]}'\"*>"
+_DOCUMENT_FILE = re.compile(
+    r"(?<=[A-Za-z0-9_)\]-])\.(?:pdf|docx?|odt|rtf|pages|txt|text|md|markdown|csv|tsv|xlsx?|ods"
+    r"|numbers|pptx?|odp|key|jpe?g|png|gif|hei[cf]|tiff?|bmp|webp|eml|msg|mbox|vcf|ics|zip|gz"
+    r"|tgz|tar|7z|rar|bz2|xz|dmg|mp3|m4a|wav|mp4|mov|epub|ofx|qfx)$",
+    re.IGNORECASE | re.ASCII,
+)
+_SOURCE_FILE = re.compile(
+    r"(?<=[A-Za-z0-9_-])\.(?:py|pyi|pyx|ipynb|js|jsx|mjs|cjs|ts|tsx|mts|cts|go|rs|java|kt|kts"
+    r"|scala|swift|c|h|cc|cpp|cxx|hpp|cs|fs|rb|php|pl|lua|jl|dart|ex|exs|erl|hs|clj|sql|sh|bash"
+    r"|zsh|ps1|bat|css|scss|sass|less|vue|svelte|proto|graphql|gql|tf|gradle|wasm|so|dll|dylib"
+    r"|class|jar|prisma|sol)$",
+    re.IGNORECASE | re.ASCII,
+)
+_DATA_FILE = re.compile(
+    r"(?<=[A-Za-z0-9_-])\.(?:json|jsonl|yaml|yml|toml|ini|cfg|conf|env|lock|xml|html?|map|snap"
+    r"|tmpl|j2|hbs|ejs)$",
+    re.IGNORECASE | re.ASCII,
+)
+_PROJECT_FILE = re.compile(
+    r"(?:readme|changelog|changes|history|license|licence|copying|notice|authors|contributing"
+    r"|security|code_of_conduct|todo)\.[A-Za-z]+",
+    re.IGNORECASE | re.ASCII,
+)
+_PATH = re.compile(r"[/\\]")
+_CODE_FOLDER = re.compile(
+    r"(?:^|[/\\:])(?:src|lib|libs|test|tests|spec|specs|fixture|fixtures|testdata|mock|mocks"
+    r"|assets|static|public|dist|build|vendor|node_modules|packages|docs|templates|examples"
+    r"|scripts|migrations|seeds)(?=[/\\:]|$)",
+    re.IGNORECASE | re.ASCII,
+)
+_PERSONAL_FOLDER = re.compile(
+    r"(?:^|[/\\:])(?:personal|private|documents|desktop|downloads|pictures|photos|scans)"
+    r"(?=[/\\:]|$)",
+    re.IGNORECASE | re.ASCII,
+)
+_HOME_FOLDER = re.compile(
+    r"(?:~|\/Users\/[^/]+|\/home\/[^/]+|[A-Za-z]:\\Users\\[^\\]+)[/\\][^/\\]+",
+    re.IGNORECASE | re.ASCII,
+)
+_CODE_HOST = re.compile(
+    r":\/\/(?:[A-Za-z0-9-]+\.)*(?:github\.com|gitlab\.com|bitbucket\.org|githubusercontent\.com)"
+    r"(?![A-Za-z0-9.-])",
+    re.IGNORECASE | re.ASCII,
+)
+_WEB_HOST = re.compile(
+    r"(?:[A-Za-z0-9-]{1,63}\.){1,8}[A-Za-z]{2,63}(?::[0-9]{1,5})?",
+    re.IGNORECASE | re.ASCII,
+)
+_MAILBOX = re.compile(
+    r"(?:mailto:)?[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63}){0,8}"
+    r"\.[A-Za-z][A-Za-z0-9-]{1,62}",
+    re.IGNORECASE | re.ASCII,
+)
+
+_SENTENCE_END = re.compile(rf"[\n\r\u2028\u2029;\uff1b\u3002\uff01\uff1f]|[.!?](?={SPACE}|\Z)")
+_CLAUSE_END = re.compile(
+    rf"[\n\r\u2028\u2029;\uff1b\u3002\uff01\uff1f\uff0c\u3001\u2013\u2014()\uff08\uff09]"
+    rf"|[.!?,](?={SPACE}|\Z)|(?<={SPACE})-(?={SPACE})"
+)
+_NAME_POSSESSIVE = re.compile(r"(?<![A-Za-z0-9_'])[A-Z][a-z]{1,29}'s(?![A-Za-z0-9])")
+_CJK_NAME_POSSESSIVE = re.compile(
+    r"[王李张刘陈杨黄赵吴周徐孙马朱胡郭何高林罗郑梁谢宋唐许韩冯邓曹彭曾肖田董袁潘于蒋蔡余杜叶程苏魏吕丁任沈姚卢姜崔钟谭陆汪范金石廖贾夏韦付方白邹孟熊秦邱江尹薛闫段雷侯龙史陶黎贺顾毛郝龚邵万钱严覃武戴莫孔向汤張劉陳楊黃趙吳孫馬羅鄭謝許韓馮鄧蕭葉蘇魏呂盧鍾譚陸賈韋鄒閆龍陶賀顧龔萬錢嚴湯]"
+    r"[\u4e00-\u9fff]{1,2}的"
+)
+_CAPITALIZED_WORD = re.compile(r"(?<![A-Za-z0-9_'])[A-Z][a-z]{1,14}(?![A-Za-z0-9_])")
+_PERSON_TITLE = re.compile(
+    r"(?<![A-Za-z0-9_])(?:CEO|CTO|CFO|COO|CIO|CPO|CMO|CISO|VP|SVP|EVP|GM|PM)(?![A-Za-z0-9_])"
+    r"|(?<![A-Za-z0-9_])(?:ceo|cto|cfo|coo|cio|cpo|cmo|vp|candidate|owner|customer|client|patient"
+    r"|employee|colleague|coworker|co-worker|teammate|manager|intern|contractor|applicant|founder"
+    r"|co-?founder|boss|director|recruiter)'s(?![A-Za-z0-9])",
+    re.IGNORECASE | re.ASCII,
+)
+_CJK_PERSON = re.compile(
+    r"[王李张刘陈杨黄赵吴徐孙朱胡郭林罗郑梁谢宋唐韩冯邓曹彭曾肖田董袁潘蒋蔡杜叶苏魏吕丁沈姚卢姜崔谭陆汪廖贾夏韦邹孟熊秦邱尹薛闫雷侯陶黎贺郝龚邵覃戴莫孔汤張劉陳楊黃趙吳孫羅鄭謝韓馮鄧蕭葉蘇魏呂盧譚陸賈韋鄒閆陶賀龔湯](?:总|總|工|经理|經理|总监|總監|老师|老師|主管|主任|老板|老闆|律师|律師|医生|醫生|博士|教授"
+    r"|先生|女士|小姐|阿姨|姐|哥)"
+)
+# A phrase such as `medical records importer` refers to software even beside a name.
+_COMPOUND_GAP = re.compile(r"[ \t_/-]*(?:[A-Za-z0-9]{1,24}[ \t_/-]+){0,2}", re.ASCII)
+_FUNCTION_WORDS = frozenset(
+    "a about after an and are as at be because been before but by during for from had has"
+    " have he her his in into is it its my of on or our out over she since so than that the"
+    " their them then they this through to until was we were when while with your".split()
+)
+_CJK_NAME_BEFORE = re.compile(
+    r"[王李张刘陈杨黄赵吴徐孙朱胡郭林罗郑梁谢宋唐韩冯邓曹彭曾肖田董袁潘蒋蔡杜叶苏魏吕丁沈姚卢姜崔谭陆汪廖贾夏韦邹孟熊秦邱尹薛闫雷侯陶黎贺郝龚邵覃戴莫孔汤張劉陳楊黃趙吳孫羅鄭謝韓馮鄧蕭葉蘇魏呂盧譚陸賈韋鄒閆陶賀龔湯][\u4e00-\u9fff]{1,2}\Z"
+)
+_EMPHASIS = frozenset("*_")
+
+_MASK = r"[*\u2022\u25cf#xX]"
+_NUMBER = (
+    r"(?:[0-9]{1,3}(?:[,.' _\u00a0][0-9]{2,3}){1,5}(?:[.,][0-9]{1,2})?|[0-9]{1,12}(?:[.,][0-9]{1,2})?)"
+    r"(?![0-9])"
+)
+_CURRENCY = (
+    r"[$\u00a3\u00a5\u20a0-\u20bf\uffe5]"
+    r"|(?:usd|eur|gbp|chf|cny|rmb|jpy|cad|aud|hkd|sgd|inr|nzd|sek|nok|dkk|krw|brl|mxn)(?![A-Za-z])"
+)
+_CURRENCY_WORD = (
+    r"(?:dollars?|bucks|euros?|pounds?|yuan|rupees?|yen)(?![A-Za-z])"
+    r"|元|块|美元|欧元|英镑|日元|港币|塊|歐元|英鎊|港幣|円"
+)
+_SCALE = (
+    r"(?:k|m|mm|bn|million|millions|thousand|l|lakhs?|lacs?|crores?|cr|lpa|w)(?![A-Za-z])"
+    r"|万|千|百万|亿|萬|百萬|億"
+)
+_RATE = r"(?:\/|per[ \t]+)(?:h|hr|hour|mo|month|yr|year|annum|wk|week|day)(?![A-Za-z])"
+_STRONG_VALUE = re.compile(
+    r"(?<![0-9A-Za-z])[0-9*\u2022\u25cf#xX._]{3}[-. ][0-9*\u2022\u25cf#xX._]{2}[-. ][0-9]{4}(?![0-9])"
+    rf"|(?<![*\u2022\u25cf#xX0-9A-Za-z]){_MASK}{{4}}(?:[ -]?{_MASK}{{4}}){{0,2}}[ -]?[0-9]{{4}}(?![0-9])"
+    r"|(?<![0-9])(?:[0-9]{4}[ -]?){3}[0-9]{1,7}(?![0-9])"
+    r"|(?<![0-9A-Za-z_])[A-Za-z]{1,2}[0-9]{6,9}(?![0-9A-Za-z_])"
+    rf"|(?:{_CURRENCY})[ \t]?{_NUMBER}"
+    rf"|(?<![0-9A-Za-z_.,]){_NUMBER}[ \t]?(?:(?:{_SCALE})[ \t]?)?(?:{_CURRENCY}|{_CURRENCY_WORD})",
+    re.IGNORECASE | re.ASCII,
+)
+_COUNTED_VALUE = re.compile(
+    r"(?<![0-9A-Za-z_])[0-9]{8,}[Xx]?(?![0-9A-Za-z_])"
+    r"|(?<![0-9A-Za-z_.,'])[0-9]{1,3}(?:[,'_][0-9]{3}){1,5}(?![0-9]|[.,][0-9])",
+    re.ASCII,
+)
+# Match a rate or decimal before its year-like prefix, as in `2000/mo`.
+_WEAK_VALUE = re.compile(
+    rf"(?<![A-Za-z0-9_.,]){_NUMBER}[ \t]?(?:{_SCALE}|{_RATE})"
+    r"|(?<![A-Za-z0-9_.,])[0-9]{3,12}[.,][0-9]{2}(?![0-9]|[.,][0-9])"
+    r"|(?<![A-Za-z0-9_.,/#-])(?:[A-Za-z]{1,3}-?)?[0-9](?:[ -]?[0-9]){3,11}(?![0-9])"
+    r"|(?<![A-Za-z0-9_.,])[0-9]{1,3}(?:[. \u00a0][0-9]{3}){1,5}(?![0-9]|[.,][0-9])",
+    re.IGNORECASE | re.ASCII,
+)
+_IDENTIFIER = re.compile(
+    r"(?<![A-Za-z0-9_])(?=[A-Z0-9]{6,20}(?![A-Za-z0-9_]))(?=[A-Z]{0,5}[0-9])(?=(?:[A-Z]*[0-9]){2})"
+    r"(?![A-Z]+[0-9]{1,4}(?![A-Za-z0-9_]))(?![0-9]+(?![A-Za-z0-9_]))[A-Z0-9]{6,20}",
+    re.ASCII,
+)
+_NOT_DIGITS = re.compile(r"[^0-9]+")
+_NUMBER_AFTER_HASH = re.compile(r"[ \t]{0,2}[0-9]{4,19}(?![0-9])", re.ASCII)
+_MASKED_CARD = re.compile(
+    rf"(?<![*\u2022\u25cf#xX0-9A-Za-z]){_MASK}{{4}}(?:[ -]?{_MASK}{{4}}){{0,2}}[ -]?[0-9]{{4}}(?![0-9])"
+)
+_SHORT_MASK = re.compile(
+    r"(?<![A-Za-z0-9*\u2022\u25cf#])[*\u2022\u25cfxX]{1,4}[ -]?[0-9]{4}(?![0-9])"
+)
+_PAYMENT_HANDLE = re.compile(
+    r"(?:支付宝|支付寶|微信(?:支付)?)(?:账号|账户|帐号|帐户|帳號|帳戶|賬號|賬戶)[ \t]*(?::[ \t]*)?"
+    r"(?:[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63}){0,8}|wxid_[A-Za-z0-9_-]{3,40})"
+)
+_TABLE_LINE = re.compile(r"(?<![^\n\r])[^\n\r]*(?:\|[^\n\r]*\||\t|,)[^\n\r]*")
+_AMOUNT = re.compile(
+    rf"(?:{_CURRENCY})[ \t]?{_NUMBER}"
+    rf"|(?<![0-9A-Za-z_.,]){_NUMBER}[ \t]?(?:(?:{_SCALE})[ \t]?)?(?:{_CURRENCY}|{_CURRENCY_WORD})"
+    rf"|(?<![A-Za-z0-9_.,]){_NUMBER}[ \t]?(?:{_SCALE}|{_RATE})",
+    re.IGNORECASE | re.ASCII,
+)
+# The fourth letter of an Indian PAN identifies the type of holder.
+_PAN = re.compile(
+    r"(?<![A-Za-z0-9])[A-Z]{3}[PCHFATBLJG][A-Z][0-9]{4}[A-Z](?![A-Za-z0-9])", re.ASCII
+)
+_MY_NUMBER = re.compile(r"(?<![0-9])[0-9]{4}[ -]?[0-9]{4}[ -]?[0-9]{4}(?![0-9])", re.ASCII)
+_SORT_CODE_ACCOUNT = re.compile(
+    r"(?<![0-9])[0-9]{2}-[0-9]{2}-[0-9]{2}[ ,]{1,2}[0-9]{8}(?![0-9])", re.ASCII
+)
+_UPI_ID = re.compile(
+    r"(?<![A-Za-z0-9])upi(?:[ \t_-]?(?:id|handle|vpa|address))?[ \t]*(?:[:=][ \t]*)?"
+    r"[A-Za-z0-9._-]{2,64}@[A-Za-z]{2,32}(?![A-Za-z0-9.@])",
+    re.IGNORECASE | re.ASCII,
+)
+_LAST_DIGITS_VALUE = re.compile(r"(?:尾号|尾號|尾数|尾數|下4桁|下四桁)[ \t]*[0-9]{4}(?![0-9])")
+_CARD_MENTION = re.compile(
+    r"卡|カード|(?<![A-Za-z0-9])cards?(?![A-Za-z0-9])", re.IGNORECASE | re.ASCII
+)
+_ACCOUNT_WORD = re.compile(
+    r"(?<![A-Za-z0-9])(?:routing|aba|rtn|accounts?|acct|checking|savings|ach|wire|bank(?:ing)?"
+    r"|deposit)(?![A-Za-z0-9])|账户|账号|帐户|帐号|帳戶|帳號|賬戶|賬號|银行|銀行|汇款|匯款|电汇|電匯",
+    re.IGNORECASE | re.ASCII,
+)
+_LINE = re.compile(r"[^\n\r\u2028\u2029]+")
+# A comma before a digit can be part of a number.
+_CELL_COMMA = re.compile(
+    r",(?=[^0-9\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff])"
+)
+_PLAIN_YEAR = re.compile(r"(?:19|20)[0-9]{2}|(?:19|20)[0-9]{2}-[0-9]{1,2}-[0-9]{1,2}", re.ASCII)
+_LAST_DIGITS = re.compile(
+    r"(?<![A-Za-z0-9])(?:last|final|ending|ends)(?![A-Za-z0-9])|尾号|尾数|尾號|尾數|[后後末][四4]位|下[四4]桁",
+    re.IGNORECASE | re.ASCII,
+)
+_UNIT_AFTER = re.compile(r"[ \t]{0,2}(%|[A-Za-z]{1,12})(?![A-Za-z])", re.ASCII)
+_WORD_BEFORE = re.compile(r"(?<![A-Za-z])([A-Za-z]{1,12})[ \t]{0,2}[:#]?[ \t]{0,2}\Z", re.ASCII)
+_PORT_AFTER_HOST = re.compile(
+    rf"[^{SPACE_CHARS}]*(?:\.[^{SPACE_CHARS}]*|localhost|:\/\/[^{SPACE_CHARS}/:@]+):\Z",
+    re.IGNORECASE,
+)
+_UNITS = frozenset(
+    "% percent ms msec s sec secs second seconds min mins minute minutes h hr hrs hour hours d day"
+    " days wk week weeks mo month months yr year years rows row records record items item"
+    " requests request req reqs rps qps tps users user files file lines line loc bytes byte b kb"
+    " mb gb tb kib mib gib px pt em times retries tries attempts calls tokens token chars"
+    " characters entries entry events event messages msgs docs pages results ops iterations"
+    " steps threads workers connections conns nodes pods cores errors tests cases commits words"
+    " columns cols fields keys ids accounts customers orders transactions invoices jobs tasks"
+    " queries rules points".split()
+)
+_REFERENCES = frozenset(
+    "port ports pr prs mr issue issues ticket tickets bug bugs version ver build builds line"
+    " lines http https error errors err status step release sprint rfc iso commit pid row"
+    " page item node attempt run job task story epic cve ref chapter section figure table"
+    " option rule column phase round batch region zone room ext vlan timeout timeouts".split()
+)
+_DIGIT = re.compile(r"[0-9\uff10-\uff19]")
+_LETTERS = re.compile(r"[A-Za-z]+")
+_TIMES = re.compile(
+    r"(?<![A-Za-z0-9])[0-9]{1,2}(?::[0-9]{2})?[ \t]?(?:am|pm)(?![A-Za-z0-9])"
+    r"|(?<![A-Za-z0-9:])[0-9]{1,2}:[0-9]{2}(?![0-9:])(?![ \t]?(?:utc|gmt|z)(?![A-Za-z0-9]))"
+    r"|(?<![A-Za-z0-9])[0-9]{1,2}(?:st|nd|rd|th)(?![A-Za-z0-9])(?![ \t]*-[ \t]*party)"
+    r"(?![ \t]+(?:attempts?|tries|try|retry|retries|pass|passes|runs?|calls?|requests?"
+    r"|times?|iterations?|pages?|rows?|columns?|items?|steps?|lines?|fields?|bytes?"
+    r"|characters?|digits?|batch|batches|levels?|layers?|nodes?|shards?|replicas?"
+    r"|workers?|versions?|releases?|builds?|tests?|cases?|records?|entry|entries"
+    r"|tokens?|rounds?|chunks?|frames?|slots?|tiers?|tabs?|queries|query|percentiles?"
+    r"|party|parties)(?![A-Za-z0-9]))"
+    r"|(?<![0-9])[0-9]{1,2}[号日](?!志|集群|节点|机|服务器|库|表|实例|分片|环境|版|端口|字段|进程|线程|队列)",
+    re.IGNORECASE | re.ASCII,
+)
+
+Span = tuple[int, int]
 
 
 @dataclass(frozen=True)
@@ -68,26 +450,46 @@ class _Matcher:
 def _matcher(terms: tuple[str, ...], label: bool) -> _Matcher:
     """Compile a word list. List order decides between overlapping ASCII words."""
     edge = "a-z0-9" if label else "a-z0-9_-"
-    space = f"[{SPACE_CHARS}-]+" if label else f"{SPACE}+"
-    alternatives: list[str] = []
+    space = f"[{SPACE_CHARS}-]" if label else SPACE
+
+    spaces = _LABEL_TERM_SPACES if label else _TERM_SPACES
+
+    def body_of(term: str) -> str:
+        """Combine repeated separators to avoid backtracking over adjacent runs."""
+        parts, at = [], 0
+        for run in spaces.finditer(term):
+            size = run.end() - run.start()
+            parts += [
+                re.escape(term[at : run.start()]),
+                space + ("+" if size == 1 else f"{{{size},}}"),
+            ]
+            at = run.end()
+        return "".join(parts) + re.escape(term[at:])
+
+    head = f"(?<![{edge}])"
+    alternatives: list[tuple[bool, str]] = []
     others: list[str] = []
     anchors: set[str] | None = set()
     for raw in terms:
-        term = js_trim(raw).lower().translate(_CURLY_APOSTROPHES)
+        term = _term_key(raw)
         if not term:
             continue
         if not _PRINTABLE_ASCII.fullmatch(term):
             others.append(utf16_view(term))
             continue
-        if anchors is not None and term[0] in _LETTERS_AND_DIGITS:
+        needs_edge = term[0] in _LETTERS_AND_DIGITS
+        if anchors is not None and needs_edge:
             anchors.add(_TOKEN.match(term).group())
         else:
             anchors = None
-        head = f"(?<![{edge}])" if term[0] in _LETTERS_AND_DIGITS else ""
         tail = f"(?![{edge}])" if term[-1] in _LETTERS_AND_DIGITS else ""
-        body = "".join(space if char == " " else re.escape(char) for char in term)
-        alternatives.append(head + body + tail)
-    pattern = re.compile("|".join(alternatives), re.IGNORECASE | re.ASCII) if alternatives else None
+        alternatives.append((needs_edge, body_of(term) + tail))
+    # Check a shared word boundary once per position, even for long software word lists.
+    if anchors is not None and alternatives:
+        source = head + "(?:" + "|".join(body for _, body in alternatives) + ")"
+    else:
+        source = "|".join(head + body if needs_edge else body for needs_edge, body in alternatives)
+    pattern = re.compile(source, re.IGNORECASE | re.ASCII) if source else None
     return _Matcher(pattern, tuple(others), None if anchors is None else frozenset(anchors))
 
 
@@ -136,6 +538,577 @@ def _hits(
     return count, list(keys)
 
 
+def _term_key(raw: str) -> str:
+    """Normalize terms for both matching and context lookup."""
+    return js_trim(raw).translate(_TERM_FOLD).translate(_CURLY_APOSTROPHES)
+
+
+@functools.lru_cache(maxsize=256)
+def _split(words: tuple[str, ...], context: tuple[str, ...]) -> tuple[_Matcher, _Matcher]:
+    """Compile separate matchers for standalone and context-dependent terms."""
+    marked = frozenset(_term_key(term) for term in context)
+    alone, cued = [], []
+    for term in words:
+        target = cued if _term_key(term) in marked else alone
+        target.append(term)
+    return _matcher(tuple(alone), False), _matcher(tuple(cued), False)
+
+
+def _occurrences(text: str, term: str) -> Iterator[Span]:
+    at = text.find(term)
+    while at >= 0:
+        yield at, at + len(term)
+        at = text.find(term, at + len(term))
+
+
+def _spans(text: str, matcher: _Matcher, words: frozenset[str]) -> list[Span]:
+    ascii = matcher.ascii
+    if ascii is not None and matcher.anchors is not None and not matcher.anchors & words:
+        ascii = None
+    found = [hit.span() for hit in ascii.finditer(text)] if ascii else []
+    for term in matcher.others:
+        found.extend(_occurrences(text, term))
+    return found
+
+
+def _document(run: str, call: bool) -> tuple[Span, bool] | None:
+    """Return the extension span and personal cue flag, or None for code."""
+    lead = len(run) - len(run.lstrip(_RUN_START))
+    core = run[lead:].rstrip(_RUN_END)
+    path = core.split("#", 1)[0].split("?", 1)[0]
+    end = lead + len(core)
+    if _SOURCE_FILE.search(path):
+        return None
+    found = _DOCUMENT_FILE.search(path)
+    if found and "://" in core and not _CODE_HOST.search(core):
+        return (lead + found.start(), lead + found.end()), True
+    personal = _PERSONAL_FOLDER.search(core) is not None
+    home = _HOME_FOLDER.match(core)
+    folders = core[home.end() :] if home else core
+    if not personal and (call or _CODE_FOLDER.search(folders) or _DATA_FILE.search(path)):
+        return None
+    if found:
+        own = personal or _PATH.search(path) or not _PROJECT_FILE.fullmatch(path)
+        return (lead + found.start(), lead + found.end()), bool(own)
+    if personal or _PATH.search(core) or _WEB_HOST.fullmatch(core):
+        return (end, end), personal
+    return None
+
+
+def _holds_call(view: str, start: int, text: str) -> bool:
+    """Distinguish calls from parenthetical descriptions."""
+    for hit in _CALL.finditer(text):
+        if _DESCRIPTION.match(view, start + hit.end() - 1) is None:
+            return True
+    return False
+
+
+def _shows_code(text: str, call: bool) -> bool:
+    """Check for a call, a path or a file extension."""
+    if call or _CODE_SHAPE.search(text):
+        return True
+    path = text.rstrip(_RUN_END).split("#", 1)[0].split("?", 1)[0]
+    return any(found.search(path) for found in (_DOCUMENT_FILE, _SOURCE_FILE, _DATA_FILE))
+
+
+def _mask_quotes(view: str, code: list[Span]) -> str:
+    def blank(hit: re.Match[str]) -> str:
+        quoted = hit.group()
+        inner = quoted[1:-1]
+        # Backticks around a personal document should preserve the file name.
+        if not quoted.startswith("``") and _ASCII_RUN.fullmatch(inner):
+            found = _document(inner, _holds_call(inner, 0, inner))
+            if found is not None and found[1]:
+                return f" {inner} "
+        code.append(hit.span())
+        return " " * len(quoted)
+
+    return _QUOTED_CODE.sub(blank, view)
+
+
+def _blank_code(view: str) -> tuple[str, list[Span], list[Span], bool]:
+    """Return offset-preserving masked text, code spans, document spans and a personal cue flag."""
+    code: list[Span] = []
+    documents: list[Span] = []
+    cue = False
+
+    view = _mask_quotes(view, code)
+    if not _CODE_MARK.search(view):
+        return view, code, documents, cue
+    blanks: list[Span] = []
+
+    def classify(text: str, begin: int) -> None:
+        nonlocal cue
+        if "@" in text and _MAILBOX.fullmatch(text.lstrip(_RUN_START).rstrip(_RUN_END)):
+            documents.append((begin, begin + len(text)))
+            return
+        call = _holds_call(view, begin, text)
+        if not _shows_code(text, call):
+            return
+        document = _document(text, call)
+        if document is None:
+            # Punctuation after code still ends the sentence.
+            stop = begin + len(text.rstrip(_CODE_TAIL))
+            blanks.append((begin, stop))
+            code.append((begin, stop))
+            return
+        (low, high), personal = document
+        documents.append((begin, begin + len(text)))
+        cue = cue or personal
+        if low < high:
+            blanks.append((begin + low, begin + high))
+
+    for run in _ASCII_RUN.finditer(view):
+        text = run.group()
+        if not _CODE_MARK.search(text):
+            continue
+        # A Markdown link target can be code even when its label is prose.
+        link = text.find("](")
+        if link >= 0:
+            classify(text[: link + 1], run.start())
+            classify(text[link + 2 :], run.start() + link + 2)
+        else:
+            classify(text, run.start())
+    if blanks:
+        parts, at = [], 0
+        for begin, stop in blanks:
+            parts += [view[at:begin], " " * (stop - begin)]
+            at = stop
+        view = "".join(parts) + view[at:]
+    return view, code, documents, cue
+
+
+def _ends(view: str, pattern: re.Pattern[str]) -> list[int]:
+    return [hit.start() for hit in pattern.finditer(view)]
+
+
+def _around(ends: list[int], start: int, end: int, size: int) -> Span:
+    """Return the enclosing clause or sentence as a half-open interval."""
+    at = bisect_left(ends, start)
+    low = ends[at - 1] + 1 if at else 0
+    after = bisect_left(ends, end)
+    return low, ends[after] if after < len(ends) else size
+
+
+class _Surroundings:
+    """Cache personal and software cues for one note field."""
+
+    def __init__(
+        self, view: str, code: list[Span], documents: list[Span], cue: bool, cues: NoteCues
+    ) -> None:
+        self._view = view
+        self._code = code
+        self._documents = documents
+        self._document_cue = cue
+        self._cues = cues
+
+    @functools.cached_property
+    def _named(self) -> str:
+        return _without_exceptions(self._view, self._cues.exceptions, False)
+
+    @functools.cached_property
+    def _named_words(self) -> frozenset[str]:
+        return _words_of(self._named)
+
+    @functools.cached_property
+    def _personal(self) -> tuple[int, int] | None:
+        """The first end and the last start of the field's personal cues, or None."""
+        found = _spans(self._named, _matcher(self._cues.personal, False), self._named_words)
+        found += [hit.span() for hit in _TIMES.finditer(self._view)]
+        found += [hit.span() for hit in _NAME_POSSESSIVE.finditer(self._named)]
+        if not found:
+            return None
+        return min(stop for _, stop in found), max(begin for begin, _ in found)
+
+    @functools.cached_property
+    def _possessive_ends(self) -> list[int]:
+        possessive = _matcher(self._cues.possessive, False)
+        found = [stop for _, stop in _spans(self._named, possessive, self._named_words)]
+        found += [hit.end() for hit in _NAME_POSSESSIVE.finditer(self._named)]
+        found += [hit.end() for hit in _CJK_NAME_POSSESSIVE.finditer(self._named)]
+        return sorted(found)
+
+    @functools.cached_property
+    def _clause_ends(self) -> list[int]:
+        return _ends(self._view, _CLAUSE_END)
+
+    @functools.cached_property
+    def _sentence_ends(self) -> list[int]:
+        return _ends(self._view, _SENTENCE_END)
+
+    @functools.cached_property
+    def _people(self) -> list[int]:
+        """Return the sorted offsets of names, roles and titles."""
+        named = self._named
+        names = given_names()
+        found = [hit.start() for hit in _CAPITALIZED_WORD.finditer(named) if hit.group() in names]
+        found += [hit.start() for hit in _PERSON_TITLE.finditer(named)]
+        found += [hit.start() for hit in _CJK_PERSON.finditer(named)]
+        return sorted(found)
+
+    @functools.cached_property
+    def _software(self) -> tuple[list[int], list[int]]:
+        """Return parallel lists of start and end offsets for software terms and code."""
+        software = _matcher(self._cues.software, False)
+        found = _spans(self._view, software, _words_of(self._view))
+        # Software terms in personal paths can be ordinary folder names.
+        if self._documents:
+            starts = [begin for begin, _ in self._documents]
+
+            def inside(begin: int, stop: int) -> bool:
+                at = bisect_right(starts, begin) - 1
+                return at >= 0 and self._documents[at][1] >= stop
+
+            found = [span for span in found if not inside(*span)]
+        found = sorted(found + self._code)
+        return [begin for begin, _ in found], [stop for _, stop in found]
+
+    def _compound(self, start: int, end: int) -> bool:
+        """Check whether the term belongs to a software phrase."""
+        begins, stops = self._software
+        view = self._view
+        after = bisect_left(begins, end)
+        if after < len(begins) and _compound_gap(view[end : begins[after]], 2):
+            return True
+        before = bisect_left(begins, start)
+        for at in range(before - 1, max(-1, before - 4), -1):
+            if stops[at] <= start and _compound_gap(view[stops[at] : start], 1):
+                return True
+        return False
+
+    def admits(self, text: str, start: int, end: int) -> bool:
+        """Personal cues take priority. Names count outside software phrases."""
+        before = start
+        while before and (text[before - 1] in SPACE_SET or text[before - 1] in _EMPHASIS):
+            before -= 1
+        if _any_between(self._possessive_ends, before, start):
+            return True
+        if self._document_cue:
+            return True
+        personal = self._personal
+        if personal is not None and (personal[0] <= start or personal[1] >= end):
+            return True
+        begins, stops = self._software
+        if not begins:
+            return True
+        named = False
+        if self._people:
+            low, high = _around(self._sentence_ends, start, end, len(text))
+            named = _any_between(self._people, low, high - 1)
+        named = named or _CJK_NAME_BEFORE.search(self._named[max(0, start - 3) : start]) is not None
+        if named and not self._compound(start, end):
+            return True
+        low, high = _around(self._clause_ends, start, end, len(text))
+        first, last = bisect_left(begins, low), bisect_left(begins, high)
+        return all(start <= begins[at] < end and stops[at] <= end for at in range(first, last))
+
+
+def _compound_gap(gap: str, most: int) -> bool:
+    """Check for separators and up to `most` intervening words without function words."""
+    found = _COMPOUND_GAP.fullmatch(gap)
+    if found is None:
+        return False
+    words = _TOKEN.findall(gap)
+    return len(words) <= most and not any(word.lower() in _FUNCTION_WORDS for word in words)
+
+
+def _any_between(points: list[int], low: int, high: int) -> bool:
+    """Check for a sorted point in the inclusive range from `low` to `high`."""
+    at = bisect_left(points, low)
+    return at < len(points) and points[at] <= high
+
+
+def _note_hits(
+    raw: tuple[str, frozenset[str]],
+    own: tuple[str, frozenset[str]],
+    policy_class: PolicyClass,
+    title: re.Pattern[str] | None,
+    around: _Surroundings,
+    values: _Values | None,
+    builtin: tuple[tuple[re.Pattern[str], str], ...] = (),
+) -> list[str]:
+    """Return distinct class matches. Mask code for context words unless they label a value."""
+    context = () if policy_class.tier == "never" else policy_class.context
+    alone, cued = _split(policy_class.words, context)
+    labels = values.labels if values is not None else None
+    admits = functools.partial(around.admits, own[0])
+    builtins = ()
+    if values is not None and builtin:
+        wide = (raw[0].translate(_VALUE_CHARS), raw[1])
+        builtins = tuple((pattern, None, wide, values.follows(kind)) for pattern, kind in builtin)
+    scans = (
+        (title, None, raw, None),
+        (alone.ascii, alone, raw, None),
+        (cued.ascii if labels else None, cued, raw, labels),
+        *builtins,
+        (cued.ascii, cued, own, admits),
+    )
+    keys: dict[str, None] = {}
+    count = 0
+    labeling: set[int] = set()
+    for pattern, matcher, (text, words), counts in scans:
+        if pattern is None or (
+            matcher and matcher.anchors is not None and not matcher.anchors & words
+        ):
+            continue
+        for hit in pattern.finditer(text):
+            start = hit.start()
+            if counts is admits and start in labeling:
+                continue
+            if counts is not None and not counts(start, hit.end()):
+                continue
+            if counts is not None and counts is not admits:
+                labeling.add(start)
+            keys[_SPACE_RUN.sub(" ", hit.group().lower())] = None
+            count += 1
+            if count > _HIT_CAP:
+                break
+    for term in alone.others:
+        if term in raw[0]:
+            keys[term] = None
+    for term in cued.others:
+        if labels and any(labels(*span) for span in _occurrences(raw[0], term)):
+            keys[term] = None
+        elif any(admits(*span) for span in _occurrences(own[0], term)):
+            keys[term] = None
+    return list(keys)
+
+
+def _is_reference(view: str, start: int, end: int) -> bool:
+    """Check whether a number is a count, reference or network port."""
+    after = _UNIT_AFTER.match(view, end)
+    if after and after.group(1).lower() in _UNITS:
+        return True
+    head = view[max(0, start - 30) : start]
+    if head.endswith("#") or _named_reference(view, start, end):
+        return True
+    word = _WORD_BEFORE.search(head)
+    if word and word.group(1).lower() in _REFERENCES:
+        return True
+    return _PORT_AFTER_HOST.search(head) is not None
+
+
+def _is_row(line: str) -> bool:
+    return line.count("|") >= 2 or "\t" in line or len(_CELL_COMMA.findall(line)) >= 2
+
+
+def _named_reference(view: str, start: int, end: int) -> bool:
+    """Check for a prefix such as `PR` or `v` directly on a number."""
+    prefix = _LETTERS.match(view, start, end)
+    if prefix is None:
+        return False
+    name = prefix.group().lower()
+    return name == "v" or name in _REFERENCES
+
+
+def _my_number(digits: str) -> bool:
+    """Validate the check digit of a Japanese My Number."""
+    total = sum(int(digits[10 - at]) * (at + 2 if at < 6 else at - 4) for at in range(11))
+    rest = total % 11
+    return int(digits[11]) == (0 if rest <= 1 else 11 - rest)
+
+
+class _Values:
+    """Match normalized values using the original punctuation for boundaries."""
+
+    def __init__(self, view: str) -> None:
+        self._marks = view
+        self._view = view.translate(_VALUE_CHARS)
+
+    @functools.cached_property
+    def _last_digits(self) -> bool:
+        return _LAST_DIGITS.search(self._view) is not None
+
+    @functools.cached_property
+    def _example_spans(self) -> list[Span]:
+        """Find published card and IBAN examples in test contexts."""
+        if _TEST_CONTEXT.search(self._view) is None:
+            return []
+        return sorted(published_card_spans(self._view) + example_iban_spans(self._view))
+
+    def _in_example(self, at: int) -> bool:
+        spans = self._example_spans
+        index = bisect_right(spans, (at, len(self._view) + 1)) - 1
+        return index >= 0 and at < spans[index][1]
+
+    def _candidates(self, *patterns: re.Pattern[str]) -> Iterator[re.Match[str]]:
+        for pattern in patterns:
+            reference = _named_reference if pattern is _STRONG_VALUE else _is_reference
+            weak = pattern in (_WEAK_VALUE, _IDENTIFIER)
+            for hit in pattern.finditer(self._view):
+                if weak and not self._last_digits and _PLAIN_YEAR.fullmatch(hit.group()):
+                    continue
+                if not self._in_example(hit.start()) and not reference(self._view, *hit.span()):
+                    yield hit
+
+    @functools.cached_property
+    def _strong(self) -> bool:
+        """Check for values that qualify context words anywhere in the field."""
+        view = self._view
+        if any(self._candidates(_STRONG_VALUE, _COUNTED_VALUE)):
+            return True
+        rows = [line.span() for line in _LINE.finditer(view) if _is_row(line.group())]
+        if not rows:
+            return False
+        starts = [begin for begin, _ in rows]
+        for at in self._weak:
+            row = bisect_right(starts, at) - 1
+            if row >= 0 and at < rows[row][1]:
+                return True
+        return False
+
+    @functools.cached_property
+    def _weak(self) -> list[int]:
+        """Find values that need a label in the same sentence or a table header."""
+        return sorted(hit.start() for hit in self._candidates(_WEAK_VALUE, _IDENTIFIER))
+
+    @functools.cached_property
+    def _sentence_ends(self) -> list[int]:
+        return _ends(self._marks, _SENTENCE_END)
+
+    @functools.cached_property
+    def families(self) -> dict[str, tuple[str, ...]]:
+        """Return classes and display terms for values recognized independently of labels."""
+        view = self._view
+        found: dict[str, tuple[str, ...]] = {}
+        money = ("iban",) if ibans(view, _TEST_CONTEXT.search(view) is None) else ()
+        accounts: list[int] | None = None
+
+        def named_account(start: int, end: int) -> bool:
+            nonlocal accounts
+            if accounts is None:
+                accounts = [hit.start() for hit in _ACCOUNT_WORD.finditer(view)]
+            low, high = _around(self._sentence_ends, start, end, len(view))
+            return _any_between(accounts, low, high - 1)
+
+        if any(named_account(start, start + 9) for start in routing_numbers(view)):
+            money += ("routing number",)
+        if any(named_account(*hit.span()) for hit in _SORT_CODE_ACCOUNT.finditer(view)):
+            money += ("sort code",)
+        if _UPI_ID.search(view):
+            money += ("upi id",)
+        handle = _PAYMENT_HANDLE.search(view)
+        if handle:
+            money += (handle.group()[:4],)
+        # Several card suffixes can share one long clause. Scan it only once.
+        checked_until = 0
+        for hit in _LAST_DIGITS_VALUE.finditer(view):
+            if hit.start() < checked_until:
+                continue
+            low, high = _around(self._clause_ends, hit.start(), hit.end(), len(view))
+            checked_until = high
+            if _CARD_MENTION.search(view[low:high]):
+                money += (hit.group()[:2],)
+                break
+        if money:
+            found["money"] = money
+        if resident_ids(view):
+            found["identity"] = ("resident id",)
+        return found
+
+    @functools.cached_property
+    def _spans(self) -> list[Span]:
+        """Collect distinct values, excluding repeated-digit templates."""
+        hits = self._candidates(_STRONG_VALUE, _COUNTED_VALUE, _WEAK_VALUE, _IDENTIFIER)
+        return sorted(
+            {hit.span() for hit in hits if len(set(_NOT_DIGITS.sub("", hit.group()))) > 1}
+        )
+
+    @functools.cached_property
+    def _starts(self) -> list[int]:
+        return sorted({start for start, _ in self._spans})
+
+    @functools.cached_property
+    def _kind_starts(self) -> dict[str, list[int]]:
+        """Group candidate offsets by the kind of value a label requires."""
+        view = self._view
+        last = self._last_digits
+
+        def digits(start: int, end: int) -> int:
+            return len(_NOT_DIGITS.sub("", view[start:end]))
+
+        masked = [hit.start() for hit in _MASKED_CARD.finditer(view)]
+        masked += [hit.start() for hit in _SHORT_MASK.finditer(view)]
+        cards = [
+            hit.start() for hit in _CARD_NUMBER.finditer(view) if not self._in_example(hit.start())
+        ]
+        short = [start for start, end in self._spans if digits(start, end) >= 4] if last else []
+        number = [start for start, end in self._spans if digits(start, end) >= 6]
+        amounts = [hit.start() for hit in self._candidates(_AMOUNT)]
+        pans = [hit.start() for hit in _PAN.finditer(view)]
+        my_number_starts = [
+            hit.start()
+            for hit in _MY_NUMBER.finditer(view)
+            if _my_number(_NOT_DIGITS.sub("", hit.group()))
+        ]
+        return {
+            "card": sorted(set(cards + masked + short)),
+            "number": sorted(set(number + masked + cards + short)),
+            "amount": sorted(set(amounts)),
+            "pan": pans,
+            "mynumber": my_number_starts,
+        }
+
+    @functools.cached_property
+    def _clause_ends(self) -> list[int]:
+        return _ends(self._marks, _CLAUSE_END)
+
+    @functools.cached_property
+    def _columns(self) -> list[tuple[Span, Span]]:
+        """Pair each table header or SQL column list with the span of its values."""
+        view = self._view
+        found = []
+        lines = list(_TABLE_LINE.finditer(view))
+        at = 0
+        while at < len(lines):
+            stop = at + 1
+            while stop < len(lines) and lines[stop].start() <= lines[stop - 1].end() + 2:
+                stop += 1
+            if stop - at > 1:
+                found.append(
+                    (lines[at].span(), (lines[at + 1].start(), lines[min(stop, at + 21) - 1].end()))
+                )
+            at = stop
+        found += [(hit.span(1), hit.span(2)) for hit in _SQL_INSERT.finditer(view)]
+        return found
+
+    def _heads(self, end: int, found: list[int]) -> bool:
+        """Check whether the header contains a label with a corresponding value below it."""
+        for (low, high), (first, last) in self._columns:
+            if low < end <= high and _any_between(found, first, last - 1):
+                return True
+        return False
+
+    def follows(self, kind: str) -> Callable[[int, int], bool]:
+        """Match a value after a label in its clause, sentence or table."""
+        view = self._view
+
+        def judge(_start: int, end: int) -> bool:
+            if view[end - 1 : end] == "#":
+                number_match = _NUMBER_AFTER_HASH.match(view, end)
+                if number_match and (len(number_match.group().strip()) >= 6 or self._last_digits):
+                    return True
+            found = self._starts if kind == "value" else self._kind_starts[kind]
+            if not found:
+                return False
+            ends = self._sentence_ends if kind == "amount" else self._clause_ends
+            boundary_index = bisect_left(ends, end)
+            high = ends[boundary_index] if boundary_index < len(ends) else len(view)
+            return _any_between(found, end, high - 1) or self._heads(end, found)
+
+        return judge
+
+    def labels(self, start: int, end: int) -> bool:
+        """Check for a strong value in the field or a weaker one elsewhere in the sentence."""
+        if self._strong:
+            return True
+        weak = self._weak
+        if not weak:
+            return False
+        low, high = _around(self._sentence_ends, start, end, len(self._view))
+        return _any_between(weak, low, start - 1) or _any_between(weak, end, high - 1)
+
+
 def recognize(text: str, policy: Policy, mode: Mode = "content", talk: bool = False) -> Recognition:
     """Return matching classes and terms in label, content or note mode. Set talk for dialogue."""
     found = _words(text, policy, mode, talk)
@@ -145,25 +1118,28 @@ def recognize(text: str, policy: Policy, mode: Mode = "content", talk: bool = Fa
 
 
 def conversation_words(text: str, policy: Policy) -> Recognition:
-    """Match a complete masked handoff field using the note boundaries and dialogue classes."""
+    """Match all handoff terms without truncation or context checks."""
     return _words(text, policy, "note", True, whole=True)
 
 
 def _words(
     text: str, policy: Policy, mode: Mode, talk: bool, *, whole: bool = False
 ) -> Recognition:
-    """The classes of `policy` that the words of `text` touch, read in `mode`; never `secret`."""
+    """Match policy words without running secret detection."""
     caps = {"label": LABEL_CAP, "content": CONTENT_CAP, "note": NOTE_FIELD_LIMIT}
     if mode not in caps:
         raise ValueError(f"unknown recognition mode {mode!r}")
     view = utf16_view(text)
     if not whole:
         view = view[: caps[mode]]
-    view = view.translate(_CURLY_APOSTROPHES)
+    plain = view.translate(_CURLY_APOSTROPHES)
+    view = plain.translate(_TEXT_FOLD)
     label = mode == "label"
     if label:
         view = view.replace("_", " ")
     needs_more = mode == "content" and len(view) > SHORT_CONTENT
+    if mode == "note" and not whole:
+        return _note_words(view, policy, talk, plain)
 
     matched: dict[str, tuple[str, ...]] = {}
     words = _words_of(view)
@@ -180,6 +1156,37 @@ def _words(
         )
         if count and (not needs_more or count >= 3 or len(keys) >= 2):
             matched[name] = tuple(from_utf16_view(key) for key in keys)
+    return Recognition(frozenset(matched), matched)
+
+
+def _note_words(view: str, policy: Policy, talk: bool, plain: str) -> Recognition:
+    """Match folded text while preserving the original case of fullwidth identifiers."""
+    blanked, code, documents, cue = _blank_code(view)
+    around = _Surroundings(blanked, code, documents, cue, policy.cues)
+    values = _Values(plain) if _DIGIT.search(view) or "@" in view else None
+    words = _words_of(view)
+    changed = blanked != view
+    blanked_words = _words_of(blanked) if changed else words
+    matched: dict[str, tuple[str, ...]] = {}
+    for name, policy_class in policy.classes.items():
+        if policy_class.talk_only and not talk:
+            continue
+        raw = _without_exceptions(view, policy_class.exceptions, False)
+        raw_words = words if raw is view else _words_of(raw)
+        if changed:
+            own = _without_exceptions(blanked, policy_class.exceptions, False)
+            own_words = blanked_words if own is blanked else _words_of(own)
+        else:
+            own, own_words = raw, raw_words
+        title = _NOTE_TITLE_PATTERNS.get(name)
+        builtin = _NOTE_LABELS.get(name, ())
+        keys = _note_hits(
+            (raw, raw_words), (own, own_words), policy_class, title, around, values, builtin
+        )
+        if values is not None:
+            keys.extend(values.families.get(name, ()))
+        if keys:
+            matched[name] = tuple(dict.fromkeys(from_utf16_view(key) for key in keys))
     return Recognition(frozenset(matched), matched)
 
 

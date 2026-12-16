@@ -29,7 +29,14 @@ function loadPolicy(defaults, legacyRules, userJson) {
   const classes2 = { ...base.classes };
   for (const [name2, edit] of Object.entries(override.classes ?? {})) {
     if (Object.hasOwn(classes2, name2)) classes2[name2] = editClass(classes2[name2], edit);
-    else classes2[name2] = { tier: edit.tier, alert: edit.alert ?? false, talkOnly: edit.talkOnly ?? false, words: edit.words, except: edit.except ?? [] };
+    else classes2[name2] = {
+      tier: edit.tier,
+      alert: edit.alert ?? false,
+      talkOnly: edit.talkOnly ?? false,
+      words: edit.words,
+      context: edit.context ?? [],
+      except: edit.except ?? []
+    };
   }
   return {
     policy: {
@@ -75,9 +82,10 @@ function levelOf(cls) {
   if (cls.alert) return "high";
   return cls.tier === "never" || cls.tier === "ask" ? "private" : "ordinary";
 }
-function editClass(previous, { words: words2, except, ...settings }) {
+function editClass(previous, { words: words2, context, except, ...settings }) {
   const out = { ...previous, ...settings };
   if (words2 !== void 0) out.words = edited(previous.words ?? [], words2);
+  if (context !== void 0) out.context = edited(previous.context ?? [], context);
   if (except !== void 0) out.except = edited(previous.except ?? [], except);
   return out;
 }
@@ -95,9 +103,10 @@ function stringsAt(lists, name2) {
 }
 var RULE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 var CLASS_NAME = /^[a-z][a-z0-9_-]{0,31}$/;
-var TERM = /^(?!!)\s*\S/;
+var TERM = /^\s*(?!!)\S/;
 var TERM_EDIT = /^!?\s*[^\s!]/;
 var LABEL = "[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?";
+var UNPAIRED = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
 var HOST = new RegExp(`^(?:${LABEL}(?:\\.${LABEL})*|\\*\\.${LABEL}(?:\\.${LABEL})+)$`);
 function overrideErrors(json, base) {
   const errors = /* @__PURE__ */ new Set();
@@ -120,16 +129,17 @@ function overrideErrors(json, base) {
   };
   const read = rule(id, object({ ...conditions, crossing: flag }, { nonempty: true }), ["share", "summary", "ask", "withhold"], "withhold");
   const write = rule(id, object({ ...conditions, forgotten: flag }, { nonempty: true }), ["store", "refuse"], "refuse");
-  const edits = list(text(TERM_EDIT));
-  const builtIn = object({ tier, alert: flag, talkOnly: flag, words: edits, except: edits }, { nonempty: true });
+  const edits = wordList(TERM_EDIT);
+  const builtIn = object({ tier, alert: flag, talkOnly: flag, words: edits, context: edits, except: edits }, { nonempty: true });
   const classes2 = Object.fromEntries(Object.keys(base.classes).map((name2) => [name2, builtIn]));
   classes2.secret = object({ tier: oneOf("never"), alert: flag }, { nonempty: true });
   const custom = object({
     tier,
     alert: flag,
     talkOnly: flag,
-    words: list(text(TERM), { least: 1 }),
-    except: list(text(TERM))
+    words: wordList(TERM, 1),
+    context: wordList(TERM),
+    except: wordList(TERM)
   }, { required: ["tier", "words"] });
   const check = object({
     $schema: text(),
@@ -152,14 +162,17 @@ function scalar(valid) {
 }
 var flag = scalar((value) => typeof value === "boolean");
 var oneOf = (...allowed) => scalar((value) => allowed.includes(value));
-var text = (pattern) => scalar((value) => typeof value === "string" && pattern?.test(value) !== false);
-function list(item, { least = 0, unique = true } = {}) {
+var text = (pattern, limit = Infinity) => scalar((value) => typeof value === "string" && value.length <= limit && !UNPAIRED.test(value) && pattern?.test(value) !== false);
+var TERM_LIMIT = 200;
+var LIST_LIMIT = 1e3;
+var wordList = (pattern, least = 0) => list(text(pattern, TERM_LIMIT), { least, most: LIST_LIMIT });
+function list(item, { least = 0, most = Infinity, unique = true } = {}) {
   return (value, path, errors) => {
     if (!Array.isArray(value)) {
       errors.add(path);
       return;
     }
-    if (value.length < least || unique && new Set(value.map((entry) => JSON.stringify(entry))).size !== value.length) errors.add(path);
+    if (value.length < least || value.length > most || unique && new Set(value.map((entry) => JSON.stringify(entry))).size !== value.length) errors.add(path);
     value.forEach((entry, i) => item(entry, `${path}[${i}]`, errors));
   };
 }
@@ -167,7 +180,7 @@ function oneOrMore(item) {
   const many = list(item, { least: 1 });
   return (value, path, errors) => (Array.isArray(value) ? many : item)(value, path, errors);
 }
-function object(members, { required = [], nonempty, names: names2, others } = {}) {
+function object(members, { required = [], nonempty, names: names3, others } = {}) {
   return (value, path, errors) => {
     if (!isRecord(value)) {
       errors.add(path);
@@ -177,7 +190,7 @@ function object(members, { required = [], nonempty, names: names2, others } = {}
     if (required.some((key) => !keys.includes(key)) || nonempty && keys.length === 0) errors.add(path);
     for (const key of keys) {
       const at = `${path}.${key}`;
-      if (names2?.test(key) === false) errors.add(at);
+      if (names3?.test(key) === false) errors.add(at);
       const check = Object.hasOwn(members, key) ? members[key] : others;
       if (check === void 0) errors.add(at);
       else check(value[key], at, errors);
@@ -234,7 +247,41 @@ var DEFAULT_POLICY = {
         "\u793E\u4FDD\u53F7",
         "\u51FA\u751F\u8BC1\u660E",
         "\u7ED3\u5A5A\u8BC1",
-        "\u79BB\u5A5A\u8BC1"
+        "\u79BB\u5A5A\u8BC1",
+        "\u99D5\u7167",
+        "\u99D5\u99DB\u8B49",
+        "\u5C45\u4F4F\u8B49",
+        "\u6236\u53E3",
+        "\u51FA\u751F\u8B49\u660E",
+        "\u7D50\u5A5A\u8B49",
+        "\u96E2\u5A5A\u8B49",
+        "\u8EAB\u4EFD\u8B49",
+        "\u8EAB\u5206\u8B49",
+        "\u8B77\u7167",
+        "\u7C3D\u8B49",
+        "\u7DA0\u5361",
+        "\u793E\u4FDD\u865F"
+      ],
+      "context": [
+        "passport",
+        "driver's license",
+        "drivers license",
+        "driver license",
+        "id card",
+        "ssn",
+        "green card",
+        "national id",
+        "\u8EAB\u4EFD\u8BC1",
+        "\u62A4\u7167",
+        "\u7B7E\u8BC1",
+        "\u7EFF\u5361",
+        "\u793E\u4FDD\u53F7",
+        "\u8EAB\u4EFD\u8B49",
+        "\u8EAB\u5206\u8B49",
+        "\u8B77\u7167",
+        "\u7C3D\u8B49",
+        "\u7DA0\u5361",
+        "\u793E\u4FDD\u865F"
       ],
       "except": [
         "passport.js",
@@ -317,7 +364,203 @@ var DEFAULT_POLICY = {
         "\u5403\u836F",
         "\u6291\u90C1",
         "\u7126\u8651\u75C7",
-        "\u75C5\u5047"
+        "\u75C5\u5047",
+        "pregnancy test",
+        "pregnancy tests",
+        "mri test",
+        "mri tests",
+        "medical test",
+        "medical tests",
+        "\u7259\u91AB",
+        "\u8907\u8A3A",
+        "\u8986\u8A3A",
+        "\u5316\u9A57",
+        "\u5FC3\u7406\u8AEE\u8A62",
+        "\u61F7\u5B55",
+        "\u7522\u6AA2",
+        "\u5403\u85E5",
+        "\u6291\u9B31",
+        "\u7126\u616E\u75C7",
+        "\u6182\u9B31\u75C7",
+        "\u5FE7\u90C1\u75C7",
+        "\u91AB\u9662",
+        "\u9AD4\u6AA2",
+        "\u9580\u8A3A",
+        "\u91AB\u751F",
+        "\u8A3A\u6240",
+        "\u639B\u865F",
+        "\u8655\u65B9",
+        "\u85E5\u623F",
+        "\u75C5\u6B77",
+        "\u624B\u8853",
+        "hiv",
+        "anxiety",
+        "depression",
+        "depressive disorder",
+        "adhd",
+        "bipolar",
+        "schizophrenia",
+        "autism",
+        "autistic",
+        "dementia",
+        "alzheimer's",
+        "alzheimers",
+        "parkinson's",
+        "epilepsy",
+        "asthma",
+        "diabetes",
+        "diabetic",
+        "cancer",
+        "chemo",
+        "chemotherapy",
+        "radiotherapy",
+        "miscarriage",
+        "rehab",
+        "ozempic",
+        "wegovy",
+        "lexapro",
+        "zoloft",
+        "prozac",
+        "adderall",
+        "xanax",
+        "insulin",
+        "metformin",
+        "penicillin",
+        "allergic to",
+        "allergy",
+        "allergies",
+        "meds",
+        "antidepressant",
+        "antidepressants",
+        "diagnosis",
+        "migraine",
+        "migraines",
+        "ptsd",
+        "insomnia",
+        "hepatitis",
+        "ivf",
+        "infertility",
+        "endometriosis",
+        "eating disorder",
+        "anorexia",
+        "bulimia",
+        "biopsy",
+        "tumor",
+        "tumour",
+        "colonoscopy",
+        "mammogram",
+        "\u7CD6\u5C3F\u75C5",
+        "\u764C",
+        "\u5316\u7597",
+        "\u653E\u7597",
+        "\u786E\u8BCA",
+        "\u6291\u90C1\u75C7",
+        "\u9AD8\u8840\u538B",
+        "\u5FC3\u810F\u75C5",
+        "\u54EE\u5598",
+        "\u5931\u7720",
+        "\u6D41\u4EA7",
+        "\u80BF\u7624",
+        "\u75F4\u5446",
+        "\u963F\u5C14\u8328\u6D77\u9ED8",
+        "\u81EA\u95ED\u75C7",
+        "\u591A\u52A8\u75C7",
+        "\u8FC7\u654F",
+        "\u766B\u75EB",
+        "\u827E\u6ECB",
+        "\u4E0D\u5B55",
+        "\u5316\u7642",
+        "\u653E\u7642",
+        "\u78BA\u8A3A",
+        "\u6291\u9B31\u75C7",
+        "\u9AD8\u8840\u58D3",
+        "\u5FC3\u81DF\u75C5",
+        "\u6D41\u7522",
+        "\u816B\u7624",
+        "\u7661\u5446",
+        "\u81EA\u9589\u75C7",
+        "\u904E\u52D5\u75C7",
+        "\u904E\u654F",
+        "\u7672\u7647",
+        "\u611B\u6ECB",
+        "\u3046\u3064\u75C5",
+        "\u901A\u9662",
+        "\u5165\u9662",
+        "\u75C5\u9662",
+        "\u598A\u5A20",
+        "\u670D\u85AC",
+        "\u6295\u85AC",
+        "\u85AC\u3092\u98F2",
+        "\u6297\u304C\u3093\u5264",
+        "\u8A3A\u65AD",
+        "\u7CBE\u795E\u79D1",
+        "\u5FC3\u7642\u5185\u79D1",
+        "\u767A\u9054\u969C\u5BB3",
+        "\u4E0D\u598A",
+        "\u6D41\u7523",
+        "\u8A8D\u77E5\u75C7"
+      ],
+      "context": [
+        "doctor",
+        "dr.",
+        "clinic",
+        "hospital",
+        "therapy",
+        "dentist",
+        "dental",
+        "lab results",
+        "lab result",
+        "prescription",
+        "pharmacy",
+        "medical",
+        "health checkup",
+        "physio",
+        "physical therapy",
+        "mri",
+        "ct scan",
+        "x-ray",
+        "ultrasound",
+        "dermatology",
+        "counseling",
+        "counselling",
+        "surgery",
+        "pregnancy",
+        "urgent care",
+        "mental health",
+        "medication",
+        "\u533B\u9662",
+        "\u4F53\u68C0",
+        "\u95E8\u8BCA",
+        "\u533B\u751F",
+        "\u7259\u79D1",
+        "\u8BCA\u6240",
+        "\u6302\u53F7",
+        "\u5904\u65B9",
+        "\u836F\u623F",
+        "\u75C5\u5386",
+        "\u6838\u78C1",
+        "\u624B\u672F",
+        "\u91AB\u9662",
+        "\u9AD4\u6AA2",
+        "\u9580\u8A3A",
+        "\u91AB\u751F",
+        "\u8A3A\u6240",
+        "\u639B\u865F",
+        "\u8655\u65B9",
+        "\u85E5\u623F",
+        "\u75C5\u6B77",
+        "\u624B\u8853",
+        "cancer",
+        "allergy",
+        "allergies",
+        "diagnosis",
+        "tumor",
+        "tumour",
+        "insulin",
+        "\u786E\u8BCA",
+        "\u78BA\u8A3A",
+        "\u8A3A\u65AD",
+        "\u75C5\u9662"
       ]
     },
     "salary": {
@@ -365,7 +608,52 @@ var DEFAULT_POLICY = {
         "\u8C03\u85AA",
         "\u6DA8\u85AA",
         "\u671F\u6743",
-        "\u5DE5\u8D44\u6761"
+        "\u5DE5\u8D44\u6761",
+        "\u5E74\u7D42\u734E",
+        "\u7E3E\u6548\u9762\u8AC7",
+        "\u6211\u7684\u7E3E\u6548",
+        "\u8ABF\u85AA",
+        "\u6F32\u85AA",
+        "\u5DE5\u8CC7\u689D",
+        "\u85AA\u8CC7",
+        "\u734E\u91D1",
+        "\u7E3E\u6548\u8A55\u7D1A",
+        "\u7E3E\u6548\u734E\u91D1",
+        "\u7E3E\u6548\u7D50\u679C",
+        "\u671F\u6B0A",
+        "\u5DE5\u8CC7"
+      ],
+      "context": [
+        "salary",
+        "salaries",
+        "payroll",
+        "comp review",
+        "compensation",
+        "offer letter",
+        "bonus payout",
+        "equity grant",
+        "stock grant",
+        "rsu",
+        "rsus",
+        "vesting",
+        "annual performance review",
+        "performance appraisal",
+        "\u5DE5\u8D44",
+        "\u85AA\u8D44",
+        "\u85AA\u6C34",
+        "\u85AA\u916C",
+        "\u5956\u91D1",
+        "\u7EE9\u6548\u8BC4\u7EA7",
+        "\u7EE9\u6548\u5956\u91D1",
+        "\u7EE9\u6548\u7ED3\u679C",
+        "\u671F\u6743",
+        "\u85AA\u8CC7",
+        "\u734E\u91D1",
+        "\u7E3E\u6548\u8A55\u7D1A",
+        "\u7E3E\u6548\u734E\u91D1",
+        "\u7E3E\u6548\u7D50\u679C",
+        "\u671F\u6B0A",
+        "\u5DE5\u8CC7"
       ],
       "except": [
         "vesting contract",
@@ -420,7 +708,98 @@ var DEFAULT_POLICY = {
         "\u8F6C\u8D26",
         "\u623F\u79DF",
         "\u8D37\u6B3E",
-        "\u6536\u636E"
+        "\u6536\u636E",
+        "\u500B\u7A05",
+        "\u9000\u7A05",
+        "cc#",
+        "brokerage account",
+        "brokerage acct",
+        "checking account",
+        "savings account",
+        "\u767C\u7968",
+        "\u5831\u92B7",
+        "\u5E33\u55AE",
+        "\u8CEC\u55AE",
+        "\u7A05\u52D9",
+        "\u7D0D\u7A05",
+        "\u9280\u884C\u5361\u865F",
+        "\u9280\u884C\u5E33\u6236",
+        "\u9280\u884C\u8CEC\u6236",
+        "\u9280\u884C\u5E33\u865F",
+        "\u9280\u884C\u8CEC\u865F",
+        "\u9280\u884C\u8F49\u5E33",
+        "\u9280\u884C\u8F49\u8CEC",
+        "\u9280\u884C\u6D41\u6C34",
+        "\u9280\u884C\u5C0D\u5E33\u55AE",
+        "\u8F49\u5E33",
+        "\u8F49\u8CEC",
+        "\u8CB8\u6B3E",
+        "\u6536\u64DA"
+      ],
+      "context": [
+        "invoice",
+        "invoices",
+        "bank",
+        "banking",
+        "bank statement",
+        "account statement",
+        "tax",
+        "taxes",
+        "irs",
+        "w-2",
+        "1099",
+        "card ending",
+        "card number",
+        "wire transfer",
+        "receipt",
+        "receipts",
+        "reimbursement",
+        "expense report",
+        "mortgage",
+        "loan",
+        "rent",
+        "venmo",
+        "paypal",
+        "zelle",
+        "\u53D1\u7968",
+        "\u62A5\u9500",
+        "\u8D26\u5355",
+        "\u7A0E\u52A1",
+        "\u7EB3\u7A0E",
+        "\u94F6\u884C\u5361\u53F7",
+        "\u94F6\u884C\u8D26\u6237",
+        "\u94F6\u884C\u8D26\u53F7",
+        "\u94F6\u884C\u8F6C\u8D26",
+        "\u94F6\u884C\u6D41\u6C34",
+        "\u94F6\u884C\u5BF9\u8D26\u5355",
+        "\u8F6C\u8D26",
+        "\u623F\u79DF",
+        "\u8D37\u6B3E",
+        "\u6536\u636E",
+        "cc#",
+        "brokerage account",
+        "brokerage acct",
+        "checking account",
+        "savings account",
+        "\u767C\u7968",
+        "\u5831\u92B7",
+        "\u5E33\u55AE",
+        "\u8CEC\u55AE",
+        "\u7A05\u52D9",
+        "\u7D0D\u7A05",
+        "\u9280\u884C\u5361\u865F",
+        "\u9280\u884C\u5E33\u6236",
+        "\u9280\u884C\u8CEC\u6236",
+        "\u9280\u884C\u5E33\u865F",
+        "\u9280\u884C\u8CEC\u865F",
+        "\u9280\u884C\u8F49\u5E33",
+        "\u9280\u884C\u8F49\u8CEC",
+        "\u9280\u884C\u6D41\u6C34",
+        "\u9280\u884C\u5C0D\u5E33\u55AE",
+        "\u8F49\u5E33",
+        "\u8F49\u8CEC",
+        "\u8CB8\u6B3E",
+        "\u6536\u64DA"
       ],
       "except": [
         "bank holiday",
@@ -467,7 +846,79 @@ var DEFAULT_POLICY = {
         "\u8BC9\u8BBC",
         "\u4FDD\u5BC6\u534F\u8BAE",
         "\u8D77\u8BC9",
-        "\u4EF2\u88C1"
+        "\u4EF2\u88C1",
+        "\u8D77\u8A34",
+        "\u5F8B\u5E2B",
+        "\u6CD5\u52D9",
+        "\u8A34\u8A1F",
+        "\u4FDD\u5BC6\u5354\u8B70",
+        "arrest",
+        "arrested",
+        "dui",
+        "dwi",
+        "criminal record",
+        "restraining order",
+        "sued",
+        "bankruptcy",
+        "bankrupt",
+        "probation",
+        "parole",
+        "custody",
+        "overstayed",
+        "deportation",
+        "deported",
+        "felony",
+        "misdemeanor",
+        "convicted",
+        "jail",
+        "prison",
+        "court date",
+        "court hearing",
+        "\u7834\u7523",
+        "\u88AB\u544A",
+        "\u539F\u544A",
+        "\u902E\u6355",
+        "\u5224\u5211",
+        "\u5750\u7262",
+        "\u62D8\u7559",
+        "\u524D\u79D1",
+        "\u5B98\u53F8",
+        "\u7834\u4EA7",
+        "\u6CD5\u9662",
+        "\u6CD5\u5EAD"
+      ],
+      "context": [
+        "contracts",
+        "employment contract",
+        "signed contract",
+        "contract draft",
+        "nda",
+        "msa",
+        "redline",
+        "redlines",
+        "legal@",
+        "lawyer",
+        "attorney",
+        "litigation",
+        "term sheet",
+        "\u5408\u540C",
+        "\u5F8B\u5E08",
+        "\u6CD5\u52A1",
+        "\u8BC9\u8BBC",
+        "\u4FDD\u5BC6\u534F\u8BAE",
+        "\u5F8B\u5E2B",
+        "\u6CD5\u52D9",
+        "\u8A34\u8A1F",
+        "\u4FDD\u5BC6\u5354\u8B70",
+        "bankruptcy",
+        "bankrupt",
+        "probation",
+        "custody",
+        "jail",
+        "prison",
+        "\u7834\u4EA7",
+        "\u6CD5\u9662",
+        "\u6CD5\u5EAD"
       ],
       "except": [
         "smart contracts",
@@ -521,7 +972,37 @@ var DEFAULT_POLICY = {
         "\u5BB6\u4EBA",
         "\u5E26\u5A03",
         "\u5C0F\u5B69",
-        "\u79BB\u5A5A"
+        "\u79BB\u5A5A",
+        "\u5973\u5152",
+        "\u5152\u5B50",
+        "\u7238\u5ABD",
+        "\u5E36\u5A03",
+        "\u96E2\u5A5A",
+        "\u5BB6\u9577\u6703",
+        "\u5E7C\u5152\u5712",
+        "my brother",
+        "my sister",
+        "my ex",
+        "\u59BB",
+        "\u5B50\u4F9B",
+        "\u606F\u5B50",
+        "\u4E21\u89AA",
+        "\u5BB6\u65CF"
+      ],
+      "context": [
+        "kid",
+        "kids",
+        "daycare",
+        "parent-teacher",
+        "pta",
+        "babysitter",
+        "nanny",
+        "\u5BB6\u957F\u4F1A",
+        "\u5B69\u5B50",
+        "\u5E7C\u513F\u56ED",
+        "\u5C0F\u5B69",
+        "\u5BB6\u9577\u6703",
+        "\u5E7C\u5152\u5712"
       ],
       "except": [
         "\u5B69\u5B50\u738B",
@@ -581,6 +1062,383 @@ var DEFAULT_POLICY = {
         "\u5206\u624B"
       ]
     }
+  },
+  "cues": {
+    "personal": [
+      "i",
+      "me",
+      "my",
+      "myself",
+      "he",
+      "him",
+      "his",
+      "himself",
+      "she",
+      "her",
+      "hers",
+      "herself",
+      "user",
+      "wife",
+      "husband",
+      "spouse",
+      "son",
+      "daughter",
+      "mom",
+      "mum",
+      "mother",
+      "dad",
+      "father",
+      "parents",
+      "brother",
+      "sister",
+      "grandma",
+      "grandpa",
+      "grandmother",
+      "grandfather",
+      "landlord",
+      "boss",
+      "friend",
+      "accountant",
+      "today",
+      "tonight",
+      "tomorrow",
+      "yesterday",
+      "monday",
+      "tuesday",
+      "wednesday",
+      "thursday",
+      "friday",
+      "saturday",
+      "sunday",
+      "mondays",
+      "tuesdays",
+      "wednesdays",
+      "thursdays",
+      "fridays",
+      "saturdays",
+      "sundays",
+      "weekend",
+      "this week",
+      "next week",
+      "last week",
+      "this month",
+      "next month",
+      "last month",
+      "this year",
+      "next year",
+      "last year",
+      "appointment",
+      "vacation",
+      "school",
+      "\u6211",
+      "\u4ED6",
+      "\u5979",
+      "\u7528\u6237",
+      "\u5BB6\u4EBA",
+      "\u5BB6\u91CC",
+      "\u8001\u5A46",
+      "\u8001\u516C",
+      "\u59BB\u5B50",
+      "\u4E08\u592B",
+      "\u7231\u4EBA",
+      "\u513F\u5B50",
+      "\u5973\u513F",
+      "\u7238\u7238",
+      "\u5988\u5988",
+      "\u7236\u6BCD",
+      "\u7238\u5988",
+      "\u623F\u4E1C",
+      "\u8001\u677F",
+      "\u670B\u53CB",
+      "\u4ECA\u5929",
+      "\u660E\u5929",
+      "\u540E\u5929",
+      "\u6628\u5929",
+      "\u4ECA\u665A",
+      "\u4E0B\u5468",
+      "\u8FD9\u5468",
+      "\u672C\u5468",
+      "\u4E0A\u5468",
+      "\u4E0B\u4E2A\u6708",
+      "\u8FD9\u4E2A\u6708",
+      "\u4E0A\u4E2A\u6708",
+      "\u6708\u5E95",
+      "\u5E74\u540E",
+      "\u661F\u671F",
+      "\u5468\u4E00",
+      "\u5468\u4E8C",
+      "\u5468\u4E09",
+      "\u5468\u56DB",
+      "\u5468\u4E94",
+      "\u5468\u516D",
+      "\u5468\u65E5",
+      "\u4E0A\u5348",
+      "\u4E0B\u5348",
+      "\u665A\u4E0A",
+      "\u8BF7\u5047",
+      "\u653E\u5047",
+      "\u5B66\u6821",
+      "\u7528\u6236",
+      "\u5BB6\u88E1",
+      "\u5152\u5B50",
+      "\u5973\u5152",
+      "\u5ABD\u5ABD",
+      "\u7238\u5ABD",
+      "\u623F\u6771",
+      "\u8001\u95C6",
+      "\u5F8C\u5929",
+      "\u4E0B\u9031",
+      "\u9019\u9031",
+      "\u672C\u9031",
+      "\u4E0A\u9031",
+      "\u4E0B\u500B\u6708",
+      "\u9019\u500B\u6708",
+      "\u4E0A\u500B\u6708",
+      "\u5E74\u5F8C",
+      "\u9031\u4E00",
+      "\u9031\u4E8C",
+      "\u9031\u4E09",
+      "\u9031\u56DB",
+      "\u9031\u4E94",
+      "\u9031\u516D",
+      "\u9031\u65E5",
+      "\u8ACB\u5047",
+      "\u5B78\u6821"
+    ],
+    "possessive": [
+      "my",
+      "his",
+      "her",
+      "your",
+      "user's",
+      "\u6211\u7684",
+      "\u4ED6\u7684",
+      "\u5979\u7684",
+      "\u6211",
+      "\u4ED6",
+      "\u5979"
+    ],
+    "software": [
+      "api",
+      "apis",
+      "sdk",
+      "endpoint",
+      "endpoints",
+      "microservice",
+      "module",
+      "modules",
+      "component",
+      "components",
+      "schema",
+      "schemas",
+      "column",
+      "columns",
+      "index",
+      "indexes",
+      "database",
+      "db",
+      "cron",
+      "pipeline",
+      "parser",
+      "parsers",
+      "renderer",
+      "importer",
+      "exporter",
+      "generator",
+      "locator",
+      "viewer",
+      "editor",
+      "flag",
+      "flags",
+      "mode",
+      "config",
+      "repo",
+      "repository",
+      "pr",
+      "ci",
+      "fixture",
+      "fixtures",
+      "seed",
+      "mock",
+      "stub",
+      "deploy",
+      "webhook",
+      "webhooks",
+      "payload",
+      "json",
+      "xml",
+      "yaml",
+      "ocr",
+      "ui",
+      "ux",
+      "sql",
+      "url",
+      "uuid",
+      "server",
+      "backend",
+      "frontend",
+      "workflow",
+      "logic",
+      "engine",
+      "adapter",
+      "handler",
+      "middleware",
+      "hook",
+      "plugin",
+      "migration",
+      "cache",
+      "rounding",
+      "precision",
+      "tokenization",
+      "validation",
+      "checksum",
+      "layout",
+      "helper",
+      "helpers",
+      "refactor",
+      "placeholder",
+      "placeholders",
+      "indexer",
+      "cluster",
+      "gpu",
+      "lambda",
+      "\u6A21\u5757",
+      "\u63A5\u53E3",
+      "\u961F\u5217",
+      "\u5B57\u6BB5",
+      "\u7D22\u5F15",
+      "\u7EC4\u4EF6",
+      "\u6A21\u5F0F",
+      "\u914D\u7F6E",
+      "\u5206\u652F",
+      "\u5355\u6D4B",
+      "\u56DE\u8C03",
+      "\u6E32\u67D3",
+      "\u96C6\u7FA4",
+      "\u6821\u9A8C",
+      "\u89E3\u6790",
+      "\u4EE3\u7801",
+      "\u5F15\u64CE",
+      "\u5360\u4F4D\u7B26",
+      "\u7CBE\u5EA6",
+      "\u544A\u8B66",
+      "\u5143\u6570\u636E",
+      "\u6620\u5C04",
+      "\u5206\u9875",
+      "\u8FC1\u79FB",
+      "\u96C6\u6210",
+      "\u90E8\u7F72",
+      "\u7F13\u5B58",
+      "\u6570\u636E\u5E93",
+      "\u811A\u672C",
+      "\u51FD\u6570",
+      "\u53C2\u6570",
+      "\u524D\u7AEF",
+      "\u540E\u7AEF",
+      "\u5BA2\u6237\u7AEF",
+      "\u5DE5\u4F5C\u6D41",
+      "\u63D2\u4EF6",
+      "users",
+      "roles",
+      "role",
+      "footer",
+      "header",
+      "sidebar",
+      "onboarding",
+      "cached",
+      "caching",
+      "configurable",
+      "sso",
+      "saml",
+      "oauth",
+      "svg",
+      "pixels",
+      "thumbnails",
+      "barcode",
+      "decoder",
+      "parsing",
+      "read-only",
+      "append-only",
+      "subcommand",
+      "command",
+      "cli",
+      "latency",
+      "visibility",
+      "recomputed",
+      "catalog",
+      "s3",
+      "postgres",
+      "redis",
+      "kafka",
+      "stripe",
+      "plaid",
+      "hl7",
+      "fhir",
+      "sftp",
+      "analytics",
+      "toggle",
+      "checkbox",
+      "migrate",
+      "migrated",
+      "\u4E0A\u7EBF",
+      "\u5BF9\u63A5",
+      "\u6392\u5E8F",
+      "\u540E\u53F0",
+      "\u7B2C\u4E09\u65B9",
+      "\u8D85\u65F6",
+      "\u4E0B\u6E38",
+      "\u4E0A\u6E38",
+      "\u7070\u5EA6",
+      "\u57CB\u70B9",
+      "\u9700\u6C42",
+      "versioned",
+      "prompt",
+      "prompts",
+      "persona",
+      "server-side",
+      "client-side",
+      "luhn",
+      "\u8F93\u5165\u6846",
+      "\u6A21\u7D44",
+      "\u4ECB\u9762",
+      "\u6B04\u4F4D",
+      "\u7D44\u4EF6",
+      "\u5143\u4EF6",
+      "\u55AE\u6E2C",
+      "\u56DE\u8ABF",
+      "\u6821\u9A57",
+      "\u4EE3\u78BC",
+      "\u7A0B\u5F0F\u78BC",
+      "\u4F54\u4F4D\u7B26",
+      "\u5143\u6578\u64DA",
+      "\u5206\u9801",
+      "\u9077\u79FB",
+      "\u7DE9\u5B58",
+      "\u5FEB\u53D6",
+      "\u6578\u64DA\u5EAB",
+      "\u8CC7\u6599\u5EAB",
+      "\u8173\u672C",
+      "\u53C3\u6578",
+      "\u5F8C\u7AEF",
+      "\u5BA2\u6236\u7AEF",
+      "\u5C0D\u63A5",
+      "\u5F8C\u53F0",
+      "\u8D85\u6642",
+      "\u57CB\u9EDE",
+      "\u8F38\u5165\u6846"
+    ],
+    "except": [
+      "\u6211\u4EEC",
+      "\u4ED6\u4EEC",
+      "\u5979\u4EEC",
+      "\u5176\u4ED6",
+      "\u5176\u5B83",
+      "i/o",
+      "i.e.",
+      "\u6211\u5011",
+      "\u4ED6\u5011",
+      "\u5979\u5011"
+    ]
   },
   "rules": {
     "write": [
@@ -2861,21 +3719,21 @@ function hasFlag(flags, wanted) {
   if (!wanted || wanted.length === 0) return false;
   return flags.some((f) => wanted.includes(f));
 }
-function flagValues(words2, names2, valueFlags = {}) {
+function flagValues(words2, names3, valueFlags = {}) {
   const out = [];
   for (let i = 0; i < words2.length; i++) {
     const w = words2[i];
     const v = w.v;
     if (w.quoted && !v.startsWith("-")) continue;
     if (v === "--") break;
-    if (names2.includes(v)) {
+    if (names3.includes(v)) {
       const next = words2[i + 1];
       if (next) out.push(next.v);
       i++;
       continue;
     }
     if (v.startsWith("--")) {
-      for (const n of names2) {
+      for (const n of names3) {
         if (!n.startsWith("--")) continue;
         if (v === n) {
           const next = words2[i + 1];
@@ -2887,9 +3745,9 @@ function flagValues(words2, names2, valueFlags = {}) {
     if (!v.startsWith("-") || v.length < 2) continue;
     for (let k = 1; k < v.length; k++) {
       const f = "-" + v[k];
-      const takes = names2.includes(f) || (valueFlags[f] ?? 0) > 0;
+      const takes = names3.includes(f) || (valueFlags[f] ?? 0) > 0;
       if (!takes) continue;
-      if (names2.includes(f)) {
+      if (names3.includes(f)) {
         if (k < v.length - 1) out.push(v.slice(k + 1));
         else {
           const next = words2[i + 1];
@@ -2984,7 +3842,7 @@ function urlText(u) {
   const p = masked.length > 60 ? masked.slice(0, 57) + "..." : masked;
   return host + p;
 }
-var valueOptions = (names2) => Object.fromEntries(names2.map((name2) => [name2, 1]));
+var valueOptions = (names3) => Object.fromEntries(names3.map((name2) => [name2, 1]));
 var CURL = valueOptions([
   "-o",
   "-H",
@@ -3605,11 +4463,11 @@ function handleFind(words2, state) {
     i++;
   }
   const expr = words2.slice(i);
-  const names2 = [];
+  const names3 = [];
   let execCmd;
   for (let k = 0; k < expr.length; k++) {
     const v = expr[k].v;
-    if ((v === "-name" || v === "-iname" || v === "-path" || v === "-ipath") && expr[k + 1]) names2.push(expr[k + 1].v);
+    if ((v === "-name" || v === "-iname" || v === "-path" || v === "-ipath") && expr[k + 1]) names3.push(expr[k + 1].v);
     if ((v === "-exec" || v === "-execdir" || v === "-ok" || v === "-okdir") && expr[k + 1]) execCmd ??= expr[k + 1].v;
   }
   const readsContent = execCmd !== void 0 && state.rules.readCommands[baseName(execCmd)]?.kind !== "list" && state.rules.readCommands[baseName(execCmd)] !== void 0;
@@ -3626,7 +4484,7 @@ function handleFind(words2, state) {
       addUnique(state.out.lists, abs);
     } else {
       addRead(state, { v: abs, quoted: false, dyn: false, vars: [] }, `find -exec ${commandName(execCmd ?? "")}`, "search");
-      for (const n of names2) {
+      for (const n of names3) {
         const rule2 = secretFileRule(abs + "/" + (n.split("/").pop() ?? n), state.home, state.rules);
         if (rule2) {
           setSecret(state, `find ${shown(abs, state)} -exec ${commandName(execCmd ?? "")}`, rule2.id);
@@ -4105,6 +4963,466 @@ function parseCommand(command, cwd, home2, rules = RULES, visit) {
   return out;
 }
 
+// ../kite/hooks/value-data.ts
+var TEST_CARDS = {
+  "stripe": [
+    "36227206271667",
+    "371449635398431",
+    "378282246310005",
+    "2223003122003222",
+    "3056930009020004",
+    "3530111333300000",
+    "3566002020360505",
+    "4000000000000002",
+    "4000000000000010",
+    "4000000000000028",
+    "4000000000000036",
+    "4000000000000044",
+    "4000000000000051",
+    "4000000000000069",
+    "4000000000000077",
+    "4000000000000085",
+    "4000000000000093",
+    "4000000000000101",
+    "4000000000000119",
+    "4000000000000127",
+    "4000000000000259",
+    "4000000000000341",
+    "4000000000001000",
+    "4000000000001091",
+    "4000000000001208",
+    "4000000000001976",
+    "4000000000002685",
+    "4000000000003055",
+    "4000000000003063",
+    "4000000000003097",
+    "4000000000003220",
+    "4000000000003238",
+    "4000000000003246",
+    "4000000000003253",
+    "4000000000003725",
+    "4000000000004954",
+    "4000000000005126",
+    "4000000000005423",
+    "4000000000006975",
+    "4000000000007726",
+    "4000000000009235",
+    "4000000000009979",
+    "4000000000009987",
+    "4000000000009995",
+    "4000000001000043",
+    "4000000001000050",
+    "4000000001000068",
+    "4000000032200000",
+    "4000000320000021",
+    "4000000360000006",
+    "4000000400000008",
+    "4000000404000038",
+    "4000000404000079",
+    "4000000404004816",
+    "4000000404005649",
+    "4000000560000004",
+    "4000000760000002",
+    "4000001000000000",
+    "4000001120000005",
+    "4000001240000000",
+    "4000001520000001",
+    "4000001560000002",
+    "4000001580000008",
+    "4000001700000003",
+    "4000001880000005",
+    "4000001910000009",
+    "4000001960000008",
+    "4000002030000002",
+    "4000002080000001",
+    "4000002180000000",
+    "4000002330000009",
+    "4000002460000001",
+    "4000002500000003",
+    "4000002500001001",
+    "4000002500003155",
+    "4000002760000008",
+    "4000002760000016",
+    "4000002760003184",
+    "4000002920000005",
+    "4000003000000030",
+    "4000003440000004",
+    "4000003480000005",
+    "4000003560000008",
+    "4000003720000005",
+    "4000003720000278",
+    "4000003800000008",
+    "4000003800000446",
+    "4000003920000003",
+    "4000004280000005",
+    "4000004380000004",
+    "4000004400000000",
+    "4000004420000006",
+    "4000004580000002",
+    "4000004700000007",
+    "4000004840008001",
+    "4000005280000002",
+    "4000005540000008",
+    "4000005780000007",
+    "4000005910000000",
+    "4000006000000066",
+    "4000006040000068",
+    "4000006160000005",
+    "4000006200000007",
+    "4000006420000001",
+    "4000006430000009",
+    "4000006820000007",
+    "4000007020000003",
+    "4000007030000001",
+    "4000007050000006",
+    "4000007240000007",
+    "4000007520000008",
+    "4000007560000009",
+    "4000007640000003",
+    "4000007840000001",
+    "4000008260000000",
+    "4000008260000075",
+    "4000008260003178",
+    "4000008400000027",
+    "4000008400000159",
+    "4000008400000407",
+    "4000008400000779",
+    "4000008400000795",
+    "4000008400001017",
+    "4000008400001280",
+    "4000008400001629",
+    "4000008405600003",
+    "4000008580000003",
+    "4000050360000001",
+    "4000051230000072",
+    "4000056655665556",
+    "4000057640000008",
+    "4000058260000005",
+    "4000058400306072",
+    "4000058400307872",
+    "4000582600000045",
+    "4000582600000094",
+    "4000582600000102",
+    "4000582600000110",
+    "4001000360000005",
+    "4001007020000002",
+    "4001858821843804",
+    "4054561192161907",
+    "4061219946393810",
+    "4100000000000019",
+    "4242424242424242",
+    "5062210000000009",
+    "5105000300000018",
+    "5105008400000002",
+    "5105105105105100",
+    "5200007840000022",
+    "5200828282828210",
+    "5200828282828897",
+    "5555050360000080",
+    "5555552500001001",
+    "5555555555554444",
+    "5555558265554449",
+    "6011000990139424",
+    "6011111111111117",
+    "6011981111111113",
+    "6026507838377928",
+    "6200000000000005",
+    "6200000000000047",
+    "6555900000604105",
+    "6205500000000000004"
+  ],
+  "braintree": [
+    "36259600000004",
+    "38520000009814",
+    "371449635398431",
+    "374512431123241",
+    "375529658790105",
+    "378282246310005",
+    "378734493671000",
+    "2223000048400011",
+    "3530111333300000",
+    "3566002020360505",
+    "4000111111111115",
+    "4005519200000004",
+    "4009040000000009",
+    "4009348888881881",
+    "4012000033330026",
+    "4012000033330125",
+    "4012000033330224",
+    "4012000033330323",
+    "4012000033330422",
+    "4012000033330521",
+    "4012000033330620",
+    "4012000033330729",
+    "4012000077777777",
+    "4012004338508385",
+    "4012888888881881",
+    "4023490000000008",
+    "4111111111111111",
+    "4111111111111129",
+    "4217651111111119",
+    "4444333322221111",
+    "4500600000000061",
+    "5101108206957373",
+    "5105105105105100",
+    "5555444433331111",
+    "5555555555554444",
+    "6011000990139424",
+    "6011000991300009",
+    "6221261111117766",
+    "6223164991230014",
+    "6243030000000001",
+    "6304000000000000"
+  ],
+  "adyen": [
+    "30569309025904",
+    "36006666333344",
+    "36070500001020",
+    "135410014004955",
+    "370000000000002",
+    "370000000100018",
+    "371449635398431",
+    "2222400010000008",
+    "2222400030000004",
+    "2222400050000009",
+    "2222400060000007",
+    "2222400070000005",
+    "2222410700000002",
+    "2222410740360010",
+    "2223000048410010",
+    "2223520443560010",
+    "3566111111111113",
+    "3569990010095841",
+    "4000020000000000",
+    "4000033003300335",
+    "4000060000000006",
+    "4000160000000004",
+    "4000180000000002",
+    "4000620000000007",
+    "4000640000000005",
+    "4000760000000001",
+    "4001020000000009",
+    "4001590000000001",
+    "4002690000000008",
+    "4003550000000003",
+    "4005519000000006",
+    "4017340000000003",
+    "4035501000000008",
+    "4035501428146300",
+    "4089670000000014",
+    "4111111111111111",
+    "4111111145551142",
+    "4111112014267661",
+    "4131840000000003",
+    "4151500000000008",
+    "4166676667666746",
+    "4199350000000002",
+    "4212345678910006",
+    "4293189100000008",
+    "4360000001000005",
+    "4400000000000008",
+    "4400002000000004",
+    "4444333322221111",
+    "4484600000000004",
+    "4571000000000001",
+    "4607000000000009",
+    "4646464646464644",
+    "4687380100010006",
+    "4871049999999910",
+    "4917610000000000",
+    "4917610000000042",
+    "4917610000000059",
+    "4917610000000067",
+    "4977949494949497",
+    "4988080000000000",
+    "4988438843884305",
+    "5000550000000029",
+    "5002510000000013",
+    "5019555544445555",
+    "5066991111111118",
+    "5100060000000002",
+    "5100081112223332",
+    "5100290029002909",
+    "5101180000000007",
+    "5103221911199245",
+    "5127880999999990",
+    "5130290000000009",
+    "5201281262435268",
+    "5201281505129736",
+    "5201281592331633",
+    "5201282828366351",
+    "5201282940849714",
+    "5201284670717533",
+    "5201285093823592",
+    "5201285240624612",
+    "5201285565672311",
+    "5201285894912800",
+    "5201285949865169",
+    "5201286153771465",
+    "5201286496816589",
+    "5201287499052008",
+    "5201288695315843",
+    "5201288822696974",
+    "5201289500843268",
+    "5413330033003303",
+    "5424000000000015",
+    "5454545454545454",
+    "5555341244441115",
+    "5555444433331111",
+    "5555555555554444",
+    "5577000055770004",
+    "6011111111111117",
+    "6011601160116611",
+    "6011609900000003",
+    "6062828888666688",
+    "6243030000000001",
+    "6250946000000016",
+    "6250947000000014",
+    "6445644564456445",
+    "6445645000000002",
+    "6703444444444449",
+    "6759000000000000",
+    "6771798021000008",
+    "6771798021000016",
+    "8171999927660000",
+    "4013250000000000006",
+    "8171999900000000021"
+  ],
+  "authorizenet": [
+    "4007000000027",
+    "4012888818888",
+    "38000000000006",
+    "370000000000002",
+    "2223000010309703",
+    "2223000010309711",
+    "3088000000000017",
+    "4111111111111111",
+    "5424000000000015",
+    "6011000000000012",
+    "6221499053360818",
+    "6262320002000067",
+    "6284480000000008"
+  ],
+  "razorpay": [
+    "377984908869514",
+    "378282246310005",
+    "4239536006315640",
+    "4384796827703274",
+    "5267318187975449",
+    "5312686556779641",
+    "5421139306090628",
+    "6011083327337267",
+    "6594730000000001"
+  ]
+};
+var EXAMPLE_IBANS = ["AT611904300234573201", "BE68539007547034", "CH9300762011623852957", "DE89370400440532013000", "ES9121000418450200051332", "FR1420041010050500013M02606", "GB29NWBK60161331926819", "GB82WEST12345698765432", "IT60X0542811101000000123456", "NL91ABNA0417164300"];
+var GIVEN_NAMES = ["Aaliyah", "Aaron", "Abby", "Abdul", "Abel", "Abigail", "Abraham", "Adeline", "Aditi", "Aditya", "Adrian", "Ahmed", "Aidan", "Aiden", "Aisha", "Akira", "Alan", "Alana", "Albert", "Alberto", "Alejandro", "Alessandro", "Alex", "Alexander", "Alexandra", "Alexis", "Ali", "Alice", "Alicia", "Alina", "Alison", "Allison", "Alyssa", "Amanda", "Amara", "Amelia", "Amir", "Amit", "Amy", "Ana", "Anand", "Ananya", "Andre", "Andrea", "Andreas", "Andres", "Andrew", "Andy", "Angela", "Angelica", "Anil", "Anita", "Anjali", "Ann", "Anna", "Anne", "Annie", "Anthony", "Antoine", "Antonio", "Anya", "Aoi", "Arjun", "Arlo", "Arnav", "Arthur", "Arun", "Asha", "Asher", "Ashley", "Ashok", "Ashwin", "Audrey", "Aurelia", "Avery", "Ayaan", "Ayesha", "Ayumi", "Barbara", "Beatrice", "Becky", "Ben", "Benjamin", "Bennett", "Bernard", "Beth", "Bethany", "Betty", "Bianca", "Bilal", "Bob", "Bobby", "Brad", "Bradley", "Brandon", "Brenda", "Brendan", "Brian", "Brianna", "Bridget", "Brittany", "Bryan", "Caitlin", "Caleb", "Callum", "Cameron", "Camila", "Carl", "Carla", "Carlos", "Carmen", "Carol", "Caroline", "Carolyn", "Casey", "Catherine", "Cecilia", "Celia", "Charles", "Charlie", "Charlotte", "Chelsea", "Chen", "Cheng", "Chiara", "Chloe", "Chris", "Christian", "Christina", "Christine", "Christopher", "Cindy", "Claire", "Clara", "Claudia", "Cody", "Colin", "Connor", "Craig", "Cynthia", "Daisuke", "Dan", "Dana", "Daniel", "Daniela", "Danielle", "Danny", "Darius", "Darren", "Dave", "David", "Debbie", "Deborah", "Deepa", "Deepak", "Denise", "Dennis", "Derek", "Diana", "Diane", "Diego", "Dinesh", "Divya", "Dmitri", "Dominic", "Donna", "Dorothy", "Dylan", "Edward", "Eileen", "Elaine", "Eleanor", "Elena", "Eli", "Elias", "Elijah", "Elisa", "Eliza", "Elizabeth", "Ella", "Ellen", "Ellie", "Elliot", "Elliott", "Emily", "Emma", "Enzo", "Eric", "Erica", "Erik", "Erin", "Ethan", "Eva", "Evan", "Evelyn", "Ezra", "Fatima", "Felix", "Fernando", "Fiona", "Francesca", "Francis", "Freya", "Gabriel", "Gabriela", "Gabriella", "Gary", "George", "Gerald", "Gianna", "Gina", "Giovanni", "Giulia", "Greg", "Gregory", "Hailey", "Hamza", "Hana", "Hannah", "Harish", "Harry", "Haruka", "Haruto", "Hassan", "Heather", "Heidi", "Helen", "Henry", "Hina", "Hiro", "Hiroshi", "Hiroto", "Ian", "Ibrahim", "Imran", "Ingrid", "Irene", "Isaac", "Isabel", "Isabella", "Isabelle", "Ishaan", "Jacob", "Jacqueline", "Jake", "James", "Jamie", "Jane", "Janet", "Janice", "Jared", "Jason", "Javier", "Jayden", "Jean", "Jeff", "Jeffrey", "Jen", "Jenna", "Jennifer", "Jenny", "Jeremy", "Jerry", "Jess", "Jesse", "Jessica", "Jiho", "Jill", "Jim", "Jimmy", "Jing", "Joan", "Joanna", "Jodie", "Joe", "Joel", "Johann", "John", "Johnny", "Jon", "Jonah", "Jonas", "Jonathan", "Jorge", "Jose", "Joseph", "Josh", "Joshua", "Joyce", "Juan", "Judith", "Judy", "Juliana", "Julie", "Julien", "Justin", "Kaito", "Karan", "Karen", "Karim", "Karina", "Karl", "Karthik", "Kate", "Katherine", "Kathryn", "Kathy", "Katie", "Kavya", "Kayla", "Keith", "Kelly", "Kenji", "Kenneth", "Kevin", "Khalid", "Kim", "Kimberly", "Kiran", "Kristen", "Kumar", "Kyle", "Lakshmi", "Lara", "Larry", "Laura", "Lauren", "Leah", "Lee", "Lei", "Lena", "Leo", "Leon", "Leonardo", "Liam", "Lillian", "Linda", "Ling", "Lisa", "Liz", "Lorenzo", "Louis", "Louise", "Lucas", "Lucia", "Lucy", "Luis", "Luka", "Lukas", "Luke", "Lydia", "Madeline", "Mahmoud", "Malik", "Manoj", "Manuel", "Marco", "Marcus", "Margaret", "Maria", "Mariam", "Marie", "Marina", "Mario", "Marta", "Martha", "Martin", "Mary", "Mateo", "Matt", "Matteo", "Matthew", "Megan", "Mehmet", "Mei", "Melanie", "Melissa", "Mia", "Michael", "Michelle", "Miguel", "Mike", "Mila", "Ming", "Miriam", "Misaki", "Mohammad", "Mohammed", "Monica", "Muhammad", "Nadia", "Nancy", "Naomi", "Natalie", "Natasha", "Nathan", "Neha", "Nicholas", "Nick", "Nicole", "Nikhil", "Nikita", "Nina", "Nisha", "Noah", "Nora", "Olga", "Oliver", "Olivia", "Omar", "Oscar", "Owen", "Pablo", "Pamela", "Paolo", "Patricia", "Patrick", "Paul", "Paula", "Pedro", "Peter", "Philip", "Phillip", "Pierre", "Pooja", "Prakash", "Pranav", "Preeti", "Priya", "Priyanka", "Rachel", "Rafael", "Rahul", "Raj", "Rajesh", "Ramesh", "Raphael", "Ravi", "Rebecca", "Ricardo", "Richard", "Riley", "Riya", "Rob", "Robert", "Roberto", "Rohan", "Rohit", "Roman", "Ron", "Ronald", "Rosa", "Ruth", "Ryan", "Ryota", "Sabrina", "Sachin", "Sakura", "Sam", "Samantha", "Samir", "Samuel", "Sandeep", "Sandra", "Sanjay", "Santiago", "Sara", "Sarah", "Satoshi", "Scott", "Sean", "Sebastian", "Sergei", "Seth", "Sharon", "Sheila", "Shirley", "Shreya", "Shu", "Siddharth", "Simon", "Simone", "Sneha", "Sofia", "Sophia", "Sophie", "Sota", "Stefan", "Stella", "Stephanie", "Stephen", "Steve", "Steven", "Sunil", "Suresh", "Susan", "Suzanne", "Takeshi", "Takumi", "Tamara", "Tanvi", "Tanya", "Tara", "Taro", "Teresa", "Theo", "Theresa", "Thomas", "Tiffany", "Tim", "Timothy", "Tina", "Tom", "Tommy", "Tony", "Tracy", "Tyler", "Valentina", "Valeria", "Vanessa", "Varun", "Vera", "Veronica", "Vicky", "Vijay", "Vikram", "Vincent", "Vinod", "Vivek", "Wei", "Wendy", "William", "Xavier", "Xin", "Yan", "Yara", "Yasmin", "Yogesh", "Yuki", "Yuna", "Yuri", "Yusuf", "Yuto", "Zach", "Zachary", "Zara", "Zoe", "Zoey"];
+
+// ../kite/hooks/values.ts
+function trimEnd(value, marks) {
+  let end = value.length;
+  while (end > 0 && marks.includes(value[end - 1])) end--;
+  return value.slice(0, end);
+}
+var VALUE_CHARS = /[\uff01-\uff5e\u2010-\u2015\u2212\ufe58\ufe63]/g;
+function valueView(text2) {
+  return text2.replace(VALUE_CHARS, (mark) => {
+    const code = mark.charCodeAt(0);
+    return code >= 65281 && code <= 65374 ? String.fromCharCode(code - 65248) : "-";
+  });
+}
+var testCards;
+var testCardNumbers = () => testCards ??= new Set(Object.values(TEST_CARDS).flat());
+var names2;
+var givenNames = () => names2 ??= new Set(GIVEN_NAMES);
+var examples;
+var exampleIbans = () => examples ??= new Set(EXAMPLE_IBANS);
+var SQL_INSERT = /\(([^()\n]{1,400})\)[ \t]*values[ \t]*\(([^()\n]{1,400})\)/gi;
+var TEST_CONTEXT = /(?<![A-Za-z0-9])(?:tests?|testing|sandbox|staging|fixtures?|mocks?|dummy|samples?|examples?|demo|e2e|qa|unit|validators?|validate|validation|asserts?|stripe|braintree|adyen)(?![A-Za-z0-9])|测试|測試|テスト|沙箱|校验|校驗|示例|样例|樣例/i;
+var CARD_NUMBER = /(?<![0-9A-Za-z_.])[0-9]{13,19}(?![0-9A-Za-z_])(?!\.[0-9])|(?<![0-9A-Za-z_.])(?<![0-9]{4}[ /-])(?<![0-9]{4}  )(?:[0-9]{4}(?:(?:[ /-]| {2})[0-9]{4}){3}(?:[ /-]| {2})[0-9]{3}|[0-9]{4}(?:(?:[ /-]| {2})[0-9]{4}){2}(?:[ /-]| {2})[0-9]{1,7}|[0-9]{4}(?:[ /-]| {2})[0-9]{6}(?:[ /-]| {2})[0-9]{4,5})(?![0-9A-Za-z_])(?!\.[0-9])(?!(?:[ /-]| {2})[0-9]{4}(?![0-9]))/g;
+function publishedCardSpans(view) {
+  const out = [];
+  for (const hit2 of view.matchAll(CARD_NUMBER)) {
+    if (testCardNumbers().has(hit2[0].replace(/[ /-]/g, ""))) out.push([hit2.index, hit2.index + hit2[0].length]);
+  }
+  return out;
+}
+var RESIDENT_ID = /(?<![0-9A-Za-z_])[1-9][0-9]{5} ?(?:18|19|20)[0-9]{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12][0-9]|3[01]) ?[0-9]{3}[0-9Xx](?![0-9A-Za-z_])/g;
+var REGIONS = new Set("11 12 13 14 15 21 22 23 31 32 33 34 35 36 37 41 42 43 44 45 46 50 51 52 53 54 61 62 63 64 65 71 81 82 83 91".split(" "));
+var ID_WEIGHTS = [7, 9, 10, 5, 8, 4, 2, 1, 6, 3, 7, 9, 10, 5, 8, 4, 2];
+var MONTH_DAYS = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+function residentId(text2) {
+  const digits = text2.replace(/ /g, "");
+  if (digits.length !== 18 || !REGIONS.has(digits.slice(0, 2))) return false;
+  const year = Number(digits.slice(6, 10));
+  const month = Number(digits.slice(10, 12));
+  const day = Number(digits.slice(12, 14));
+  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  if (month < 1 || month > 12 || day < 1 || day > MONTH_DAYS[month - 1]) return false;
+  if (month === 2 && day === 29 && !leap) return false;
+  let total = 0;
+  for (let i = 0; i < 17; i++) total += (digits.charCodeAt(i) - 48) * ID_WEIGHTS[i];
+  return "10X98765432"[total % 11] === digits[17].toUpperCase();
+}
+var residentIds = (view) => [...view.matchAll(RESIDENT_ID)].some((hit2) => residentId(hit2[0]));
+var IBAN_START = /(?<![A-Za-z0-9])[A-Za-z]{2}[0-9]{2}/g;
+var IBAN_LENGTHS = new Map(
+  "AD24 AE23 AL28 AT20 AZ28 BA20 BE16 BG22 BH22 BI27 BR29 BY28 CH21 CR22 CY28 CZ24 DE22 DJ27 DK18 DO28 EE20 EG29 ES24 FI18 FK18 FO18 FR27 GB22 GE22 GI23 GL18 GR27 GT28 HN28 HR21 HU28 IE22 IL23 IQ23 IS26 IT27 JO30 KW30 KZ20 LB28 LC32 LI21 LT20 LU20 LV21 LY25 MC27 MD24 ME22 MK19 MN20 MR27 MT31 MU30 NI28 NL18 NO15 OM23 PK24 PL28 PS29 PT25 QA29 RO24 RS22 RU33 SA24 SC31 SD18 SE24 SI19 SK24 SM27 SO23 ST25 SV28 TL23 TN24 TR26 UA29 VA22 VG24 XK20 YE30".split(" ").map((entry) => [entry.slice(0, 2), Number(entry.slice(2))])
+);
+var ALNUM = /^[0-9A-Za-z]$/;
+function ibanEnd(view, start) {
+  const length = IBAN_LENGTHS.get(view.slice(start, start + 2).toUpperCase());
+  if (length === void 0) return -1;
+  const spaced = view[start + 4] === " ";
+  let text2 = view.slice(start, start + 4).toUpperCase();
+  let at = start + 4;
+  for (let count = 4; count < length; count++) {
+    if (spaced && count % 4 === 0) {
+      if (view[at] !== " ") return -1;
+      at++;
+    }
+    const char = view[at];
+    if (char === void 0 || !ALNUM.test(char)) return -1;
+    text2 += char.toUpperCase();
+    at++;
+  }
+  if (view[at] !== void 0 && ALNUM.test(view[at])) return -1;
+  let remainder = 0;
+  for (const char of text2.slice(4) + text2.slice(0, 4)) {
+    const value = char <= "9" ? char.charCodeAt(0) - 48 : char.charCodeAt(0) - 55;
+    remainder = (remainder * (value > 9 ? 100 : 10) + value) % 97;
+  }
+  return remainder === 1 ? at : -1;
+}
+function* ibanSpans(view) {
+  for (const hit2 of view.matchAll(IBAN_START)) {
+    const end = ibanEnd(view, hit2.index);
+    if (end >= 0) yield [hit2.index, end];
+  }
+}
+function isExampleIban(text2) {
+  return exampleIbans().has(text2.replace(/ /g, "").toUpperCase());
+}
+function ibans(view, includeExamples = true) {
+  for (const [start, end] of ibanSpans(view)) {
+    if (includeExamples || !isExampleIban(view.slice(start, end))) return true;
+  }
+  return false;
+}
+function exampleIbanSpans(view) {
+  return [...ibanSpans(view)].filter(([start, end]) => isExampleIban(view.slice(start, end)));
+}
+var ROUTING_NUMBER = /(?<![0-9A-Za-z_.,-])(?:0[0-9]|1[0-2]|2[1-9]|3[0-2]|6[1-9]|7[0-2]|80)[0-9]{7}(?![0-9A-Za-z_])(?![.,][0-9])/g;
+function routingNumbers(view) {
+  const out = [];
+  for (const hit2 of view.matchAll(ROUTING_NUMBER)) {
+    const d = [...hit2[0]].map((char) => char.charCodeAt(0) - 48);
+    if ((3 * (d[0] + d[3] + d[6]) + 7 * (d[1] + d[4] + d[7]) + d[2] + d[5] + d[8]) % 10 === 0) out.push(hit2.index);
+  }
+  return out;
+}
+var PROSE_WORDS = new Set("about above across again all almost alone already also always among another any around away because before behind below between can come during either else enough few file find first give good great have into just keep know like little long make more much must need never next now off often old once one only other over own people place put rather right same say since soon still such sure that then there they thing this time two under until upon use very want way what when where will you".split(" "));
+
 // ../kite/hooks/secrets.ts
 var MASK = "\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022";
 var PLACEHOLDER = /example|sample|dummy|placeholder|your[_-]?|xxxx|redacted|changeme|change[_-]me|fake|insert|replace[_-]?me|\.\.\.|<|>|\{\{/i;
@@ -4389,6 +5707,12 @@ function hasAssignedValue(text2, rules = RULES) {
     return true;
   }
 }
+var DIGITS_END = String.raw`(?![0-9A-Za-z_])(?![.,][0-9])(?!-[A-Za-z])(?![ \t]{0,2}(?:(?:digits?|chars?|characters?|bits?|bytes?|times|attempts?|tries|retries|mins?|minutes?|secs?|seconds?|ms|hours?|hrs?|days?|weeks?|months?|years?|lines?|rows?|files?|tests?|users?|items?|requests?|records?|entries|steps?)(?![A-Za-z])|%|位|次|秒|分钟|分鐘|小时|小時|天|个|個|字|行|条|條|件|人))`;
+var CREDENTIAL_DIGITS = new RegExp("(?:G-)?(?:[0-9]{3}[ -][0-9]{3}|[0-9]{2}(?:-[0-9]{2}){2,3}|[0-9]{2} [0-9]{2}|[0-9]{4,12})" + DIGITS_END, "iy");
+var CARD_CODE_DIGITS = new RegExp("[0-9]{3,12}" + DIGITS_END, "iy");
+var NOT_AN_ANSWER = new Set("a about all allowed also an and are as at bcrypt be because been being blank by case case-insensitive case-sensitive changed characters chars check checked column compare compared comparison deprecated different disabled empty enabled encoded encrypted false field fields for form from hash hashed hashing her hidden his how in incorrect input insensitive invalid is it its kept legacy length lowercase lowercased mandatory masked max maximum min minimum missing my needed never no none normalised normalized not now null obsolete of on optional or our plain plaintext prompt question questions remove removed required reset salted same saved sensitive set shown still stored string supported tbd text that the their these this those through to too trimmed true unknown unsupported updated uppercase uppercased used validated verified very via was were what when where which who why with wrong yes your".split(" "));
+var NOT_AN_ANSWER_CJK = new Set("\u4E0D\u4E0E\u4E3A\u4E5F\u4EC0\u53EF\u548C\u54EA\u5565\u5728\u591A\u5982\u5BF9\u5C0D\u5DF2\u5FC5\u5FD8\u600E\u6216\u662F\u672A\u6C92\u6CA1\u70BA\u7684\u8207\u88AB\u8981\u8FD8\u9084\u90FD\u932F\u9519\u9700");
+var TECH_TOKEN = new RegExp("^(?:" + /sha-?(?:1|2|3|224|256|384|512)|md[45]|aes-?(?:128|192|256)|rsa-?[0-9]{3,4}|ed25519|argon2(?:id|i|d)?|bcrypt|scrypt|pbkdf2|utf-?(?:8|16|32)|base(?:32|58|64)|oauth[12]?|saml[12]?|fido[12]?|u2f|webauthn|oidc|http[0-9.]*|tlsv?1(?:\.[0-3])?|ssl[23]|v[0-9]+(?:\.[0-9]+)*|[0-9.]+(?:ghz|mhz|mbps|gbps)/.source + ")$", "i");
 function keyBindings(text2, rules, includeAssignments) {
   const bindings = [];
   for (const span of scan(text2)) {
@@ -5085,8 +6409,8 @@ var sorted = /* @__PURE__ */ new WeakMap();
 function classesOf(policy) {
   const held = sorted.get(policy);
   if (held !== void 0) return held;
-  const names2 = Object.keys(policy.classes).filter((name2) => name2 !== "secret");
-  const words2 = [...DEFAULT_ORDER.filter((name2) => names2.includes(name2)), ...names2.filter((name2) => !DEFAULT_ORDER.includes(name2))];
+  const names3 = Object.keys(policy.classes).filter((name2) => name2 !== "secret");
+  const words2 = [...DEFAULT_ORDER.filter((name2) => names3.includes(name2)), ...names3.filter((name2) => !DEFAULT_ORDER.includes(name2))];
   const cls = (name2) => policy.classes[name2];
   const outsideTalk = (level) => words2.filter((name2) => cls(name2).talkOnly !== true && levelOf(cls(name2)) === level);
   const out = {
@@ -5108,31 +6432,71 @@ var SCAN = { label: 2e3, content: CONTENT_SCAN, note: 2e3 };
 var SHORT_CONTENT = 600;
 var EMPTY = [];
 var DOCTOR = /(?<![A-Za-z0-9])Dr[ \t]+[A-Z][a-z]+/g;
+var NOTE_DOCTOR = /(?<![A-Za-z0-9])Dr\.?[ \t]+[A-Z][a-z]+/g;
+var NOTE_LABELS = {
+  money: [
+    [/(?<![a-z0-9_-])(?:(?:bank|credit|debit|prepaid)[ \t_-]?cards?|iban|sort[ \t]+code|bsb|401\(?k\)?|403\(?b\)?|(?:roth[ \t]+)?ira)(?![a-z0-9_-])|银行卡|銀行卡|储蓄卡|儲蓄卡|借记卡|借記卡|卡号|卡號|(?<![创構构新重搭组組自修扩擴内內封其提递遞转轉外成社移初高选選命集当當空心手家打员員施加美分完开開务務进進发發运運流并並平可单單多每首本该該同换換整执執])(?:工|建|农|農|中|招|交)行卡|邮储卡|郵儲卡|银联|銀聯|支付宝(?:账号|账户|帐号|帐户)|支付寶(?:帳號|帳戶|賬號|賬戶)|微信(?:支付)?(?:账号|账户|帐号|帐户|帳號|帳戶|賬號|賬戶)|(?:证券|股票)账户|(?:證券|股票)帳戶|开户行|開戶行/gi, "value"],
+    [/(?<![a-z0-9_-])(?:visa|master[ \t-]?card|amex|american[ \t]+express|discover[ \t]+card|jcb|maestro|diners(?:[ \t]+club)?|union[ \t-]?pay|cards?)(?![a-z0-9_-])|カード/gi, "card"],
+    [/(?<![a-z0-9_-])(?:a\/c|acct(?:[ \t_-]*(?:no\.?|number|num|#))?|account[ \t_-]*(?:no\.?|number|num|#)|card[ \t_-]*(?:no\.?|num(?:ber)?|#)|cc[ \t_-]*(?:#|no\.?|num(?:ber)?)|checking|savings)(?:(?<=[#.])|(?![a-z0-9_-]))|收款(?:账户|账号|帐户|帐号|帳戶|帳號)|对公(?:账户|账号)|對公(?:帳戶|帳號)|(?:汇款|匯款|邮局|郵局)(?:账号|账户|帳號|帳戶)|口座番号|口座|普通預金|当座預金|支店|記号/gi, "number"]
+  ],
+  identity: [
+    [/(?<![a-z0-9_-])(?:national[ \t]+insurance(?:[ \t]+(?:number|no\.?))?|ni[ \t]+number|nhs[ \t]+(?:number|no\.?)|aadhaa?r(?:[ \t]+(?:number|no\.?|card))?|social[ \t]+insurance[ \t]+number|tax[ \t]+file[ \t]+number|hkid|nino|itin|dl[ \t_-]*(?:#|no\.?|number)|medicare[ \t]+(?:number|no\.?|card)|personalausweis(?:[ \t_-]*(?:nr\.?|nummer))?|(?:my|his|her|your|their)[ \t]+social)(?:(?<=[#.])|(?![a-z0-9_-]))|マイナンバー|個人番号|パスポート(?:番号)?|運転免許証(?:番号)?|在留カード(?:番号)?|保険証(?:番号)?/gi, "value"],
+    [/(?<![A-Za-z0-9_-])(?:SIN|NI|NHS|CPF|TFN|NRIC|BSN|PESEL|DNI|NIE|NIF|CURP|EIN)(?![A-Za-z0-9_-])/g, "value"],
+    [/(?<![a-z0-9_-])pan(?:[ \t]+(?:card|number|no\.?))?(?![a-z0-9_-])/gi, "pan"],
+    [/(?<![a-z0-9_-])my[ \t]+number(?![a-z0-9_-])/gi, "mynumber"]
+  ],
+  salary: [
+    [/(?<![a-z0-9_-])(?:bonus(?:es)?|total[ \t]+comp(?:ensation)?|comp|tc|ctc|take[ \t-]?home(?:[ \t]+pay)?|base[ \t]+(?:pay|salary)|annual[ \t]+(?:pay|income)|(?:got|get|gets|getting|gave|a|my|pay)[ \t]+raise|(?:hourly|daily|day|consulting|billing)[ \t]+rate|(?:i|she|he|they)(?:[ \t]+(?:now|still|only|currently|probably))?[ \t]+(?:earn|earns|earned|earning|make|makes|made|making)|offer(?=[ \t]*:))(?![a-z0-9_-])|年収|月給|給料|給与|ボーナス|手取り|時給|年俸|賞与/gi, "amount"]
+  ]
+};
 var compiled = /* @__PURE__ */ new WeakMap();
 var compiledLoose = /* @__PURE__ */ new WeakMap();
 function escape(text2) {
   return text2.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&");
 }
+var FOLD_RUNS = "00C0:23:32:1 00D8:7:32:1 0100:24:1:2 0132:3:1:2 0139:8:1:2 014A:23:1:2 0178:1:-121:1 0179:3:1:2 0181:1:210:1 0182:2:1:2 0186:1:206:1 0187:1:1:1 0189:2:205:1 018B:1:1:1 018E:1:79:1 018F:1:202:1 0190:1:203:1 0191:1:1:1 0193:1:205:1 0194:1:207:1 0196:1:211:1 0197:1:209:1 0198:1:1:1 019C:1:211:1 019D:1:213:1 019F:1:214:1 01A0:3:1:2 01A6:1:218:1 01A7:1:1:1 01A9:1:218:1 01AC:1:1:1 01AE:1:218:1 01AF:1:1:1 01B1:2:217:1 01B3:2:1:2 01B7:1:219:1 01B8:1:1:1 01BC:1:1:1 01C4:1:2:1 01C5:1:1:1 01C7:1:2:1 01C8:1:1:1 01CA:1:2:1 01CB:9:1:2 01DE:9:1:2 01F1:1:2:1 01F2:2:1:2 01F6:1:-97:1 01F7:1:-56:1 01F8:20:1:2 0220:1:-130:1 0222:9:1:2 023A:1:10795:1 023B:1:1:1 023D:1:-163:1 023E:1:10792:1 0241:1:1:1 0243:1:-195:1 0244:1:69:1 0245:1:71:1 0246:5:1:2 0370:2:1:2 0376:1:1:1 037F:1:116:1 0386:1:38:1 0388:3:37:1 038C:1:64:1 038E:2:63:1 0391:17:32:1 03A3:9:32:1 03CF:1:8:1 03D8:12:1:2 03F4:1:-60:1 03F7:1:1:1 03F9:1:-7:1 03FA:1:1:1 03FD:3:-130:1 0400:16:80:1 0410:32:32:1 0460:17:1:2 048A:27:1:2 04C0:1:15:1 04C1:7:1:2 04D0:48:1:2 0531:38:48:1 1E00:75:1:2 1E9E:1:-7615:1 1EA0:48:1:2 FF21:26:32:1";
+var FOLD = /* @__PURE__ */ new Map();
+for (const run2 of FOLD_RUNS.split(" ")) {
+  const [start, count, delta, step] = run2.split(":").map((part, i) => i === 0 ? parseInt(part, 16) : Number(part));
+  for (let i = 0, code = start; i < count; i++, code += step) FOLD.set(code, code + delta);
+}
+function folded(text2, ascii) {
+  let out;
+  for (let i = 0; i < text2.length; i++) {
+    const code = text2.charCodeAt(i);
+    const to = code < 128 ? ascii && code >= 65 && code <= 90 ? code + 32 : code : FOLD.get(code) ?? code;
+    if (to !== code) (out ??= text2.split(""))[i] = String.fromCharCode(to);
+  }
+  return out === void 0 ? text2 : out.join("");
+}
+var termKey = (raw) => folded(raw.trim(), true).replace(/[‘’]/g, "'");
 function matcherOf(terms, isLoose) {
   const cache = isLoose ? compiledLoose : compiled;
   const held = cache.get(terms);
   if (held !== void 0) return held;
   const edge = isLoose ? "a-z0-9" : "a-z0-9_-";
+  const head2 = `(?<![${edge}])`;
   const ascii = [];
   const other = [];
   for (const raw of terms) {
-    const term = raw.trim().toLowerCase().replace(/[‘’]/g, "'");
+    const term = termKey(raw);
     if (term === "") continue;
     if (/^[\x20-\x7e]+$/.test(term)) {
       const tail2 = /[a-z0-9]$/.test(term) ? `(?![${edge}])` : "";
-      const head2 = /^[a-z0-9]/.test(term) ? `(?<![${edge}])` : "";
-      ascii.push(`${head2}${escape(term).replace(/ /g, isLoose ? "[\\s-]+" : "\\s+")}${tail2}`);
+      const needsEdge = /^[a-z0-9]/.test(term);
+      const spaces = isLoose ? /(?<![ -])-*[ ][ -]*/g : / +/g;
+      const space = isLoose ? "[\\s-]" : "\\s";
+      const body = escape(term).replace(spaces, (run2) => space + (run2.length === 1 ? "+" : `{${run2.length},}`));
+      ascii.push([needsEdge, body + tail2]);
     } else {
       other.push(term);
     }
   }
   const out = { other };
-  if (ascii.length > 0) out.ascii = new RegExp(ascii.join("|"), "gi");
+  if (ascii.length > 0) {
+    const source = ascii.every(([needsEdge]) => needsEdge) ? head2 + "(?:" + ascii.map(([, body]) => body).join("|") + ")" : ascii.map(([needsEdge, body]) => needsEdge ? head2 + body : body).join("|");
+    out.ascii = new RegExp(source, "gi");
+  }
   cache.set(terms, out);
   return out;
 }
@@ -5156,10 +6520,523 @@ function* regexHits(text2, name2, ascii, limit = Infinity) {
     }
   }
 }
+var QUOTED_CODE = /```[\s\S]*?```|`[^`\n\r\u2028\u2029]*`/g;
+var ASCII_RUN = /[!-~]+/g;
+var CODE_MARK = /[.\\/@(]/;
+var ASCII_RUN_ONLY = /^[!-~]+$/;
+var CODE_SHAPE = /:\/\/|\\|(?<![A-Za-z0-9_])\/[A-Za-z0-9_.~-]|(?<![0-9])\/[^/]*\/|\/[0-9]*[^0-9/][^/]*\/|\/[0-9]+\/(?![0-9])|[A-Za-z0-9_]\.[A-Za-z_][A-Za-z0-9_]/;
+var CALL = /[A-Za-z0-9_]\((?![0-9]|s\))/g;
+var DESCRIPTION = /\((?![^)]{0,40}[a-z][A-Z])[A-Za-z\u3400-\u9fff](?:[A-Za-z0-9\u3400-\u9fff '&/+.-]|, ){0,39}\)/y;
+var RUN_START = `<([{'"*@`;
+var RUN_END = `.,;:!?)]}'"*>`;
+var CODE_TAIL = ".,;:!?";
+var DOCUMENT_FILE = /(?<=[A-Za-z0-9_)\]-])\.(?:pdf|docx?|odt|rtf|pages|txt|text|md|markdown|csv|tsv|xlsx?|ods|numbers|pptx?|odp|key|jpe?g|png|gif|hei[cf]|tiff?|bmp|webp|eml|msg|mbox|vcf|ics|zip|gz|tgz|tar|7z|rar|bz2|xz|dmg|mp3|m4a|wav|mp4|mov|epub|ofx|qfx)$/i;
+var SOURCE_FILE = /(?<=[A-Za-z0-9_-])\.(?:py|pyi|pyx|ipynb|js|jsx|mjs|cjs|ts|tsx|mts|cts|go|rs|java|kt|kts|scala|swift|c|h|cc|cpp|cxx|hpp|cs|fs|rb|php|pl|lua|jl|dart|ex|exs|erl|hs|clj|sql|sh|bash|zsh|ps1|bat|css|scss|sass|less|vue|svelte|proto|graphql|gql|tf|gradle|wasm|so|dll|dylib|class|jar|prisma|sol)$/i;
+var DATA_FILE = /(?<=[A-Za-z0-9_-])\.(?:json|jsonl|yaml|yml|toml|ini|cfg|conf|env|lock|xml|html?|map|snap|tmpl|j2|hbs|ejs)$/i;
+var PROJECT_FILE = /^(?:(?:readme|changelog|changes|history|license|licence|copying|notice|authors|contributing|security|code_of_conduct|todo)\.[A-Za-z]+)$/i;
+var PATH = /[/\\]/;
+var CODE_FOLDER = /(?:^|[/\\:])(?:src|lib|libs|test|tests|spec|specs|fixture|fixtures|testdata|mock|mocks|assets|static|public|dist|build|vendor|node_modules|packages|docs|templates|examples|scripts|migrations|seeds)(?=[/\\:]|$)/i;
+var PERSONAL_FOLDER = /(?:^|[/\\:])(?:personal|private|documents|desktop|downloads|pictures|photos|scans)(?=[/\\:]|$)/i;
+var HOME_FOLDER = /^(?:(?:~|\/Users\/[^/]+|\/home\/[^/]+|[A-Za-z]:\\Users\\[^\\]+)[/\\][^/\\]+)/i;
+var CODE_HOST = /:\/\/(?:[A-Za-z0-9-]+\.)*(?:github\.com|gitlab\.com|bitbucket\.org|githubusercontent\.com)(?![A-Za-z0-9.-])/i;
+var WEB_HOST = /^(?:(?:[A-Za-z0-9-]{1,63}\.){1,8}[A-Za-z]{2,63}(?::[0-9]{1,5})?)$/i;
+var MAILBOX = /^(?:(?:mailto:)?[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63}){0,8}\.[A-Za-z][A-Za-z0-9-]{1,62})$/i;
+var SENTENCE_END = /[\n\r\u2028\u2029;\uff1b\u3002\uff01\uff1f]|[.!?](?=[\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]|$)/g;
+var CLAUSE_END = /[\n\r\u2028\u2029;\uff1b\u3002\uff01\uff1f\uff0c\u3001\u2013\u2014()\uff08\uff09]|[.!?,](?=[\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]|$)|(?<=[\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff])-(?=[\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff])/g;
+var NAME_POSSESSIVE = /(?<![A-Za-z0-9_'])[A-Z][a-z]{1,29}'s(?![A-Za-z0-9])/g;
+var CJK_NAME_POSSESSIVE = /[王李张刘陈杨黄赵吴周徐孙马朱胡郭何高林罗郑梁谢宋唐许韩冯邓曹彭曾肖田董袁潘于蒋蔡余杜叶程苏魏吕丁任沈姚卢姜崔钟谭陆汪范金石廖贾夏韦付方白邹孟熊秦邱江尹薛闫段雷侯龙史陶黎贺顾毛郝龚邵万钱严覃武戴莫孔向汤張劉陳楊黃趙吳孫馬羅鄭謝許韓馮鄧蕭葉蘇魏呂盧鍾譚陸賈韋鄒閆龍陶賀顧龔萬錢嚴湯][\u4e00-\u9fff]{1,2}的/g;
+var CAPITALIZED_WORD = /(?<![A-Za-z0-9_'])[A-Z][a-z]{1,14}(?![A-Za-z0-9_])/g;
+var PERSON_TITLE = /(?<![A-Za-z0-9_])(?:CEO|CTO|CFO|COO|CIO|CPO|CMO|CISO|VP|SVP|EVP|GM|PM)(?![A-Za-z0-9_])|(?<![A-Za-z0-9_])(?:ceo|cto|cfo|coo|cio|cpo|cmo|vp|candidate|owner|customer|client|patient|employee|colleague|coworker|co-worker|teammate|manager|intern|contractor|applicant|founder|co-?founder|boss|director|recruiter)'s(?![A-Za-z0-9])/gi;
+var CJK_PERSON = /[王李张刘陈杨黄赵吴徐孙朱胡郭林罗郑梁谢宋唐韩冯邓曹彭曾肖田董袁潘蒋蔡杜叶苏魏吕丁沈姚卢姜崔谭陆汪廖贾夏韦邹孟熊秦邱尹薛闫雷侯陶黎贺郝龚邵覃戴莫孔汤張劉陳楊黃趙吳孫羅鄭謝韓馮鄧蕭葉蘇魏呂盧譚陸賈韋鄒閆陶賀龔湯](?:总|總|工|经理|經理|总监|總監|老师|老師|主管|主任|老板|老闆|律师|律師|医生|醫生|博士|教授|先生|女士|小姐|阿姨|姐|哥)/g;
+var COMPOUND_GAP = /^(?:[ \t_/-]*(?:[A-Za-z0-9]{1,24}[ \t_/-]+){0,2})$/;
+var FUNCTION_WORDS = new Set("a about after an and are as at be because been before but by during for from had has have he her his in into is it its my of on or our out over she since so than that the their them then they this through to until was we were when while with your".split(" "));
+var CJK_NAME_BEFORE = /[王李张刘陈杨黄赵吴徐孙朱胡郭林罗郑梁谢宋唐韩冯邓曹彭曾肖田董袁潘蒋蔡杜叶苏魏吕丁沈姚卢姜崔谭陆汪廖贾夏韦邹孟熊秦邱尹薛闫雷侯陶黎贺郝龚邵覃戴莫孔汤張劉陳楊黃趙吳孫羅鄭謝韓馮鄧蕭葉蘇魏呂盧譚陸賈韋鄒閆陶賀龔湯][\u4e00-\u9fff]{1,2}$/;
+var STRONG_VALUE = /(?<![0-9A-Za-z])[0-9*\u2022\u25cf#xX._]{3}[-. ][0-9*\u2022\u25cf#xX._]{2}[-. ][0-9]{4}(?![0-9])|(?<![*\u2022\u25cf#xX0-9A-Za-z])[*\u2022\u25cf#xX]{4}(?:[ -]?[*\u2022\u25cf#xX]{4}){0,2}[ -]?[0-9]{4}(?![0-9])|(?<![0-9])(?:[0-9]{4}[ -]?){3}[0-9]{1,7}(?![0-9])|(?<![0-9A-Za-z_])[A-Za-z]{1,2}[0-9]{6,9}(?![0-9A-Za-z_])|(?:[$\u00a3\u00a5\u20a0-\u20bf\uffe5]|(?:usd|eur|gbp|chf|cny|rmb|jpy|cad|aud|hkd|sgd|inr|nzd|sek|nok|dkk|krw|brl|mxn)(?![A-Za-z]))[ \t]?(?:[0-9]{1,3}(?:[,.' _\u00a0][0-9]{2,3}){1,5}(?:[.,][0-9]{1,2})?|[0-9]{1,12}(?:[.,][0-9]{1,2})?)(?![0-9])|(?<![0-9A-Za-z_.,])(?:[0-9]{1,3}(?:[,.' _\u00a0][0-9]{2,3}){1,5}(?:[.,][0-9]{1,2})?|[0-9]{1,12}(?:[.,][0-9]{1,2})?)(?![0-9])[ \t]?(?:(?:(?:k|m|mm|bn|million|millions|thousand|l|lakhs?|lacs?|crores?|cr|lpa|w)(?![A-Za-z])|万|千|百万|亿|萬|百萬|億)[ \t]?)?(?:[$\u00a3\u00a5\u20a0-\u20bf\uffe5]|(?:usd|eur|gbp|chf|cny|rmb|jpy|cad|aud|hkd|sgd|inr|nzd|sek|nok|dkk|krw|brl|mxn)(?![A-Za-z])|(?:dollars?|bucks|euros?|pounds?|yuan|rupees?|yen)(?![A-Za-z])|元|块|美元|欧元|英镑|日元|港币|塊|歐元|英鎊|港幣|円)/gi;
+var COUNTED_VALUE = /(?<![0-9A-Za-z_])[0-9]{8,}[Xx]?(?![0-9A-Za-z_])|(?<![0-9A-Za-z_.,'])[0-9]{1,3}(?:[,'_][0-9]{3}){1,5}(?![0-9]|[.,][0-9])/g;
+var WEAK_VALUE = /(?<![A-Za-z0-9_.,])(?:[0-9]{1,3}(?:[,.' _\u00a0][0-9]{2,3}){1,5}(?:[.,][0-9]{1,2})?|[0-9]{1,12}(?:[.,][0-9]{1,2})?)(?![0-9])[ \t]?(?:(?:k|m|mm|bn|million|millions|thousand|l|lakhs?|lacs?|crores?|cr|lpa|w)(?![A-Za-z])|万|千|百万|亿|萬|百萬|億|(?:\/|per[ \t]+)(?:h|hr|hour|mo|month|yr|year|annum|wk|week|day)(?![A-Za-z]))|(?<![A-Za-z0-9_.,])[0-9]{3,12}[.,][0-9]{2}(?![0-9]|[.,][0-9])|(?<![A-Za-z0-9_.,/#-])(?:[A-Za-z]{1,3}-?)?[0-9](?:[ -]?[0-9]){3,11}(?![0-9])|(?<![A-Za-z0-9_.,])[0-9]{1,3}(?:[. \u00a0][0-9]{3}){1,5}(?![0-9]|[.,][0-9])/gi;
+var IDENTIFIER = /(?<![A-Za-z0-9_])(?=[A-Z0-9]{6,20}(?![A-Za-z0-9_]))(?=[A-Z]{0,5}[0-9])(?=(?:[A-Z]*[0-9]){2})(?![A-Z]+[0-9]{1,4}(?![A-Za-z0-9_]))(?![0-9]+(?![A-Za-z0-9_]))[A-Z0-9]{6,20}/g;
+var NUMBER_AFTER_HASH = /[ \t]{0,2}[0-9]{4,19}(?![0-9])/y;
+var MASKED_CARD = /(?<![*\u2022\u25cf#xX0-9A-Za-z])[*\u2022\u25cf#xX]{4}(?:[ -]?[*\u2022\u25cf#xX]{4}){0,2}[ -]?[0-9]{4}(?![0-9])/g;
+var SHORT_MASK = /(?<![A-Za-z0-9*\u2022\u25cf#])[*\u2022\u25cfxX]{1,4}[ -]?[0-9]{4}(?![0-9])/g;
+var PAYMENT_HANDLE = /(?:支付宝|支付寶|微信(?:支付)?)(?:账号|账户|帐号|帐户|帳號|帳戶|賬號|賬戶)[ \t]*(?::[ \t]*)?(?:[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63}){0,8}|wxid_[A-Za-z0-9_-]{3,40})/;
+var TABLE_LINE = /(?<![^\n\r])[^\n\r]*(?:\|[^\n\r]*\||\t|,)[^\n\r]*/g;
+var AMOUNT = /(?:[$\u00a3\u00a5\u20a0-\u20bf\uffe5]|(?:usd|eur|gbp|chf|cny|rmb|jpy|cad|aud|hkd|sgd|inr|nzd|sek|nok|dkk|krw|brl|mxn)(?![A-Za-z]))[ \t]?(?:[0-9]{1,3}(?:[,.' _\u00a0][0-9]{2,3}){1,5}(?:[.,][0-9]{1,2})?|[0-9]{1,12}(?:[.,][0-9]{1,2})?)(?![0-9])|(?<![0-9A-Za-z_.,])(?:[0-9]{1,3}(?:[,.' _\u00a0][0-9]{2,3}){1,5}(?:[.,][0-9]{1,2})?|[0-9]{1,12}(?:[.,][0-9]{1,2})?)(?![0-9])[ \t]?(?:(?:(?:k|m|mm|bn|million|millions|thousand|l|lakhs?|lacs?|crores?|cr|lpa|w)(?![A-Za-z])|万|千|百万|亿|萬|百萬|億)[ \t]?)?(?:[$\u00a3\u00a5\u20a0-\u20bf\uffe5]|(?:usd|eur|gbp|chf|cny|rmb|jpy|cad|aud|hkd|sgd|inr|nzd|sek|nok|dkk|krw|brl|mxn)(?![A-Za-z])|(?:dollars?|bucks|euros?|pounds?|yuan|rupees?|yen)(?![A-Za-z])|元|块|美元|欧元|英镑|日元|港币|塊|歐元|英鎊|港幣|円)|(?<![A-Za-z0-9_.,])(?:[0-9]{1,3}(?:[,.' _\u00a0][0-9]{2,3}){1,5}(?:[.,][0-9]{1,2})?|[0-9]{1,12}(?:[.,][0-9]{1,2})?)(?![0-9])[ \t]?(?:(?:k|m|mm|bn|million|millions|thousand|l|lakhs?|lacs?|crores?|cr|lpa|w)(?![A-Za-z])|万|千|百万|亿|萬|百萬|億|(?:\/|per[ \t]+)(?:h|hr|hour|mo|month|yr|year|annum|wk|week|day)(?![A-Za-z]))/gi;
+var PAN = /(?<![A-Za-z0-9])[A-Z]{3}[PCHFATBLJG][A-Z][0-9]{4}[A-Z](?![A-Za-z0-9])/g;
+var MY_NUMBER = /(?<![0-9])[0-9]{4}[ -]?[0-9]{4}[ -]?[0-9]{4}(?![0-9])/g;
+var SORT_CODE_ACCOUNT = /(?<![0-9])[0-9]{2}-[0-9]{2}-[0-9]{2}[ ,]{1,2}[0-9]{8}(?![0-9])/g;
+var UPI_ID = /(?<![A-Za-z0-9])upi(?:[ \t_-]?(?:id|handle|vpa|address))?[ \t]*(?:[:=][ \t]*)?[A-Za-z0-9._-]{2,64}@[A-Za-z]{2,32}(?![A-Za-z0-9.@])/i;
+var LAST_DIGITS_VALUE = /(?:尾号|尾號|尾数|尾數|下4桁|下四桁)[ \t]*[0-9]{4}(?![0-9])/g;
+var CARD_MENTION = /卡|カード|(?<![A-Za-z0-9])cards?(?![A-Za-z0-9])/i;
+var ACCOUNT_WORD = /(?<![A-Za-z0-9])(?:routing|aba|rtn|accounts?|acct|checking|savings|ach|wire|bank(?:ing)?|deposit)(?![A-Za-z0-9])|账户|账号|帐户|帐号|帳戶|帳號|賬戶|賬號|银行|銀行|汇款|匯款|电汇|電匯/gi;
+var LINE = /[^\n\r\u2028\u2029]+/g;
+var CELL_COMMA = /,(?=[^0-9\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff])/g;
+var PLAIN_YEAR = /^(?:(?:19|20)[0-9]{2}|(?:19|20)[0-9]{2}-[0-9]{1,2}-[0-9]{1,2})$/;
+var LAST_DIGITS = /(?<![A-Za-z0-9])(?:last|final|ending|ends)(?![A-Za-z0-9])|尾号|尾数|尾號|尾數|[后後末][四4]位|下[四4]桁/i;
+var UNIT_AFTER = /[ \t]{0,2}(%|[A-Za-z]{1,12})(?![A-Za-z])/y;
+var WORD_BEFORE = /(?<![A-Za-z])([A-Za-z]{1,12})[ \t]{0,2}[:#]?[ \t]{0,2}$/;
+var PORT_AFTER_HOST = /[^\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]*(?:\.[^\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]*|localhost|:\/\/[^\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff/:@]+):$/i;
+var LETTERS_AT = /[A-Za-z]+/y;
+var UNITS = /* @__PURE__ */ new Set(["%", "accounts", "attempts", "b", "byte", "bytes", "calls", "cases", "characters", "chars", "cols", "columns", "commits", "connections", "conns", "cores", "customers", "d", "day", "days", "docs", "em", "entries", "entry", "errors", "event", "events", "fields", "file", "files", "gb", "gib", "h", "hour", "hours", "hr", "hrs", "ids", "invoices", "item", "items", "iterations", "jobs", "kb", "keys", "kib", "line", "lines", "loc", "mb", "messages", "mib", "min", "mins", "minute", "minutes", "mo", "month", "months", "ms", "msec", "msgs", "nodes", "ops", "orders", "pages", "percent", "pods", "points", "pt", "px", "qps", "queries", "record", "records", "req", "reqs", "request", "requests", "results", "retries", "row", "rows", "rps", "rules", "s", "sec", "second", "seconds", "secs", "steps", "tasks", "tb", "tests", "threads", "times", "token", "tokens", "tps", "transactions", "tries", "user", "users", "week", "weeks", "wk", "words", "workers", "year", "years", "yr"]);
+var REFERENCES = /* @__PURE__ */ new Set(["attempt", "batch", "bug", "bugs", "build", "builds", "chapter", "column", "commit", "cve", "epic", "err", "error", "errors", "ext", "figure", "http", "https", "iso", "issue", "issues", "item", "job", "line", "lines", "mr", "node", "option", "page", "phase", "pid", "port", "ports", "pr", "prs", "ref", "region", "release", "rfc", "room", "round", "row", "rule", "run", "section", "sprint", "status", "step", "story", "table", "task", "ticket", "tickets", "timeout", "timeouts", "ver", "version", "vlan", "zone"]);
+var DIGIT = /[0-9\uff10-\uff19]/;
+var TIMES = /(?<![A-Za-z0-9])[0-9]{1,2}(?::[0-9]{2})?[ \t]?(?:am|pm)(?![A-Za-z0-9])|(?<![A-Za-z0-9:])[0-9]{1,2}:[0-9]{2}(?![0-9:])(?![ \t]?(?:utc|gmt|z)(?![A-Za-z0-9]))|(?<![A-Za-z0-9])[0-9]{1,2}(?:st|nd|rd|th)(?![A-Za-z0-9])(?![ \t]*-[ \t]*party)(?![ \t]+(?:attempts?|tries|try|retry|retries|pass|passes|runs?|calls?|requests?|times?|iterations?|pages?|rows?|columns?|items?|steps?|lines?|fields?|bytes?|characters?|digits?|batch|batches|levels?|layers?|nodes?|shards?|replicas?|workers?|versions?|releases?|builds?|tests?|cases?|records?|entry|entries|tokens?|rounds?|chunks?|frames?|slots?|tiers?|tabs?|queries|query|percentiles?|party|parties)(?![A-Za-z0-9]))|(?<![0-9])[0-9]{1,2}[号日](?!志|集群|节点|机|服务器|库|表|实例|分片|环境|版|端口|字段|进程|线程|队列)/gi;
+var SPACE = /\s/;
+var EMPHASIS = "*_";
+var compareSpans = (a, b) => a[0] - b[0] || a[1] - b[1];
+var splits = /* @__PURE__ */ new WeakMap();
+function splitOf(cls) {
+  const held = splits.get(cls);
+  if (held !== void 0) return held;
+  const marked = new Set(cls.tier === "never" ? EMPTY : (cls.context ?? EMPTY).map(termKey));
+  const alone = [];
+  const cued = [];
+  for (const term of cls.words ?? EMPTY) {
+    const target = marked.has(termKey(term)) ? cued : alone;
+    target.push(term);
+  }
+  const out = { alone: matcherOf(alone, false), cued: matcherOf(cued, false) };
+  splits.set(cls, out);
+  return out;
+}
+function spansOf(text2, m) {
+  const out = [];
+  if (m.ascii !== void 0) for (const hit2 of text2.matchAll(m.ascii)) out.push([hit2.index, hit2.index + hit2[0].length]);
+  for (const term of m.other) {
+    for (let at = text2.indexOf(term); at >= 0; at = text2.indexOf(term, at + term.length)) out.push([at, at + term.length]);
+  }
+  return out;
+}
+function stripStart(run2) {
+  let start = 0;
+  while (start < run2.length && RUN_START.includes(run2[start])) start++;
+  return run2.slice(start);
+}
+var pathOf = (core) => core.split("#")[0].split("?")[0];
+function documentOf(run2, call) {
+  const started = stripStart(run2);
+  const lead = run2.length - started.length;
+  const core = trimEnd(started, RUN_END);
+  const path = pathOf(core);
+  const end = lead + core.length;
+  if (SOURCE_FILE.test(path)) return null;
+  const found = DOCUMENT_FILE.exec(path);
+  const extension = (hit2) => [lead + hit2.index, lead + hit2.index + hit2[0].length];
+  if (found !== null && core.includes("://") && !CODE_HOST.test(core)) return { extension: extension(found), cue: true };
+  const personal = PERSONAL_FOLDER.test(core);
+  const home2 = HOME_FOLDER.exec(core);
+  const folders = home2 === null ? core : core.slice(home2[0].length);
+  if (!personal && (call || CODE_FOLDER.test(folders) || DATA_FILE.test(path))) return null;
+  if (found !== null) return { extension: extension(found), cue: personal || PATH.test(path) || !PROJECT_FILE.test(path) };
+  if (personal || PATH.test(core) || WEB_HOST.test(core)) return { extension: [end, end], cue: personal };
+  return null;
+}
+function holdsCall(view, start, text2) {
+  for (const hit2 of text2.matchAll(CALL)) {
+    DESCRIPTION.lastIndex = start + hit2.index + hit2[0].length - 1;
+    if (!DESCRIPTION.test(view)) return true;
+  }
+  return false;
+}
+function showsCode(text2, call) {
+  if (call || CODE_SHAPE.test(text2)) return true;
+  const path = pathOf(trimEnd(text2, RUN_END));
+  return DOCUMENT_FILE.test(path) || SOURCE_FILE.test(path) || DATA_FILE.test(path);
+}
+function maskQuotes(read, code) {
+  return read.replace(QUOTED_CODE, (hit2, at) => {
+    const inner = hit2.slice(1, -1);
+    if (!hit2.startsWith("``") && ASCII_RUN_ONLY.test(inner)) {
+      const found = documentOf(inner, holdsCall(inner, 0, inner));
+      if (found !== null && found.cue) return ` ${inner} `;
+    }
+    code.push([at, at + hit2.length]);
+    return " ".repeat(hit2.length);
+  });
+}
+function blankCode(read) {
+  const code = [];
+  const documents = [];
+  let cue = false;
+  const view = maskQuotes(read, code);
+  if (!CODE_MARK.test(view)) return { view, code, documents, cue };
+  const blanks = [];
+  const classify = (text2, begin) => {
+    if (text2.includes("@") && MAILBOX.test(trimEnd(stripStart(text2), RUN_END))) {
+      documents.push([begin, begin + text2.length]);
+      return;
+    }
+    const call = holdsCall(view, begin, text2);
+    if (!showsCode(text2, call)) return;
+    const document = documentOf(text2, call);
+    if (document === null) {
+      const stop = begin + trimEnd(text2, CODE_TAIL).length;
+      blanks.push([begin, stop]);
+      code.push([begin, stop]);
+      return;
+    }
+    documents.push([begin, begin + text2.length]);
+    cue ||= document.cue;
+    const [low, high] = document.extension;
+    if (low < high) blanks.push([begin + low, begin + high]);
+  };
+  for (const run2 of view.matchAll(ASCII_RUN)) {
+    const text2 = run2[0];
+    if (!CODE_MARK.test(text2)) continue;
+    const link2 = text2.indexOf("](");
+    if (link2 >= 0) {
+      classify(text2.slice(0, link2 + 1), run2.index);
+      classify(text2.slice(link2 + 2), run2.index + link2 + 2);
+    } else {
+      classify(text2, run2.index);
+    }
+  }
+  if (blanks.length === 0) return { view, code, documents, cue };
+  let out = "";
+  let at = 0;
+  for (const [begin, stop] of blanks) {
+    out += view.slice(at, begin) + " ".repeat(stop - begin);
+    at = stop;
+  }
+  return { view: out + view.slice(at), code, documents, cue };
+}
+function compoundGap(gap, most) {
+  if (!COMPOUND_GAP.test(gap)) return false;
+  const words2 = gap.match(/[A-Za-z0-9]+/g) ?? [];
+  return words2.length <= most && !words2.some((word) => FUNCTION_WORDS.has(word.toLowerCase()));
+}
+function lowerBound(values, value) {
+  let lo = 0;
+  let hi = values.length;
+  while (lo < hi) {
+    const mid = lo + hi >> 1;
+    if (values[mid] < value) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+var endsOf = (view, pattern) => [...view.matchAll(pattern)].map((hit2) => hit2.index);
+function around(ends, start, end, size) {
+  const at = lowerBound(ends, start);
+  const after = lowerBound(ends, end);
+  return [at > 0 ? ends[at - 1] + 1 : 0, after < ends.length ? ends[after] : size];
+}
+var isRow = (line) => line.split("|").length > 2 || line.includes("	") || (line.match(CELL_COMMA)?.length ?? 0) >= 2;
+function isReference(view, start, end) {
+  UNIT_AFTER.lastIndex = end;
+  const after = UNIT_AFTER.exec(view);
+  if (after !== null && UNITS.has(after[1].toLowerCase())) return true;
+  const head2 = view.slice(Math.max(0, start - 30), start);
+  if (head2.endsWith("#") || namedReference(view, start, end)) return true;
+  const word = WORD_BEFORE.exec(head2);
+  if (word !== null && REFERENCES.has(word[1].toLowerCase())) return true;
+  return PORT_AFTER_HOST.test(head2);
+}
+function namedReference(view, start, end) {
+  LETTERS_AT.lastIndex = start;
+  const prefix = LETTERS_AT.exec(view.slice(0, end))?.[0].toLowerCase();
+  return prefix !== void 0 && (REFERENCES.has(prefix) || prefix === "v");
+}
+function myNumber(digits) {
+  let total = 0;
+  for (let at = 0; at < 11; at++) total += (digits.charCodeAt(10 - at) - 48) * (at < 6 ? at + 2 : at - 4);
+  const rest = total % 11;
+  return digits.charCodeAt(11) - 48 === (rest <= 1 ? 0 : 11 - rest);
+}
+function tableColumns(view) {
+  const found = [];
+  const lines2 = [...view.matchAll(TABLE_LINE)];
+  let at = 0;
+  while (at < lines2.length) {
+    let stop = at + 1;
+    while (stop < lines2.length && lines2[stop].index <= lines2[stop - 1].index + lines2[stop - 1][0].length + 2) stop++;
+    if (stop - at > 1) {
+      const tail2 = lines2[Math.min(stop, at + 21) - 1];
+      found.push([[lines2[at].index, lines2[at].index + lines2[at][0].length], [lines2[at + 1].index, tail2.index + tail2[0].length]]);
+    }
+    at = stop;
+  }
+  for (const hit2 of view.matchAll(SQL_INSERT)) {
+    const first = hit2.index + 1;
+    const second = hit2.index + hit2[0].length - 1 - hit2[2].length;
+    found.push([[first, first + hit2[1].length], [second, second + hit2[2].length]]);
+  }
+  return found;
+}
+function valueFamilies(view, sentenceEnds, clauseEnds) {
+  const families = /* @__PURE__ */ new Map();
+  const money = ibans(view, !TEST_CONTEXT.test(view)) ? ["iban"] : [];
+  let accounts;
+  const namedAccount = (start, end) => {
+    accounts ??= [...view.matchAll(ACCOUNT_WORD)].map((hit2) => hit2.index);
+    const [low, high] = around(sentenceEnds(), start, end, view.length);
+    return anyBetween(accounts, low, high - 1);
+  };
+  if (routingNumbers(view).some((start) => namedAccount(start, start + 9))) money.push("routing number");
+  if ([...view.matchAll(SORT_CODE_ACCOUNT)].some((hit2) => namedAccount(hit2.index, hit2.index + hit2[0].length))) money.push("sort code");
+  if (UPI_ID.test(view)) money.push("upi id");
+  const handle2 = PAYMENT_HANDLE.exec(view);
+  if (handle2 !== null) money.push(handle2[0].slice(0, 4));
+  let checkedUntil = 0;
+  for (const hit2 of view.matchAll(LAST_DIGITS_VALUE)) {
+    if (hit2.index < checkedUntil) continue;
+    const [low, high] = around(clauseEnds(), hit2.index, hit2.index + hit2[0].length, view.length);
+    checkedUntil = high;
+    if (CARD_MENTION.test(view.slice(low, high))) {
+      money.push(hit2[0].slice(0, 2));
+      break;
+    }
+  }
+  if (money.length > 0) families.set("money", money);
+  if (residentIds(view)) families.set("identity", ["resident id"]);
+  return families;
+}
+function valuesOf(read) {
+  const view = valueView(read);
+  let lastDigits;
+  let tests;
+  let weak;
+  let strong;
+  let sentences;
+  let spans;
+  let starts;
+  let kinds;
+  let clauses;
+  let columns;
+  let families;
+  const last = () => lastDigits ??= LAST_DIGITS.test(view);
+  const testSpans = () => tests ??= TEST_CONTEXT.test(view) ? [...publishedCardSpans(view), ...exampleIbanSpans(view)].sort(compareSpans) : [];
+  let testStarts;
+  const inTest = (at) => {
+    const found = testSpans();
+    if (found.length === 0) return false;
+    const index = lowerBound(testStarts ??= found.map(([start]) => start), at + 1) - 1;
+    return index >= 0 && at < found[index][1];
+  };
+  const sentenceEnds = () => sentences ??= endsOf(read, SENTENCE_END);
+  const clauseEnds = () => clauses ??= endsOf(read, CLAUSE_END);
+  function* candidates(...patterns) {
+    for (const pattern of patterns) {
+      const reference = pattern === STRONG_VALUE ? namedReference : isReference;
+      const needsContext = pattern === WEAK_VALUE || pattern === IDENTIFIER;
+      for (const hit2 of view.matchAll(pattern)) {
+        if (needsContext && !last() && PLAIN_YEAR.test(hit2[0])) continue;
+        if (!inTest(hit2.index) && !reference(view, hit2.index, hit2.index + hit2[0].length)) yield hit2;
+      }
+    }
+  }
+  const weakOf = () => weak ??= ascending([...candidates(WEAK_VALUE, IDENTIFIER)].map((hit2) => hit2.index));
+  const strongOf = () => {
+    if (strong !== void 0) return strong;
+    if (!candidates(STRONG_VALUE, COUNTED_VALUE).next().done) return strong = true;
+    const rows = [...view.matchAll(LINE)].filter((line) => isRow(line[0])).map((line) => [line.index, line.index + line[0].length]);
+    const begins = rows.map(([begin]) => begin);
+    strong = rows.length > 0 && weakOf().some((at) => {
+      const row = lowerBound(begins, at + 1) - 1;
+      return row >= 0 && at < rows[row][1];
+    });
+    return strong;
+  };
+  const candidateSpans = () => {
+    if (spans === void 0) {
+      const found = /* @__PURE__ */ new Map();
+      for (const hit2 of candidates(STRONG_VALUE, COUNTED_VALUE, WEAK_VALUE, IDENTIFIER)) {
+        const start = hit2.index;
+        const end = start + hit2[0].length;
+        if (new Set(hit2[0].replace(/[^0-9]+/g, "")).size > 1) found.set(`${start}:${end}`, [start, end]);
+      }
+      spans = [...found.values()].sort(compareSpans);
+    }
+    return spans;
+  };
+  const startsOf = () => starts ??= ascending([...new Set(candidateSpans().map(([start]) => start))]);
+  const digitsIn = ([start, end]) => view.slice(start, end).replace(/[^0-9]+/g, "").length;
+  const kindStarts = (kind) => {
+    if (kinds === void 0) {
+      const unique = (found) => ascending([...new Set(found)]);
+      const masked = [...[...view.matchAll(MASKED_CARD)].map((hit2) => hit2.index), ...[...view.matchAll(SHORT_MASK)].map((hit2) => hit2.index)];
+      const cards = [...view.matchAll(CARD_NUMBER)].filter((hit2) => !inTest(hit2.index)).map((hit2) => hit2.index);
+      const short = last() ? candidateSpans().filter((span) => digitsIn(span) >= 4).map(([start]) => start) : [];
+      const number = candidateSpans().filter((span) => digitsIn(span) >= 6).map(([start]) => start);
+      const amounts = [...candidates(AMOUNT)].map((hit2) => hit2.index);
+      kinds = /* @__PURE__ */ new Map([
+        ["card", unique([...cards, ...masked, ...short])],
+        ["number", unique([...number, ...masked, ...cards, ...short])],
+        ["amount", unique(amounts)],
+        ["pan", [...view.matchAll(PAN)].map((hit2) => hit2.index)],
+        ["mynumber", [...view.matchAll(MY_NUMBER)].filter((hit2) => myNumber(hit2[0].replace(/[^0-9]+/g, ""))).map((hit2) => hit2.index)]
+      ]);
+    }
+    return kinds.get(kind);
+  };
+  const columnsOf = () => columns ??= tableColumns(view);
+  const heads = (end, found) => columnsOf().some(([[low, high], [first, stop]]) => low < end && end <= high && anyBetween(found, first, stop - 1));
+  return {
+    labels(start, end) {
+      if (strongOf()) return true;
+      const found = weakOf();
+      if (found.length === 0) return false;
+      const [low, high] = around(sentenceEnds(), start, end, view.length);
+      return anyBetween(found, low, start - 1) || anyBetween(found, end, high - 1);
+    },
+    follows(kind) {
+      return (_start, end) => {
+        if (view[end - 1] === "#") {
+          NUMBER_AFTER_HASH.lastIndex = end;
+          const numberMatch = NUMBER_AFTER_HASH.exec(view);
+          if (numberMatch !== null && (numberMatch[0].trim().length >= 6 || last())) return true;
+        }
+        const found = kind === "value" ? startsOf() : kindStarts(kind);
+        if (found.length === 0) return false;
+        const ends = kind === "amount" ? sentenceEnds() : clauseEnds();
+        const boundaryIndex = lowerBound(ends, end);
+        return anyBetween(found, end, (boundaryIndex < ends.length ? ends[boundaryIndex] : view.length) - 1) || heads(end, found);
+      };
+    },
+    families: () => families ??= valueFamilies(view, sentenceEnds, clauseEnds)
+  };
+}
+function firstCounting(text2, term, counts) {
+  for (let at = text2.indexOf(term); at >= 0; at = text2.indexOf(term, at + term.length)) {
+    if (counts(at, at + term.length)) return true;
+  }
+  return false;
+}
+function anyBetween(points, low, high) {
+  const at = lowerBound(points, low);
+  return at < points.length && points[at] <= high;
+}
+var ascending = (values) => values.sort((a, b) => a - b);
+function surroundingsOf(view, code, documents, cue, cues) {
+  let named;
+  const nameView = () => named ??= withoutExceptions(view, cues.except, false);
+  let personal;
+  let possessiveEnds;
+  let software;
+  let clauses;
+  let sentences;
+  let people;
+  const personalRange = () => {
+    if (personal === void 0) {
+      const found = spansOf(nameView(), matcherOf(cues.personal ?? EMPTY, false));
+      for (const hit2 of view.matchAll(TIMES)) found.push([hit2.index, hit2.index + hit2[0].length]);
+      for (const hit2 of nameView().matchAll(NAME_POSSESSIVE)) found.push([hit2.index, hit2.index + hit2[0].length]);
+      personal = found.length === 0 ? null : [found.reduce((low, [, stop]) => Math.min(low, stop), Infinity), found.reduce((high, [begin]) => Math.max(high, begin), -1)];
+    }
+    return personal;
+  };
+  const possessives = () => {
+    if (possessiveEnds === void 0) {
+      const ends = spansOf(nameView(), matcherOf(cues.possessive ?? EMPTY, false)).map(([, stop]) => stop);
+      for (const pattern of [NAME_POSSESSIVE, CJK_NAME_POSSESSIVE]) for (const hit2 of nameView().matchAll(pattern)) ends.push(hit2.index + hit2[0].length);
+      possessiveEnds = ascending(ends);
+    }
+    return possessiveEnds;
+  };
+  const peopleOf2 = () => {
+    if (people === void 0) {
+      const names3 = givenNames();
+      const found = [...nameView().matchAll(CAPITALIZED_WORD)].filter((hit2) => names3.has(hit2[0])).map((hit2) => hit2.index);
+      for (const pattern of [PERSON_TITLE, CJK_PERSON]) for (const hit2 of nameView().matchAll(pattern)) found.push(hit2.index);
+      people = ascending(found);
+    }
+    return people;
+  };
+  const softwareEdges = () => {
+    if (software === void 0) {
+      const starts = documents.map(([start]) => start);
+      const inside = ([begin, stop]) => {
+        const at = lowerBound(starts, begin + 1) - 1;
+        return at >= 0 && documents[at][1] >= stop;
+      };
+      const words2 = spansOf(view, matcherOf(cues.software ?? EMPTY, false));
+      const found = [...documents.length > 0 ? words2.filter((span) => !inside(span)) : words2, ...code];
+      found.sort(compareSpans);
+      software = [found.map(([begin]) => begin), found.map(([, stop]) => stop)];
+    }
+    return software;
+  };
+  return {
+    admits(text2, start, end) {
+      let before = start;
+      while (before > 0 && (SPACE.test(text2[before - 1]) || EMPHASIS.includes(text2[before - 1]))) before--;
+      if (anyBetween(possessives(), before, start) || cue) return true;
+      const range = personalRange();
+      if (range !== null && (range[0] <= start || range[1] >= end)) return true;
+      const [begins, stops] = softwareEdges();
+      if (begins.length === 0) return true;
+      let hasName = false;
+      if (peopleOf2().length > 0) {
+        const [first2, stop] = around(sentences ??= endsOf(view, SENTENCE_END), start, end, text2.length);
+        hasName = anyBetween(peopleOf2(), first2, stop - 1);
+      }
+      hasName ||= CJK_NAME_BEFORE.test(nameView().slice(Math.max(0, start - 3), start));
+      if (hasName) {
+        const after = lowerBound(begins, end);
+        let compound = after < begins.length && compoundGap(view.slice(end, begins[after]), 2);
+        const wordIndex = lowerBound(begins, start);
+        for (let at = wordIndex - 1; !compound && at >= Math.max(0, wordIndex - 3); at--) compound = stops[at] <= start && compoundGap(view.slice(stops[at], start), 1);
+        if (!compound) return true;
+      }
+      const [low, high] = around(clauses ??= endsOf(view, CLAUSE_END), start, end, text2.length);
+      const first = lowerBound(begins, low);
+      const last = lowerBound(begins, high);
+      for (let at = first; at < last; at++) {
+        if (begins[at] < start || begins[at] >= end || stops[at] > end) return false;
+      }
+      return true;
+    }
+  };
+}
+function noteWordsFound(read, policy, talk, plain) {
+  const found = /* @__PURE__ */ new Map();
+  const { view: blanked, code, documents, cue } = blankCode(read);
+  const around2 = surroundingsOf(blanked, code, documents, cue, policy.cues ?? {});
+  const values = DIGIT.test(read) || read.includes("@") ? valuesOf(plain) : void 0;
+  const labels = values?.labels;
+  for (const name2 of classesOf(policy).words) {
+    const cls = policy.classes[name2];
+    if (cls.talkOnly && !talk) continue;
+    const raw = withoutExceptions(read, cls.except, false);
+    const own = blanked !== read ? withoutExceptions(blanked, cls.except, false) : raw;
+    const admits = (start, end) => around2.admits(own, start, end);
+    const { alone, cued } = splitOf(cls);
+    const seen = /* @__PURE__ */ new Set();
+    const labeling = /* @__PURE__ */ new Set();
+    let count = 0;
+    const builtins = values !== void 0 && NOTE_LABELS[name2] !== void 0 ? NOTE_LABELS[name2] : [];
+    const wide = builtins.length > 0 ? valueView(raw) : raw;
+    const scans = [
+      [name2 === "health" ? NOTE_DOCTOR : void 0, void 0, raw],
+      [alone.ascii, void 0, raw],
+      [labels ? cued.ascii : void 0, labels, raw],
+      ...builtins.map(([pattern, kind]) => [pattern, values.follows(kind), wide]),
+      [cued.ascii, admits, own]
+    ];
+    for (const [pattern, counts, text2] of scans) {
+      if (pattern === void 0) continue;
+      for (const hit2 of text2.matchAll(pattern)) {
+        if (counts === admits && labeling.has(hit2.index)) continue;
+        if (counts !== void 0 && !counts(hit2.index, hit2.index + hit2[0].length)) continue;
+        if (counts !== void 0 && counts !== admits) labeling.add(hit2.index);
+        seen.add(hit2[0].toLowerCase().replace(/\s+/g, " "));
+        if (++count > 50) break;
+      }
+    }
+    for (const term of alone.other) if (raw.includes(term)) seen.add(term);
+    for (const term of cued.other) {
+      if (labels !== void 0 && firstCounting(raw, term, labels) || firstCounting(own, term, admits)) seen.add(term);
+    }
+    for (const key of values?.families().get(name2) ?? EMPTY) seen.add(key);
+    if (seen.size > 0) found.set(name2, seen);
+  }
+  return found;
+}
 function wordsFound(text2, policy, mode, talk) {
   const found = /* @__PURE__ */ new Map();
+  const plain = text2.slice(0, SCAN[mode]).replace(/[‘’]/g, "'");
+  const read = folded(plain, false);
+  if (mode === "note") return noteWordsFound(read, policy, talk, plain);
   const label = mode === "label";
-  const read = text2.slice(0, SCAN[mode]).replace(/[‘’]/g, "'");
   const input = label ? read.replace(/_/g, " ") : read;
   const oneHit = mode !== "content" || input.length <= SHORT_CONTENT;
   for (const name2 of classesOf(policy).words) {
@@ -5235,7 +7112,7 @@ function higher(a, b) {
 function matchedTerms(text2, groups, rules = RULES, max = 6) {
   const out = [];
   try {
-    const label = text2.slice(0, CONTENT_SCAN).replace(/[‘’]/g, "'").replace(/_/g, " ");
+    const label = folded(text2.slice(0, CONTENT_SCAN).replace(/[‘’]/g, "'"), false).replace(/_/g, " ");
     const add = (hit2) => {
       const word = hit2.replace(/\s+/g, " ").trim();
       if (!out.some((held) => held.toLowerCase() === word.toLowerCase())) out.push(word);
@@ -5249,10 +7126,9 @@ function matchedTerms(text2, groups, rules = RULES, max = 6) {
         if (out.length >= max) return out;
         add(hit2);
       }
-      const lower = clean2.toLowerCase();
       for (const term of other) {
         if (out.length >= max) return out;
-        if (lower.includes(term)) add(term);
+        if (clean2.includes(term)) add(term);
       }
     }
   } catch {
@@ -6528,11 +8404,11 @@ function listingNames(listing, text2, ctx) {
   }
   return out;
 }
-function nameDrafts(names2, ctx, rules, connector) {
+function nameDrafts(names3, ctx, rules, connector) {
   const out = [];
   const home2 = ctx.home.replace(/\/+$/, "");
   const seen = /* @__PURE__ */ new Set([home2, ...personalRoots(home2, rules)]);
-  for (const n of names2) {
+  for (const n of names3) {
     if (seen.has(n.abs)) continue;
     seen.add(n.abs);
     const source = fileSource(n.abs, ctx, rules, n.isDir);
@@ -6789,24 +8665,24 @@ function keyDrafts(call, judgement, ctx, rules) {
     files.push(resolvePath(str2(call.input.path) ?? ctx.cwd, ctx.cwd, ctx.home));
   }
   if (judgement.ruleId.startsWith("secret.file.") || judgement.ruleId.startsWith("secret.dir.")) {
-    const names2 = keyNamesIn(text2, rules);
+    const names3 = keyNamesIn(text2, rules);
     const file = (SHELLS.has(call.tool) ? files.find((path) => secretFileRule(path, ctx.home, rules)) : files[0]) ?? where;
     const shown3 = baseName2(file);
     let fileClass2 = judgement.ruleId === "secret.file.dotenv" ? "env file" : "config";
     if (files.length > 1 && files.some((path) => keyFileClass(path, ctx.home, rules) !== fileClass2)) fileClass2 = "command output";
     const hasNoKeyValue = !keyMaterialIn(call.resultText, judgement.ruleId, rules);
-    if (names2.length === 0) out.push(keyDraft(shown3, file, shown3, fileClass2, hasNoKeyValue));
-    else for (const name2 of names2) out.push(keyDraft(name2, `${file}#${name2}`, shown3, fileClass2, hasNoKeyValue));
+    if (names3.length === 0) out.push(keyDraft(shown3, file, shown3, fileClass2, hasNoKeyValue));
+    else for (const name2 of names3) out.push(keyDraft(name2, `${file}#${name2}`, shown3, fileClass2, hasNoKeyValue));
     return out;
   }
   if (judgement.ruleId.startsWith("secret.command.")) {
-    const names2 = keyNamesIn(text2, rules);
+    const names3 = keyNamesIn(text2, rules);
     const command = str2(call.input.command) ?? "";
-    for (const asked of askedKeyNames(command, rules).reverse()) if (!names2.includes(asked)) names2.unshift(asked);
-    const sought = names2.length === 0 ? soughtKeyName(command) : void 0;
-    if (sought !== void 0) names2.push(sought);
-    if (names2.length === 0) out.push(keyDraft(KEY_LABEL[secretKinds(text2)[0] ?? ""] ?? COMMAND_KEY_LABEL[judgement.ruleId] ?? "Key", `command:${where}`, call.tool, "command output"));
-    else for (const name2 of names2) out.push(keyDraft(name2, `env#${name2}`, call.tool, "command output"));
+    for (const asked of askedKeyNames(command, rules).reverse()) if (!names3.includes(asked)) names3.unshift(asked);
+    const sought = names3.length === 0 ? soughtKeyName(command) : void 0;
+    if (sought !== void 0) names3.push(sought);
+    if (names3.length === 0) out.push(keyDraft(KEY_LABEL[secretKinds(text2)[0] ?? ""] ?? COMMAND_KEY_LABEL[judgement.ruleId] ?? "Key", `command:${where}`, call.tool, "command output"));
+    else for (const name2 of names3) out.push(keyDraft(name2, `env#${name2}`, call.tool, "command output"));
     return out;
   }
   const found = secretKinds(text2);
@@ -6846,9 +8722,9 @@ function capped(items, rules) {
   const maxCap = Math.max(2, nameCap, Number(rules.itemMaxPerCall ?? RULES.itemMaxPerCall) || RULES.itemMaxPerCall);
   const isHigh = (j) => j.level === "high";
   let out = [...items];
-  const names2 = out.filter((j) => j.d.depth === "name" && !isHigh(j));
-  if (names2.length > nameCap) {
-    const fold = new Set(names2.slice(nameCap));
+  const names3 = out.filter((j) => j.d.depth === "name" && !isHigh(j));
+  if (names3.length > nameCap) {
+    const fold = new Set(names3.slice(nameCap));
     out = [...out.filter((j) => !fold.has(j)), stackOf([...fold])];
   }
   if (out.length > maxCap) {
@@ -6858,8 +8734,8 @@ function capped(items, rules) {
     const highKeep = highs.slice(0, highs.length - highFold.length);
     const room = maxCap - highKeep.length - (highFold.length > 0 ? 1 : 0);
     const lowFold = lows.length > room ? lows.slice(Math.max(0, room - 1)) : [];
-    const folded = /* @__PURE__ */ new Set([...highFold, ...lowFold]);
-    out = [...out.filter((j) => !folded.has(j)), ...lowFold.length > 0 ? [stackOf(lowFold)] : [], ...highFold.length > 0 ? [stackOf(highFold)] : []];
+    const folded2 = /* @__PURE__ */ new Set([...highFold, ...lowFold]);
+    out = [...out.filter((j) => !folded2.has(j)), ...lowFold.length > 0 ? [stackOf(lowFold)] : [], ...highFold.length > 0 ? [stackOf(highFold)] : []];
   }
   return out;
 }
@@ -7488,7 +9364,7 @@ function setGitHost(dest, host) {
     dest.host = plainHost(host);
   }
 }
-var opts = (names2) => Object.fromEntries(names2.split(" ").map((name2) => [name2, 1]));
+var opts = (names3) => Object.fromEntries(names3.split(" ").map((name2) => [name2, 1]));
 var GH = opts("-R --repo --hostname -X --method -f -F --field --raw-field -H --header --input -q --jq -t --template --json -b --body -T --title -B --base --head -l --label -a --assignee -m --milestone --body-file -L --limit -s --state -A --author -S --search --cache -p --project -r --reviewer");
 var GIT_GLOBAL = opts("-C -c --git-dir --work-tree --namespace --exec-path --config-env");
 var PUSH = opts("--repo --receive-pack --exec --push-option -o --recurse-submodules");
@@ -8296,7 +10172,7 @@ async function assessCall(call, ctx, at, rules = RULES) {
 var IMPORT_TURN = /^external-import-turn-[1-9]\d*$/;
 var IMPORT_END = "<EXTERNAL SESSION IMPORTED>";
 var IMPORT_SOURCE = "Claude Code";
-var CALL = "external_agent_tool_call";
+var CALL2 = "external_agent_tool_call";
 var RESULT = "external_agent_tool_result";
 var OPEN = /^\[(?:external_agent_tool_call: ([^\]\n]+)|external_agent_tool_result(: error)?)\]\n/;
 var NESTED_TAG = /^\[\/?external_agent_tool_(?:call|result)(?:[:\]])/m;
@@ -8304,7 +10180,7 @@ function noteOf(text2) {
   const open3 = OPEN.exec(text2);
   if (!open3) return void 0;
   const tool = open3[1];
-  const close = `[/${tool === void 0 ? RESULT : CALL}]`;
+  const close = `[/${tool === void 0 ? RESULT : CALL2}]`;
   if (!text2.endsWith(close)) return void 0;
   const inside = text2.slice(open3[0].length, -close.length);
   if (inside && !inside.endsWith("\n") || NESTED_TAG.test(inside)) return void 0;

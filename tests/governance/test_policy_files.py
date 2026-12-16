@@ -108,6 +108,37 @@ def test_word_edits_apply_in_order():
     assert once.classes["money"].words.count("invoice") == 1
 
 
+def test_overrides_can_edit_context_words_without_changing_profile_cues():
+    policy, errors = policy_from_override(
+        {
+            "classes": {
+                "money": {"context": ["!bank", "escrow"]},
+                "codename": {"tier": "ask", "words": ["harbor"], "context": ["harbor"]},
+            }
+        }
+    )
+    assert errors == ()
+    assert "bank" not in policy.classes["money"].context
+    assert policy.classes["money"].context[-1] == "escrow"
+    assert policy.classes["codename"].context == ("harbor",)
+    assert policy.cues == DEFAULT.cues and DEFAULT.cues.software
+    assert check_profile(policy.as_dict()) == []
+
+
+def test_default_context_words_belong_to_their_class():
+    for name, found in DEFAULT.classes.items():
+        assert set(found.context) <= set(found.words), name
+
+
+def test_profile_validation_reports_invalid_cues_and_allows_omitted_cues():
+    profile = packaged_profile()
+    profile["cues"] = {"personal": "my", "software": ["!api"], "places": []}
+    paths = {error.path for error in check_profile(profile)}
+    assert paths == {"$.cues.personal", "$.cues.software[0]", "$.cues.places"}
+    del profile["cues"]
+    assert check_profile(profile) == []
+
+
 def test_an_invalid_file_is_not_applied_and_every_error_is_reported(tmp_path):
     write_policy(tmp_path, {"classes": {"health": {"tier": "private"}}, "alerts": {"send": "loud"}})
     policy, errors = load_policy(tmp_path)
@@ -122,6 +153,22 @@ def test_a_file_that_is_not_json_is_one_error_at_the_root(tmp_path):
     assert policy is DEFAULT
     assert [error.path for error in errors] == ["$"]
     assert "line 1" in errors[0].message
+
+
+def test_nan_fails_json_parsing_and_large_integers_fail_field_validation(tmp_path):
+    write_policy(tmp_path, '{"classes": {"money": {"context": [NaN]}}}')
+    policy, errors = load_policy(tmp_path)
+    assert policy is DEFAULT
+    assert [error.path for error in errors] == ["$"]
+    write_policy(tmp_path, '{"classes": {"money": {"context": [' + "1" * 4301 + "]}}}")
+    policy, errors = load_policy(tmp_path)
+    assert policy is DEFAULT
+    assert [error.path for error in errors] == ["$.classes.money.context[0]"]
+
+
+def test_word_removals_cannot_start_with_whitespace():
+    paths = error_paths({"classes": {"odd": {"tier": "ask", "words": [" !bluebird", "bluebird"]}}})
+    assert paths == {"$.classes.odd.words[0]"}
 
 
 def test_a_whole_profile_is_not_accepted_as_policy_json():

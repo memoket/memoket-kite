@@ -68,10 +68,10 @@ test('a rule id is used once across both lists: the later use, in file order, is
   expect(loadPolicy(DEFAULT_POLICY, undefined, { rules }).errors).toEqual(['$.rules.read[0].id'])
 })
 
-test('class settings replace, words and exceptions are edited in order, and a new class takes its defaults', () => {
+test('class overrides apply word, context and exception edits in order', () => {
   const policy = merged({
     classes: {
-      money: { alert: true, words: ['escrow', '!rent', 'invoice'] },
+      money: { alert: true, words: ['escrow', '!rent', 'invoice'], context: ['!bank', 'escrow'] },
       family: { except: ['!kid-friendly', 'family-friendly'] },
       personal: { talkOnly: false },
       bluebird: { tier: 'never', words: ['bluebird'] },
@@ -83,9 +83,12 @@ test('class settings replace, words and exceptions are edited in order, and a ne
   expect(money.words).toContain('escrow')
   expect(money.words).not.toContain('rent')
   expect(money.words!.filter(word => word === 'invoice')).toHaveLength(1)
+  expect(money.context).not.toContain('bank')
+  expect(money.context?.at(-1)).toBe('escrow')
   expect(policy.classes.family!.except).toEqual(['孩子王', 'family-friendly'])
   expect(policy.classes.personal!.talkOnly).toBe(false)
-  expect(policy.classes.bluebird).toEqual({ tier: 'never', alert: false, talkOnly: false, words: ['bluebird'], except: [] })
+  expect(policy.classes.bluebird).toEqual({ tier: 'never', alert: false, talkOnly: false, words: ['bluebird'], context: [], except: [] })
+  expect(policy.cues).toBe(DEFAULT_POLICY.cues)
   expect(DEFAULT_POLICY.classes.money.words).toContain('rent')
 })
 

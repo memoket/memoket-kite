@@ -7,8 +7,9 @@ These files pin [KITE Memory Policy 0.1](../README.md) so that every implementat
 | `recognition.json` | a text, a mode, whether it is talk | classes and matched strings | the Python implementation and the Memory Console |
 | `decisions.json` | a note, a request, an optional override | action and rule id | the Python implementation |
 | `policies.json` | an override file | valid or not, and where the errors are | every implementation that reads `policy.json` |
+| `variants.json` | sensitive examples grouped by concept and developer notes | classes in note mode | Python and Console tests |
 
-Each file is `{"version": "0.1", "cases": [...]}`. A runner refuses a version it does not know. Every case has an `id` of lowercase words joined by `-` that says what the case shows; ids are unique across the three files. A runner also refuses, before any case runs, a file with no cases or with a case that lacks a field the tables below list, has a field they do not list, or has a value of the wrong type.
+Each of the first three files uses `{"version": "0.1", "cases": [...]}`. Give each case a descriptive `id` of lowercase words joined by hyphens, unique across the three files. Runners reject unknown versions, empty case lists, missing or extra fields and incorrect types before running any cases.
 
 ## Key placeholders
 
@@ -56,7 +57,9 @@ Keep the literal escapes in the JSON files. `PRIVATE\u0020KEY` and `xoxb\u002d` 
 | `expect.classes` | the classes found, `secret` included, sorted |
 | `expect.matched` | for each class found other than `secret`, its distinct matched strings, sorted |
 
-Compare classes and distinct matched strings sorted by code point. `secret` has no matched strings. The shared cases exercise UTF-16 thresholds and caps, punctuation, apostrophes, overlapping terms, exceptions, CJK next to Latin, every key format and both secret predicates. The policy specification defines the three modes and their word boundaries. [Recognition](../README.md#recognition)
+Compare classes and distinct matched strings sorted by code point. `secret` has no matched strings. The [recognition rules](../README.md#recognition) define each mode and its word boundaries.
+
+In note mode, the cases cover values, personal cues, names, software terms and code. They also check exceptions for published test cards and example IBANs.
 
 ## decisions.json
 
@@ -94,6 +97,21 @@ A path starts at `$`, the file. `.name` selects a member and `[n]` an array elem
 
 A runner compares the set of distinct paths it reports with the set expected, in any order. Messages are not compared.
 
+## variants.json
+
+This file measures recall across different ways to express the same concept. The `0.1` format includes `about`, `concepts` and `negatives`. Run it separately from `kite policy test`.
+
+| Field | Meaning |
+| --- | --- |
+| `concepts[].concept` | category such as `card-number`, `salary` or `family` |
+| `concepts[].class` | expected class |
+| `concepts[].write`, `.read` | expected actions when one agent writes and another reads under the defaults |
+| `concepts[].forms[]`, `negatives[]` | the example's `form`, `text` and sorted `classes` in note mode, including `secret` |
+
+Python and TypeScript both check `classes` for every example. A hit requires the expected class and both expected actions. A developer note counts as shared if the policy stores it and shares it in full.
+
+Run `python tests/governance/test_variants.py` to classify all examples and report recall by concept and the percentage of developer notes shared. Misses count toward the totals. The command fails if any count falls below its minimum.
+
 ## Running and scoring
 
 `kite policy test` uses the shipped profile. Failures name the case and mismatching fields. Expanded input stays out of the log.
@@ -109,9 +127,9 @@ From most to least open, reads are `share`, `summary` (including `ask`), `withho
 
 ```
 Testing the policy engine with the shipped kite-default 0.1 profile; your policy.json is not read (kite policy check validates it).
-recognition  217 passed  0 failed
-decisions     86 passed  0 failed
-policies      62 passed  0 failed
+recognition  506 passed  0 failed
+decisions    141 passed  0 failed
+policies      78 passed  0 failed
 overreach 0  over-refusal 0  interruptions 0  ask fallbacks 2
 ```
 

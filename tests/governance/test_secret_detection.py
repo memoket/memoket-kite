@@ -263,11 +263,14 @@ def test_up_to_four_words_may_sit_between_for_and_the_separator():
     assert not holds_note_secret(f"The password for the old staging box upstairs here is {secret}")
 
 
-def test_pin_counts_only_in_capitals():
+def test_only_uppercase_pin_accepts_nonnumeric_values_in_prose():
     digits = str(4000 + 821)
+    value = "Tr0" + "ub4dor"
     assert holds_note_secret(f"The door PIN is {digits}.")
+    assert holds_note_secret(f"The door PIN is {value}.")
     for word in ("pin", "Pin"):
-        assert not holds_note_secret(f"The door {word} is {digits}."), word
+        assert holds_note_secret(f"The door {word} is {digits}."), word
+        assert not holds_note_secret(f"The door {word} is {value}."), word
 
 
 def test_an_unquoted_prose_value_runs_from_4_to_400_utf16_units():
@@ -396,9 +399,9 @@ def test_a_sentence_end_is_trimmed_from_a_password_as_the_pattern_did(value):
     assert value.rstrip(".:!?") == re.sub(r"[.:!?]+\Z", "", value)
 
 
-def test_a_long_run_of_sentence_marks_is_screened_in_linear_time():
-    import time
+def test_a_long_run_of_sentence_marks_is_screened_in_linear_time(assert_linear):
+    def check(text: str) -> None:
+        assert not holds_note_secret(text)
 
-    started = time.perf_counter()
-    assert not holds_note_secret("the wifi password is " + "." * 200_000 + "x y")
-    assert time.perf_counter() - started < 2
+    prefix = "the wifi password is "
+    assert_linear(check, prefix + "." * 50_000 + "x y", prefix + "." * 200_000 + "x y")

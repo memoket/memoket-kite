@@ -207,6 +207,9 @@ decision = policy.decide_read(note, Request("codex"))
 - `recognize(text, policy, mode="content", talk=False)` returns a `Recognition` with
   `classes` and `matched` terms. Use `mode="note"` for note text, `"label"` for
   titles and `"content"` for longer text. Set `talk=True` for dialogue.
+  In note mode, [context words](../governance/README.md#context-words-in-a-note)
+  such as `invoice` can indicate sensitive data. KITE considers values,
+  personal cues, names and nearby software terms.
 - `Policy.decide_read(note, request)` and `Policy.decide_write(note, request)` take
   `NoteFacts` and a `Request`. Use `Request(agent, crossing=True)` for a read across
   all projects. The returned `Decision` names the `action` and `rule`. A held note

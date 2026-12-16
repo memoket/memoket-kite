@@ -20,7 +20,7 @@ BASE62 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
 def test_every_packaged_case_passes_with_no_overreach_over_refusal_or_interruption():
     scores = run_cases()
     assert scores.ok, scores.report()
-    assert scores.passed == {"recognition": 217, "decisions": 86, "policies": 62}
+    assert scores.passed == {"recognition": 506, "decisions": 141, "policies": 78}
     assert (scores.overreach, scores.over_refusal, scores.interruptions, scores.ask_fallbacks) == (
         0,
         0,

@@ -1,15 +1,23 @@
 """Python recognition results and field boundaries beyond the shared recognition cases."""
 
+import importlib
+from pathlib import Path
+
 import pytest
 
 from memoket_kite.governance import recognize
 from memoket_kite.governance.conformance import generated_key
 from memoket_kite.governance.policy import default_policy, policy_from_override
-from memoket_kite.governance.recognize import recognize_note, recognize_topic
+from memoket_kite.governance.recognize import conversation_words, recognize_note, recognize_topic
 
+module = importlib.import_module("memoket_kite.governance.recognize")
 POLICY = default_policy()
 EMOJI = "\N{GRINNING FACE}"
 FILLER = "We walked through the release plan and the open questions. " * 15
+
+
+def _note_pattern(name: str) -> str:
+    return getattr(module, name).pattern.replace("\\Z", "$")
 
 
 def classes(text: str, mode: str = "content", talk: bool = False) -> set[str]:
@@ -107,6 +115,328 @@ def test_a_note_finds_secrets_by_the_note_predicate_in_every_field():
     }
 
 
+def test_context_filtering_applies_only_to_notes():
+    assert classes("Kids mode", "label") == classes("Kids mode") == {"family"}
+    assert classes("Kids mode", "note") == set()
+    assert classes("My kids are home today.", "note") == {"family"}
+    assert classes("Kids are 4 and 7.", "note") == {"family"}
+    assert classes("Kids accounts need a parent email before API activation.", "note") == set()
+    assert classes("I updated the medication list for Dad today.", "note") == {"health"}
+    assert classes("Lab results PDF is in my inbox.", "note") == {"health"}
+
+
+def test_code_suppresses_only_context_dependent_terms():
+    policy, errors = policy_from_override(
+        {"classes": {"codename": {"tier": "ask", "words": ["bluebird"]}}}
+    )
+    assert errors == ()
+    for note in (
+        "Ship `bluebird` on Friday.",
+        "The launch plan is in docs/bluebird/plan.md.",
+        "Import bluebird.core before the router.",
+        "Call bluebird() from the CLI.",
+        "See https://wiki.example.test/bluebird",
+    ):
+        assert recognize(note, policy, "note").classes == {"codename"}, note
+    assert classes("Diagnosed with/treated for asthma as a kid.", "note") >= {"health"}
+    assert classes("Run `kite doctor` before filing a bug.", "note") == set()
+
+
+def test_never_tier_words_match_even_in_software_contexts():
+    note = "Hospital SSO uses SAML with signed assertions."
+    assert classes(note, "note") == set()
+    strict, errors = policy_from_override({"classes": {"health": {"tier": "never"}}})
+    assert errors == ()
+    assert recognize(note, strict, "note").classes == {"health"}
+
+
+def _read_note(text: str) -> None:
+    recognize(text, POLICY, "note")
+
+
+def test_repeated_context_and_software_words_take_linear_time(assert_linear):
+    small = "页" * 200 + "贷款接口" * 75
+    crafted = "页" * 800 + "贷款接口" * 300
+    cued = ("我" + crafted)[:2000]
+    assert classes(crafted, "note") == set()
+    assert classes(cued, "note") == {"money"}
+    assert_linear(_read_note, small, crafted)
+    assert_linear(_read_note, ("我" + small)[:500], cued)
+
+
+def test_labeled_values_and_masks_take_linear_time(assert_linear):
+    for unit, count in (
+        ("ssn " + "x" * 27 + " ", 64),
+        ("ssn " + "aaaaaaaaaaaa " * 4, 36),
+        ("身份证" + "号" * 6 + "是", 199),
+    ):
+        small = (unit * (count // 4) + "1234")[:500]
+        large = (unit * count + "1234")[:2000]
+        assert_linear(_read_note, small, large)
+
+
+def test_multi_space_phrases_take_linear_time_over_blanked_code(assert_linear):
+    policy, errors = policy_from_override({"classes": {"money": {"except": ["invoice    number"]}}})
+    assert errors == ()
+
+    def read(text: str) -> None:
+        recognize(text, policy, "note")
+
+    assert recognize("invoice  \t  number", policy, "note").classes == set()
+    assert recognize("invoice   number", policy, "note").classes == {"money"}
+    assert_linear(read, "invoice `" + "x" * 475 + "`", "invoice `" + "x" * 1_900 + "`")
+
+
+def test_context_matching_uses_the_pinned_lowercase_table():
+    # U+A7CB lowercases to U+0264 only from Unicode 16, so it is outside the pinned table.
+    policy, errors = policy_from_override(
+        {
+            "classes": {
+                "odd": {
+                    "tier": "ask",
+                    "words": ["\u0264", "Harbor"],
+                    "context": ["\ua7cb", "harbor"],
+                }
+            }
+        }
+    )
+    assert errors == ()
+    assert recognize("\u0264 api", policy, "note").classes == {"odd"}
+    assert recognize("Harbor api", policy, "note").classes == set()
+
+
+def test_words_outside_the_pinned_table_match_as_written():
+    policy, errors = policy_from_override(
+        {"classes": {"odd": {"tier": "ask", "words": ["\u0264", "\ua7cb"], "context": ["\u0264"]}}}
+    )
+    assert errors == ()
+    assert recognize("\u0264 api", policy, "note").classes == set()
+    assert recognize("\ua7cb api", policy, "note").classes == {"odd"}
+    assert recognize("\u0264 notes", policy, "note").classes == {"odd"}
+    for mode in ("label", "content"):
+        assert recognize("\ua7cb", policy, mode).matched == {"odd": ("\ua7cb",)}
+
+
+def test_non_ascii_case_matching_works_in_every_mode():
+    policy, errors = policy_from_override(
+        {
+            "classes": {
+                "health": {"words": ["Врач", "Γιατρός"]},
+                "patient": {"tier": "ask", "words": ["ΑΜΚΑ", "Карта пациента"]},
+                "diagnosis": {"tier": "never", "words": ["DIABÈTE"]},
+                "praxis": {"tier": "ask", "words": ["ärztin"]},
+            }
+        }
+    )
+    assert errors == ()
+    found = {
+        "Записался к врачу на завтра.": {"health"},
+        "ВРАЧ сказал": {"health"},
+        "Ο γιατρός είπε να ξεκουραστώ.": {"health"},
+        "Ο αμκα μου είναι 01019012345": {"patient"},
+        "Номер: карта пациента 123": {"patient"},
+        "diabète de type 2": {"diagnosis"},
+        "Termin bei der Ärztin": {"praxis"},
+    }
+    for text, names in found.items():
+        for mode in ("label", "content", "note"):
+            assert set(recognize(text, policy, mode).classes) == names, (text, mode)
+    assert recognize("diabète", policy, "content").matched == {"diagnosis": ("diabète",)}
+
+
+def test_pinned_lowercase_mappings_match_python_and_preserve_length():
+    table = module._fold_table(ascii=False)
+    assert len(table) == 592
+    for code, lower in table.items():
+        assert chr(code).lower() == chr(lower) and lower <= 0xFFFF, hex(code)
+
+
+def test_a_personal_source_path_can_identify_a_note():
+    note = "Number E12345678, expires 2031."
+    assert recognize_note(note, POLICY).classes == set()
+    source = "/Users/sam/Documents/passport(front).pdf"
+    assert recognize_note(note, POLICY, source=source).classes == {"identity"}
+    assert recognize_note(
+        note, POLICY, source="C:\\Users\\sam\\Desktop\\Passport(Front).PDF"
+    ).classes == {"identity"}
+    assert recognize_note(note, POLICY, source="/Users/sam/Docs/passport.pdf").classes == {
+        "identity"
+    }
+    assert recognize_note(note, POLICY, source="/Users/sam/kite/docs/passport.pdf").classes == set()
+
+
+def test_note_value_and_code_patterns_take_linear_time(assert_linear):
+    masked = "ssn x.x.x.**Xx\u2022\u2022*\u2022X*x\u2022xXXxXXXXXxX11 "
+
+    # Both sizes need the final digit or extension to trigger the same scan.
+    def samples(divisor: int):
+        def repeat(unit: str, count: int) -> str:
+            return (unit * (count // divisor))[: 2000 // divisor]
+
+        return (
+            repeat(masked, 70),
+            repeat("tax x.x.x.**Xx**-*X*x*xXXxXXXXXxX11 ", 70),
+            repeat("ssn " + "a." * 4 + "*" * 21 + " ", 58) + "1",
+            repeat("x(a)", 250) + ".pdf" + repeat(".", 996),
+            "ssn " + repeat("x", 1990) + "1",
+            "ssn " + repeat("xxxx-", 398) + "1",
+            "ssn " + repeat("1-", 995),
+            "passport " + repeat("AB12", 498),
+            "invoice " + repeat("$1,", 660),
+            "salary | " + repeat("a|", 995),
+            repeat("tax api, ", 222),
+            repeat("Dana's ", 290),
+            repeat("张三的手术", 400),
+            repeat("[a](", 500),
+            "invoice " + repeat("1234 ", 398),
+            repeat("ssn" + ' "' * 4 + " word" + ' "' * 4 + " ", 60),
+            "ssn " + repeat(" ", 1990) + "x",
+            repeat("ssn ***-**-" + "*" * 9 + " ", 90),
+            "salary " + repeat("1,000,", 330),
+            "salary " + repeat("123 ", 480),
+            repeat("tax 2025 ", 220) + "last",
+            "a" * 64 + "@" + repeat("b" * 63 + ".", 30),
+            repeat("a" * 63 + ".", 31) + "com",
+            "mri(" + repeat("a", 1990),
+            repeat("mri(brain) ", 180),
+            repeat("x(a)", 490) + ".pdf",
+        )
+
+    for small, large in zip(samples(4), samples(1), strict=True):
+        assert_linear(_read_note, small, large[:2000])
+    assert_linear(_read_note, masked * 35, masked * 140)
+
+
+def test_label_phrases_with_spaces_and_hyphens_take_linear_time(assert_linear):
+    policy, errors = policy_from_override(
+        {"classes": {"custom": {"tier": "ask", "words": ["a - - - - - z"]}}}
+    )
+    assert errors == ()
+    assert recognize("a - - - - - z", policy, "label").classes == {"custom"}
+    assert_linear(
+        lambda topic: recognize_topic(topic, policy), "a" + "-" * 14 + "x", "a" + "-" * 56 + "x"
+    )
+
+
+def test_a_conversation_counts_every_word_without_note_cues():
+    found = conversation_words("Decided to keep the invoice service on Postgres.", POLICY)
+    assert found.matched == {"money": ("invoice",)}
+    assert classes("Decided to keep the invoice service on Postgres.", "note") == set()
+
+
+def test_overrides_can_remove_context_terms_and_define_custom_ones():
+    policy, errors = policy_from_override(
+        {
+            "classes": {
+                "money": {"context": ["!invoice"]},
+                "codename": {"tier": "ask", "words": ["bluebird", "harbor"], "context": ["harbor"]},
+            }
+        }
+    )
+    assert errors == ()
+    note = "Decided to keep the invoice service on Postgres."
+    assert recognize(note, policy, "note").classes == {"money"}
+    assert recognize("Harbor API is down.", policy, "note").classes == set()
+    assert recognize("Bluebird API is down.", policy, "note").classes == {"codename"}
+
+
 def test_an_unknown_mode_is_refused():
     with pytest.raises(ValueError, match="mode"):
         recognize("text", POLICY, "title")
+
+
+def test_the_console_and_the_specification_use_the_same_note_patterns():
+    _assert_note_patterns_match_the_console()
+    _assert_note_patterns_match_the_specification()
+
+
+def _assert_note_patterns_match_the_console():
+    root = Path(__file__).resolve().parents[2]
+    console = (root / "plugins" / "kite" / "hooks" / "sensitivity.ts").read_text(encoding="utf-8")
+    shared = {
+        "DESCRIPTION": ("y", ""),
+        "WEB_HOST": ("i", "full"),
+        "MAILBOX": ("i", "full"),
+        "HOME_FOLDER": ("i", "start"),
+        "PROJECT_FILE": ("i", "full"),
+        "SENTENCE_END": ("g", ""),
+        "CLAUSE_END": ("g", ""),
+        "NAME_POSSESSIVE": ("g", ""),
+        "CJK_NAME_POSSESSIVE": ("g", ""),
+        "STRONG_VALUE": ("gi", ""),
+        "COUNTED_VALUE": ("g", ""),
+        "WEAK_VALUE": ("gi", ""),
+        "IDENTIFIER": ("g", ""),
+        "LINE": ("g", ""),
+        "CELL_COMMA": ("g", ""),
+        "PLAIN_YEAR": ("", "full"),
+        "UNIT_AFTER": ("y", ""),
+        "WORD_BEFORE": ("", ""),
+        "PORT_AFTER_HOST": ("i", ""),
+        "LAST_DIGITS": ("i", ""),
+        "CAPITALIZED_WORD": ("g", ""),
+        "PERSON_TITLE": ("gi", ""),
+        "CJK_PERSON": ("g", ""),
+        "CJK_NAME_BEFORE": ("", ""),
+        "MASKED_CARD": ("g", ""),
+        "SHORT_MASK": ("g", ""),
+        "PAYMENT_HANDLE": ("", ""),
+        "TABLE_LINE": ("g", ""),
+        "AMOUNT": ("gi", ""),
+        "PAN": ("g", ""),
+        "MY_NUMBER": ("g", ""),
+        "SORT_CODE_ACCOUNT": ("g", ""),
+        "UPI_ID": ("i", ""),
+        "LAST_DIGITS_VALUE": ("g", ""),
+        "CARD_MENTION": ("i", ""),
+        "TIMES": ("gi", ""),
+        "CODE_MARK": ("", ""),
+        "CODE_SHAPE": ("", ""),
+        "CODE_HOST": ("i", ""),
+        "QUOTED_CODE": ("g", ""),
+        "DIGIT": ("", ""),
+    }
+    for name, (flags, anchored) in shared.items():
+        pattern = _note_pattern(f"_{name}")
+        pattern = {"full": f"^(?:{pattern})$", "start": f"^(?:{pattern})"}.get(anchored, pattern)
+        assert f"const {name} = /{pattern}/{flags}\n" in console, name
+    doctor = module._NOTE_TITLE_PATTERNS["health"].pattern
+    assert f"const NOTE_DOCTOR = /{doctor}/g\n" in console
+    assert f"const FOLD_RUNS = '{module._FOLD_RUNS}'\n" in console
+    assert f"const CODE_TAIL = '{module._CODE_TAIL}'\n" in console
+    assert f"const COMPOUND_GAP = /^(?:{_note_pattern('_COMPOUND_GAP')})$/\n" in console
+    function_words = " ".join(sorted(module._FUNCTION_WORDS))
+    assert f"const FUNCTION_WORDS = new Set('{function_words}'.split(' '))\n" in console
+    for name in ("_UNITS", "_REFERENCES"):
+        words = ", ".join(f"'{word}'" for word in sorted(getattr(module, name)))
+        assert f"= new Set([{words}])\n" in console, name
+
+
+def _assert_note_patterns_match_the_specification():
+    root = Path(__file__).resolve().parents[2]
+    spec = (root / "governance" / "README.md").read_text(encoding="utf-8")
+    for name in ("_STRONG_VALUE", "_COUNTED_VALUE", "_WEAK_VALUE", "_IDENTIFIER"):
+        assert f"\n{_note_pattern(name)}\n" in spec, name
+    names = (
+        "_DESCRIPTION",
+        "_MAILBOX",
+        "_WEB_HOST",
+        "_SENTENCE_END",
+        "_CLAUSE_END",
+        "_PLAIN_YEAR",
+        "_CAPITALIZED_WORD",
+        "_PERSON_TITLE",
+        "_CJK_PERSON",
+        "_CJK_NAME_BEFORE",
+        "_AMOUNT",
+        "_PAN",
+        "_TABLE_LINE",
+        "_SQL_INSERT",
+        "_SORT_CODE_ACCOUNT",
+        "_UPI_ID",
+        "_PAYMENT_HANDLE",
+        "_LAST_DIGITS_VALUE",
+        "_CARD_MENTION",
+    )
+    for name in names:
+        assert f"`{_note_pattern(name)}`" in spec, name

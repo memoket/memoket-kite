@@ -123,7 +123,7 @@ def test_a_custom_class_named_forgotten_is_blamed_on_its_own_field(open_as, writ
 
 
 @pytest.mark.parametrize("text", ["Ship the beacon on Thursdays.", "My dentist moved the visit."])
-def test_a_retried_note_reuses_the_agents_id_even_when_held(open_as, text):
+def test_retry_reuses_the_original_note_id_even_when_held(open_as, text):
     memory = open_as()
     note = NoteInput(text)
     (first,) = _stored(memory.remember([note]))
@@ -242,6 +242,48 @@ def test_a_password_said_in_prose_is_refused_without_echoing_it(open_as):
     ]
     assert password not in json.dumps(result)
     assert password not in memory.path.read_text("utf-8")
+
+
+SEED = "legal winner thank year wave sausage worth useful legal winner thank yellow"
+VALUE_SECRETS = [
+    ("creditcard 5425 2334 3010 9903 for the team lunch", "2334 3010"),
+    ("CVV 7391 on the back of the Amex", "7391"),
+    ("pin: 4831", "4831"),
+    ("支付密码 147258", "147258"),
+    (f"seed phrase: {SEED}", "sausage worth"),
+    ("bitcoin private key 5HueCGU8rMjxEXxiPuD5BDku4MkFqeZyd4dZ1jvhTVqvbTLvyTJ", "CGU8rMjx"),
+    ("My Chase login is sam / Tr0ub4dor&3", "Tr0ub4dor"),
+]
+
+
+@pytest.mark.parametrize(("text", "value"), VALUE_SECRETS)
+def test_a_secret_value_is_refused_without_echoing_it(open_as, text, value):
+    memory = open_as()
+    result = memory.remember([NoteInput(text), NoteInput("The deploy runs from main.")])
+    assert [entry["index"] for entry in result["stored"]] == [1]
+    assert result["refused"] == [
+        {"index": 0, "field": "text", "code": "secret", "rule": "kite.write.secret"}
+    ]
+    assert value not in json.dumps(result, ensure_ascii=False)
+    assert value not in memory.path.read_text("utf-8")
+    assert value not in memory.receipts_path.read_text("utf-8")
+
+
+@pytest.mark.parametrize(("text", "value"), VALUE_SECRETS)
+def test_reads_withhold_stored_secrets(open_as, memory_file, text, value):
+    memory = open_as()
+    memory.remember([NoteInput("Beacon uses port 7070."), NoteInput("Beacon deploys from main.")])
+    escaped = text.replace("&", "&amp;")
+    memory_file.write_text(
+        memory_file.read_text("utf-8").replace("Beacon uses port 7070.", escaped), "utf-8"
+    )
+    found = memory.recall("beacon")
+    assert [note["text"] for note in found["notes"]] == ["Beacon deploys from main."]
+    assert _receipts(memory)[-1]["withheld"] == 1
+    overview = memory.overview()
+    for shown in (found, overview):
+        assert value not in json.dumps(shown, ensure_ascii=False)
+    assert value not in memory.receipts_path.read_text("utf-8")
 
 
 def test_a_secret_split_by_characters_xml_cannot_hold_is_still_caught(open_as):

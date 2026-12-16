@@ -783,7 +783,8 @@ def _policy_check(args: argparse.Namespace) -> int:
     path = policy_path(args.home)
     policy, errors = load_policy(args.home)
     for error in errors:
-        print(error)
+        # A policy key can contain a lone surrogate that UTF-8 cannot encode.
+        print(str(error).encode("utf-8", "backslashreplace").decode("utf-8"))
     if errors:
         print(f"{path}: {_errors(len(errors))}", file=sys.stderr)
         return 1

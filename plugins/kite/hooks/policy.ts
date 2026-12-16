@@ -17,7 +17,14 @@ export function loadPolicy(defaults: Policy, legacyRules: unknown, userJson: unk
   const classes = { ...base.classes }
   for (const [name, edit] of Object.entries(override.classes ?? {})) {
     if (Object.hasOwn(classes, name)) classes[name] = editClass(classes[name]!, edit)
-    else classes[name] = { tier: edit.tier!, alert: edit.alert ?? false, talkOnly: edit.talkOnly ?? false, words: edit.words!, except: edit.except ?? [] }
+    else classes[name] = {
+      tier: edit.tier!,
+      alert: edit.alert ?? false,
+      talkOnly: edit.talkOnly ?? false,
+      words: edit.words!,
+      context: edit.context ?? [],
+      except: edit.except ?? [],
+    }
   }
   return {
     policy: {
@@ -106,9 +113,10 @@ type Override = {
   alerts?: { send?: SendLevel }
 }
 
-function editClass(previous: PolicyClass, { words, except, ...settings }: Partial<PolicyClass>): PolicyClass {
+function editClass(previous: PolicyClass, { words, context, except, ...settings }: Partial<PolicyClass>): PolicyClass {
   const out: PolicyClass = { ...previous, ...settings }
   if (words !== undefined) out.words = edited(previous.words ?? [], words)
+  if (context !== undefined) out.context = edited(previous.context ?? [], context)
   if (except !== undefined) out.except = edited(previous.except ?? [], except)
   return out
 }
@@ -135,9 +143,11 @@ type Check = (value: unknown, path: string, errors: Set<string>) => void
 
 export const RULE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
 const CLASS_NAME = /^[a-z][a-z0-9_-]{0,31}$/
-const TERM = /^(?!!)\s*\S/
+const TERM = /^\s*(?!!)\S/
 const TERM_EDIT = /^!?\s*[^\s!]/
 const LABEL = '[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?'
+// Unpaired surrogates cannot round-trip as UTF-8.
+const UNPAIRED = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/
 const HOST = new RegExp(`^(?:${LABEL}(?:\\.${LABEL})*|\\*\\.${LABEL}(?:\\.${LABEL})+)$`)
 
 function overrideErrors(json: unknown, base: Policy): string[] {
@@ -161,14 +171,15 @@ function overrideErrors(json: unknown, base: Policy): string[] {
   }
   const read = rule(id, object({ ...conditions, crossing: flag }, { nonempty: true }), ['share', 'summary', 'ask', 'withhold'], 'withhold')
   const write = rule(id, object({ ...conditions, forgotten: flag }, { nonempty: true }), ['store', 'refuse'], 'refuse')
-  const edits = list(text(TERM_EDIT))
-  const builtIn = object({ tier, alert: flag, talkOnly: flag, words: edits, except: edits }, { nonempty: true })
+  const edits = wordList(TERM_EDIT)
+  const builtIn = object({ tier, alert: flag, talkOnly: flag, words: edits, context: edits, except: edits }, { nonempty: true })
   const classes = Object.fromEntries(Object.keys(base.classes).map(name => [name, builtIn]))
   classes.secret = object({ tier: oneOf('never'), alert: flag }, { nonempty: true })
   const custom = object({
     tier, alert: flag, talkOnly: flag,
-    words: list(text(TERM), { least: 1 }),
-    except: list(text(TERM)),
+    words: wordList(TERM, 1),
+    context: wordList(TERM),
+    except: wordList(TERM),
   }, { required: ['tier', 'words'] })
   const check = object({
     $schema: text(),
@@ -192,15 +203,24 @@ function scalar(valid: (value: unknown) => boolean): Check {
 
 const flag = scalar(value => typeof value === 'boolean')
 const oneOf = (...allowed: unknown[]): Check => scalar(value => allowed.includes(value))
-const text = (pattern?: RegExp): Check => scalar(value => typeof value === 'string' && pattern?.test(value) !== false)
+const text = (pattern?: RegExp, limit = Infinity): Check =>
+  scalar(value => typeof value === 'string' && value.length <= limit && !UNPAIRED.test(value) && pattern?.test(value) !== false)
 
-function list(item: Check, { least = 0, unique = true } = {}): Check {
+// Both runtimes must be able to compile the resulting pattern.
+const TERM_LIMIT = 200
+const LIST_LIMIT = 1000
+
+/** A word list of `words`, `context` or `except`: each word at most TERM_LIMIT UTF-16 units, at most LIST_LIMIT words. */
+const wordList = (pattern: RegExp, least = 0): Check =>
+  list(text(pattern, TERM_LIMIT), { least, most: LIST_LIMIT })
+
+function list(item: Check, { least = 0, most = Infinity, unique = true } = {}): Check {
   return (value, path, errors) => {
     if (!Array.isArray(value)) {
       errors.add(path)
       return
     }
-    if (value.length < least || (unique && new Set(value.map(entry => JSON.stringify(entry))).size !== value.length)) errors.add(path)
+    if (value.length < least || value.length > most || (unique && new Set(value.map(entry => JSON.stringify(entry))).size !== value.length)) errors.add(path)
     value.forEach((entry, i) => item(entry, `${path}[${i}]`, errors))
   }
 }

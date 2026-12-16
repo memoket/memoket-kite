@@ -209,10 +209,16 @@ keeping `everywhere` preferences, add this read rule to `$KITE_HOME/policy.json`
 | `replaces` | Ids this note supersedes. Reachable notes are removed in the same write. |
 
 Most emoji count as two UTF-16 units. KITE screens text and source in note
-mode, and topics in both label and note mode. A single match can mark the
-whole note. A field over its limit gets an individual refusal and other valid
-notes can be stored. Over MCP, the SDK rejects the whole call if its arguments
-violate the tool schema, and its error may quote the rejected value.
+mode, and topics in both label and note mode. One match can mark the whole
+note. KITE uses [context](../governance/README.md#context-words-in-a-note)
+to distinguish personal details from software terms. For example, `Priya
+out for surgery until the deploy freeze ends` counts as health information.
+`Priya is refactoring the medical records importer` describes software.
+KITE checks values even inside code.
+
+A field over its limit causes an individual refusal. Other valid notes can
+still be stored. Over MCP, the SDK rejects the whole call if the arguments
+violate the tool schema. The error may quote the rejected value.
 
 ```json
 {
@@ -266,7 +272,13 @@ skipped and counted under `omitted`.
 
 The shipped `kite-default` profile refuses secrets. A password given in a
 sentence, such as `the wifi password is` and the value, is refused too, unless
-it is unquoted and is a plain word or more words follow it. It stores
+it is unquoted and is a plain word or more words follow it.
+KITE checks [labels and values](../governance/README.md#value-secrets)
+together. For example, `pin: 4831` contains a secret, while `Pin the numpy
+version` does not. The checks also cover card numbers, wallet keys and
+seed phrases. They can miss passwords made of plain words.
+
+KITE stores
 sensitive notes and holds their text when read, including notes about health
 and salary. It also holds the text of a note with speaker `other`: one that
 records someone else's words, or one with no recorded speaker. That holds for

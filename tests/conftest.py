@@ -16,6 +16,7 @@ from __future__ import annotations
 import importlib
 import json
 import socket
+import time
 from pathlib import Path
 
 import pytest
@@ -194,3 +195,27 @@ def _untracked_files_are_the_runs_problem(monkeypatch):
     from benchmarks.common import manifest
 
     monkeypatch.setattr(manifest, "untracked_files", lambda: ())
+
+
+@pytest.fixture
+def assert_linear():
+    """Check linear growth using the fastest thread CPU time at each input size."""
+
+    def check(read, small: str, large: str) -> None:
+        short = long = float("inf")
+        for _ in range(3):
+            start = time.thread_time_ns()
+            read(small)
+            short = min(short, time.thread_time_ns() - start)
+            start = time.thread_time_ns()
+            read(large)
+            long = min(long, time.thread_time_ns() - start)
+
+        # A wide size gap helps distinguish quadratic growth from timing noise.
+        scale = len(large) / len(small)
+        assert scale >= 3.5
+        assert long < 2 * scale * short, (
+            f"{large[:40]!r} grew from {short} to {long} ns for {len(small)} to {len(large)} units"
+        )
+
+    return check

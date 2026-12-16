@@ -20,6 +20,10 @@
 - `kite memory import` refuses an export made under other policy rules than the KITE folder's, says how they differ and changes nothing. `--accept-policy` reads its notes under the folder's rules; the difference is printed before anything is installed and kept in the import record.
 - The import receipt records how far back the export's receipts show the use of its notes, the same over several moves, before the notes are installed, and review counts the use of imported notes from then.
 - Commands KITE prints for you to run are quoted for PowerShell on Windows.
+- [Note recognition](governance/README.md#context-words-in-a-note) uses values, personal cues and names to distinguish sensitive details from software terms. For example, `Kids mode` stays shared and `Kids are 4 and 7.` counts as family. A trailing period after a source path ends the sentence. The current policy also applies to existing notes.
+- [Value checks](governance/README.md#values-in-a-note) recognize identity numbers, account details and pay amounts. KITE refuses original text containing [detected secrets](governance/README.md#value-secrets), including labeled credentials, card numbers, seed phrases and wallet keys, and withholds it on read.
+- `python tests/governance/test_variants.py` classifies 517 examples across 17 concepts and 163 developer notes. It reports recall and the proportion of work notes shared, including misses in the totals, and fails below the required minimums.
+- Policy classes accept a `context` list alongside `words` and `except`. Python and TypeScript share a fixed lowercase table.
 
 ## 0.2.0
 
