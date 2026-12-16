@@ -40,10 +40,10 @@ from memoket_kite._durable import (
     remove_managed,
     remove_staged,
 )
-from memoket_kite.agent import receipts
-from memoket_kite.agent.fingerprint import VERSION
 from memoket_kite.agent.memory import note_problem
-from memoket_kite.agent.store import (
+from memoket_kite.agent.storage import receipts
+from memoket_kite.agent.storage.fingerprint import VERSION
+from memoket_kite.agent.storage.store import (
     DAMAGED,
     FINGERPRINTS,
     FORMAT,

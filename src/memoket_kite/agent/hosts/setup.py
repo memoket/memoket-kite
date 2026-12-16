@@ -18,7 +18,7 @@ from typing import NamedTuple, Protocol, TextIO
 
 from memoket_kite import __version__
 from memoket_kite.agent.mcp import SERVER_NAME
-from memoket_kite.agent.store import memory_location
+from memoket_kite.agent.storage.store import memory_location
 from memoket_kite.errors import KiteError
 from memoket_kite.governance.policy import kite_home
 

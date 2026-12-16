@@ -55,7 +55,7 @@ where = ["src"]
 [tool.setuptools.package-data]
 "memoket_kite" = ["py.typed"]
 "memoket_kite.governance" = ["data/*.json", "data/cases/*.json"]
-"memoket_kite.agent" = ["skill/*.md"]
+"memoket_kite.agent.hosts" = ["skill/*.md"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

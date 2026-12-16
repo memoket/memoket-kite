@@ -9,9 +9,9 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 from memoket_kite._durable import list_managed
-from memoket_kite.agent import receipts
 from memoket_kite.agent.memory import note_problem
-from memoket_kite.agent.store import (
+from memoket_kite.agent.storage import receipts
+from memoket_kite.agent.storage.store import (
     SALT_BYTES,
     DamagedMemory,
     MemoryFile,

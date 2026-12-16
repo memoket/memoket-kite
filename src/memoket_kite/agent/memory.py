@@ -13,17 +13,17 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from memoket_kite.agent import receipts
-from memoket_kite.agent.fingerprint import (
+from memoket_kite.agent.hosts.project import Project, find_project, is_placeholder, launch_directory
+from memoket_kite.agent.storage import receipts
+from memoket_kite.agent.storage.fingerprint import (
     Fingerprint,
     canonical,
     fingerprint,
     note_fingerprints,
     same_text,
 )
-from memoket_kite.agent.project import Project, find_project, is_placeholder, launch_directory
-from memoket_kite.agent.receipts import Receipt
-from memoket_kite.agent.store import (
+from memoket_kite.agent.storage.receipts import Receipt
+from memoket_kite.agent.storage.store import (
     KITE_KINDS,
     Draft,
     Edit,

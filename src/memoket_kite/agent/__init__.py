@@ -9,6 +9,8 @@ from memoket_kite.agent.memory import (
     PolicyFileError,
     open_memory,
 )
+from memoket_kite.agent.storage.health import check_memory
+from memoket_kite.agent.storage.recovery import repair_memory
 
 __all__ = [
     "PERSON",
@@ -17,5 +19,7 @@ __all__ = [
     "NoteError",
     "NoteInput",
     "PolicyFileError",
+    "check_memory",
     "open_memory",
+    "repair_memory",
 ]

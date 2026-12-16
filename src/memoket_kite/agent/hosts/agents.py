@@ -18,9 +18,8 @@ from functools import partial
 from pathlib import Path
 from typing import TextIO
 
-from memoket_kite.agent import configfile
-from memoket_kite.agent.mcp import INSTALL_HINT, SERVER_NAME
-from memoket_kite.agent.setup import (
+from memoket_kite.agent.hosts import configfile
+from memoket_kite.agent.hosts.setup import (
     EditedSkill,
     Runner,
     SetupError,
@@ -34,6 +33,7 @@ from memoket_kite.agent.setup import (
     setup,
     skill_text,
 )
+from memoket_kite.agent.mcp import INSTALL_HINT, SERVER_NAME
 from memoket_kite.governance.policy import kite_home
 from memoket_kite.handoff.server import APP_CODEX
 

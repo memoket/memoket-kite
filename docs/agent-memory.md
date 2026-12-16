@@ -84,7 +84,7 @@ $ kite setup cursor --print
 ```
 
 For a manual setup, make the printed changes and copy
-`memoket_kite/agent/skill/SKILL.md` from the installed package to the printed
+`memoket_kite/agent/hosts/skill/SKILL.md` from the installed package to the printed
 path. Skip adding the marketplace only when `claude plugin marketplace list`
 or `codex plugin marketplace list` shows a `memoket` marketplace that comes
 from `memoket/memoket-kite`. A `memoket` marketplace from anywhere else would
@@ -696,3 +696,11 @@ receipts. Remove `policy.json`, `kite.json`, `kite-memory.zip` and every
 `handoffs*.jsonl` file with `handoffs.jsonl.lock` separately if you also want
 to discard your rules, the plugins' link to `kite`, the packed skill and the
 handoff receipts.
+
+## Code layout
+
+`memoket_kite.agent` exposes the Python API. `memory.py` defines `AgentMemory`
+and `mcp.py` serves it over MCP.
+
+- `storage/` stores notes and receipts, checks integrity and repairs memory.
+- `hosts/` resolves projects, configures agents and includes the skill that `kite setup` installs.

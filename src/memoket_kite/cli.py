@@ -11,9 +11,17 @@ from collections import Counter
 from collections.abc import Sequence
 from pathlib import Path
 
-from memoket_kite.agent import PERSON, AgentMemory, Caller, NoteInput, open_memory, receipts
-from memoket_kite.agent.agents import NAMES, connect
-from memoket_kite.agent.health import check_memory
+from memoket_kite.agent import (
+    PERSON,
+    AgentMemory,
+    Caller,
+    NoteInput,
+    check_memory,
+    open_memory,
+    repair_memory,
+)
+from memoket_kite.agent.hosts.agents import NAMES, connect
+from memoket_kite.agent.hosts.project import find_project
 from memoket_kite.agent.mcp import create_server
 from memoket_kite.agent.memory import (
     DEFAULT_LIMIT,
@@ -23,14 +31,9 @@ from memoket_kite.agent.memory import (
     NOTE_KINDS,
     NOTE_SPEAKERS,
 )
-from memoket_kite.agent.project import find_project
-from memoket_kite.agent.recovery import (
-    export_memory,
-    export_notes,
-    import_memory,
-    repair_memory,
-)
-from memoket_kite.agent.store import MemoryFile, command_line, memory_location
+from memoket_kite.agent.storage import receipts
+from memoket_kite.agent.storage.recovery import export_memory, export_notes, import_memory
+from memoket_kite.agent.storage.store import MemoryFile, command_line, memory_location
 from memoket_kite.errors import ConfigurationError, KiteError, StorageError
 from memoket_kite.governance import NoteFacts, Policy, Request, load_policy, recognize
 from memoket_kite.governance.conformance import run_cases

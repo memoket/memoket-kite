@@ -45,8 +45,13 @@ from memoket_kite._durable import (
     sidecar_folder,
     stage,
 )
-from memoket_kite.agent.fingerprint import VERSION, Fingerprint, note_fingerprints, same_text
-from memoket_kite.agent.project import Project
+from memoket_kite.agent.hosts.project import Project
+from memoket_kite.agent.storage.fingerprint import (
+    VERSION,
+    Fingerprint,
+    note_fingerprints,
+    same_text,
+)
 from memoket_kite.core.algebra import Store
 from memoket_kite.errors import ConfigurationError, StorageError
 from memoket_kite.governance.policy import kite_home

@@ -10,8 +10,6 @@ import pytest
 
 from memoket_kite import ConfigurationError, StorageError
 from memoket_kite.agent import PERSON, AgentMemory, Caller, NoteError, NoteInput, PolicyFileError
-from memoket_kite.agent import receipts as receipts_module
-from memoket_kite.agent import store as store_module
 from memoket_kite.agent.memory import (
     GUIDANCE,
     NO_PROJECT,
@@ -19,6 +17,8 @@ from memoket_kite.agent.memory import (
     POLICY_BROKEN,
     TOTALS_LIMIT,
 )
+from memoket_kite.agent.storage import receipts as receipts_module
+from memoket_kite.agent.storage import store as store_module
 from memoket_kite.governance.conformance import generated_key
 
 

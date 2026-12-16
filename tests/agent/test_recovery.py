@@ -16,11 +16,10 @@ import pytest
 
 from memoket_kite import StorageError
 from memoket_kite import _durable as durable
-from memoket_kite.agent import PERSON, NoteInput
-from memoket_kite.agent import receipts as receipts_module
-from memoket_kite.agent.health import check_memory
-from memoket_kite.agent.recovery import NOT_BLOCKED, repair_memory
-from memoket_kite.agent.store import (
+from memoket_kite.agent import PERSON, NoteInput, check_memory, repair_memory
+from memoket_kite.agent.storage import receipts as receipts_module
+from memoket_kite.agent.storage.recovery import NOT_BLOCKED
+from memoket_kite.agent.storage.store import (
     KEEP_SNAPSHOTS,
     DamagedMemory,
     MemoryFile,

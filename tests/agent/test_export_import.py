@@ -21,18 +21,17 @@ from pathlib import Path
 import pytest
 
 from memoket_kite import StorageError, __version__
-from memoket_kite.agent import AgentMemory, Caller, NoteInput, recovery
-from memoket_kite.agent import receipts as receipts_module
-from memoket_kite.agent import store as store_module
-from memoket_kite.agent.health import check_memory
-from memoket_kite.agent.recovery import (
+from memoket_kite.agent import AgentMemory, Caller, NoteInput, check_memory, repair_memory
+from memoket_kite.agent.storage import receipts as receipts_module
+from memoket_kite.agent.storage import recovery
+from memoket_kite.agent.storage import store as store_module
+from memoket_kite.agent.storage.recovery import (
     export_memory,
     export_notes,
     import_memory,
     read_export,
-    repair_memory,
 )
-from memoket_kite.agent.store import MemoryFile
+from memoket_kite.agent.storage.store import MemoryFile
 from memoket_kite.cli import main
 
 from .test_receipt_merge import _lines, _receipt

@@ -12,7 +12,7 @@ from functools import partial
 from pathlib import Path
 from urllib.parse import quote
 
-from memoket_kite.agent.project import find_project
+from memoket_kite.agent.hosts.project import find_project
 from memoket_kite.errors import StorageError
 from memoket_kite.governance import Policy
 from memoket_kite.handoff import conversation

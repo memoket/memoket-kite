@@ -10,7 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from memoket_kite.agent import receipts
+from memoket_kite.agent.storage import receipts
 from memoket_kite.cli import main
 from memoket_kite.handoff.receipts import record
 from memoket_kite.handoff.server import AppServer, HandoffError

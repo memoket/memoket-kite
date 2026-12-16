@@ -15,11 +15,11 @@ from pathlib import Path
 
 import pytest
 
-from memoket_kite.agent import agents, configfile
-from memoket_kite.agent.agents import AGENTS, MARKETPLACE, NAMES, connect
-from memoket_kite.agent.configfile import CONFLICT, UNCHANGED, load_jsonc, set_json_entry
-from memoket_kite.agent.project import launch_directory
-from memoket_kite.agent.setup import SHIPPED_SKILLS, skill_text
+from memoket_kite.agent.hosts import agents, configfile
+from memoket_kite.agent.hosts.agents import AGENTS, MARKETPLACE, NAMES, connect
+from memoket_kite.agent.hosts.configfile import CONFLICT, UNCHANGED, load_jsonc, set_json_entry
+from memoket_kite.agent.hosts.project import launch_directory
+from memoket_kite.agent.hosts.setup import SHIPPED_SKILLS, skill_text
 from memoket_kite.cli import _parser, main
 
 KITE = Path("/opt/tools/kite-env/bin/kite")
@@ -326,7 +326,7 @@ def test_an_upload_zip_from_an_earlier_kite_is_upgraded(tmp_path, monkeypatch):
     earlier = "an earlier KITE skill\r\n"
     _pack(upload, {"kite-memory/SKILL.md": earlier})
     digest = hashlib.sha256(earlier.replace("\r\n", "\n").encode()).hexdigest()
-    monkeypatch.setattr("memoket_kite.agent.setup.SHIPPED_SKILLS", SHIPPED_SKILLS | {digest})
+    monkeypatch.setattr("memoket_kite.agent.hosts.setup.SHIPPED_SKILLS", SHIPPED_SKILLS | {digest})
     ok, out = _connect(tmp_path, ["claude-desktop"], environ=environ)
     assert ok, out
     with zipfile.ZipFile(upload) as archive:
@@ -632,7 +632,7 @@ def test_an_edited_skill_is_kept_and_an_earlier_kite_skill_is_upgraded(tmp_path,
     earlier = "an earlier KITE skill\r\n"
     shared.write_bytes(earlier.encode())
     digest = hashlib.sha256(earlier.replace("\r\n", "\n").encode()).hexdigest()
-    monkeypatch.setattr("memoket_kite.agent.setup.SHIPPED_SKILLS", SHIPPED_SKILLS | {digest})
+    monkeypatch.setattr("memoket_kite.agent.hosts.setup.SHIPPED_SKILLS", SHIPPED_SKILLS | {digest})
     ok, out = _connect(tmp_path, ["zed"])
     assert ok, out
     assert shared.read_text("utf-8") == skill_text()

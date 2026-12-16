@@ -10,12 +10,11 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from memoket_kite import StorageError
-from memoket_kite.agent import PERSON, AgentMemory, Caller, NoteError, NoteInput
-from memoket_kite.agent import receipts as receipts_module
-from memoket_kite.agent.health import check_memory
+from memoket_kite.agent import PERSON, AgentMemory, Caller, NoteError, NoteInput, check_memory
 from memoket_kite.agent.memory import REVIEW_SHOWN
-from memoket_kite.agent.receipts import Receipt
-from memoket_kite.agent.store import FORMAT
+from memoket_kite.agent.storage import receipts as receipts_module
+from memoket_kite.agent.storage.receipts import Receipt
+from memoket_kite.agent.storage.store import FORMAT
 
 
 class Clock:
@@ -501,7 +500,7 @@ def test_review_receipts_count_withheld_notes_like_other_reads(memory_as, write_
 
 def test_a_relative_kite_memory_is_refused(monkeypatch, tmp_path):
     from memoket_kite import ConfigurationError
-    from memoket_kite.agent.store import memory_location
+    from memoket_kite.agent.storage.store import memory_location
 
     monkeypatch.setenv("KITE_MEMORY", "mem/agents.xml")
     with pytest.raises(ConfigurationError, match="relative"):

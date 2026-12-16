@@ -6,10 +6,9 @@ import random
 import time
 from datetime import datetime, timedelta, timezone
 
-from memoket_kite.agent import AgentMemory, Caller, NoteInput
-from memoket_kite.agent import receipts as receipts_module
-from memoket_kite.agent.health import check_memory
-from memoket_kite.agent.project import Project
+from memoket_kite.agent import AgentMemory, Caller, NoteInput, check_memory
+from memoket_kite.agent.hosts.project import Project
+from memoket_kite.agent.storage import receipts as receipts_module
 
 WORDS = (
     "beacon gateway release staging deploy schema auth cache index queue worker migration "
