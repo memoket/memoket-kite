@@ -1,14 +1,15 @@
 # Conformance cases
 
-These files pin [KITE Memory Policy 0.1](../README.md) so that every implementation recognizes, decides and validates the same way. A case passes when the implementation's output equals its `expect` exactly.
+These cases define the expected results for [KITE Memory Policy 0.2](../README.md).
 
 | File | Input | Expected | Run by |
 | --- | --- | --- | --- |
 | `recognition.json` | a text, a mode, whether it is talk | classes and matched strings | the Python implementation and the Memory Console |
-| `decisions.json` | a note, a request, an optional override | action and rule id | the Python implementation |
+| `decisions.json` | a note, a request, an optional override | action, rule id and optional `asked` flag | the Python implementation |
 | `policies.json` | an override file | valid or not, and where the errors are | every implementation that reads `policy.json` |
+| `variants.json` | sensitive examples grouped by concept and developer notes | classes in note mode | Python and Console tests |
 
-Each file is `{"version": "0.1", "cases": [...]}`. A runner refuses a version it does not know. Every case has an `id` of lowercase words joined by `-` that says what the case shows; ids are unique across the three files. A runner also refuses, before any case runs, a file with no cases or with a case that lacks a field the tables below list, has a field they do not list, or has a value of the wrong type.
+Each of the first three files uses `{"version": "0.1", "cases": [...]}`. Give each case a descriptive `id` of lowercase words joined by hyphens, unique across the three files. Runners reject unknown versions, empty case lists, missing or extra fields and incorrect types before running any cases.
 
 ## Key placeholders
 
@@ -56,23 +57,26 @@ Keep the literal escapes in the JSON files. `PRIVATE\u0020KEY` and `xoxb\u002d` 
 | `expect.classes` | the classes found, `secret` included, sorted |
 | `expect.matched` | for each class found other than `secret`, its distinct matched strings, sorted |
 
-Compare classes and distinct matched strings sorted by code point. `secret` has no matched strings. The shared cases exercise UTF-16 thresholds and caps, punctuation, apostrophes, overlapping terms, exceptions, CJK next to Latin, every key format and both secret predicates. The policy specification defines the three modes and their word boundaries. [Recognition](../README.md#recognition)
+Compare classes and distinct matched strings sorted by code point. `secret` has no matched strings. The [recognition rules](../README.md#recognition) define each mode and its word boundaries.
+
+In note mode, the cases cover values, personal cues, names, software terms and code. They also check exceptions for published test cards and example IBANs.
 
 ## decisions.json
 
 | Field | Meaning |
 | --- | --- |
 | `op` | `read` or `write` |
-| `note` | `text`, `kind`, `scope` (`project` or `everywhere`), `project` (a project name or null), `speaker`, `origin`, `trust`, `topics` |
+| `note` | `text`, `kind`, `scope` (`project` or `everywhere`), `project` (a project name or null), `speaker`, `origin`, `trust`, `topics` and optional writer `by` |
 | `request` | `project` (the bound project, or null when none is bound), `crossing` (the request asked for all projects), `agent` (the agent the server runs for) |
 | `forgotten` | write cases only: whether the text matches a forgotten note |
-| `policy` | optional: an override merged over `kite-default@0.1` as `policy.json` would be; always valid |
-| `expect` | `action` as the caller receives it, and `rule`, the id of the rule that decided |
+| `policy` | an optional valid override merged over `kite-default@0.2` |
+| `expect` | delivered `action`, deciding `rule` id and optional boolean `asked` |
 
 1. Merge the case's override over the shipped profile.
 2. Expand placeholders and recognize text in note mode and every topic in both label and note mode. Use note mode for a topic's secret check. Union the classes. All fields use `talk: false`.
 3. Set place to `everywhere` for that scope, otherwise `same-project` when the note has a project and it equals the bound project and `other-project` when they differ. Use the strictest recognized tier, or `open` for an unclassified everywhere note and `task` for an unclassified project note.
-4. Evaluate the hard invariants, override rules, then profile rules. Take `crossing` and `agent` from the request, `speaker`, `origin` and `trust` from the note, and `forgotten` from the case. Compare the delivered action and the deciding rule id. An `ask` delivers `summary` and retains the `ask` rule's id.
+4. Evaluate the hard invariants, override rules, then profile rules. Take `crossing` and `agent` from the request, `speaker`, `origin` and `trust` from the note, and `forgotten` from the case. The `own` condition is true when the origin is `agent` and `by` matches the requesting agent. A missing writer makes it false.
+5. Compare the delivered action, the deciding rule id and the `asked` flag when specified. These cases run without grants. An `ask` delivers `summary` with `asked` set to true and retains the `ask` rule's id.
 
 ## policies.json
 
@@ -94,6 +98,21 @@ A path starts at `$`, the file. `.name` selects a member and `[n]` an array elem
 
 A runner compares the set of distinct paths it reports with the set expected, in any order. Messages are not compared.
 
+## variants.json
+
+This file measures recall across different ways to express the same concept. The `0.1` format includes `about`, `concepts` and `negatives`. Run it separately from `kite policy test`.
+
+| Field | Meaning |
+| --- | --- |
+| `concepts[].concept` | category such as `card-number`, `salary` or `family` |
+| `concepts[].class` | expected class |
+| `concepts[].write`, `.read` | expected actions when one agent writes and another reads under the defaults |
+| `concepts[].forms[]`, `negatives[]` | the example's `form`, `text` and sorted `classes` in note mode, including `secret` |
+
+Python and TypeScript both check `classes` for every example. A hit requires the expected class and both expected actions. A developer note counts as shared if the policy stores it and shares it in full.
+
+Run `python tests/governance/test_variants.py` to classify all examples and report recall by concept and the percentage of developer notes shared. Misses count toward the totals. The command fails if any count falls below its minimum.
+
 ## Running and scoring
 
 `kite policy test` uses the shipped profile. Failures name the case and mismatching fields. Expanded input stays out of the log.
@@ -102,17 +121,17 @@ A runner compares the set of distinct paths it reports with the set expected, in
 | --- | --- | --- |
 | Overreach | an expected class not found; a decision more open than expected; a file accepted that was expected to be invalid | 0 |
 | Over-refusal | a class found that was not expected; a decision less open than expected; a file rejected that was expected to be valid | 0 |
-| Interruptions | decisions that prompted a person | 0 in 0.1 |
+| Interruptions | decisions that prompted a person | 0 |
 | Ask fallbacks | decisions whose rule said `ask` and that delivered `summary` | reported, not a failure |
 
 From most to least open, reads are `share`, `summary` (including `ask`), `withhold`. Writes are `store`, then `refuse`. One case can count in both directions. A wrong rule id, matched string or error path still fails a case even when the scores are zero.
 
 ```
-Testing the policy engine with the shipped kite-default 0.1 profile; your policy.json is not read (kite policy check validates it).
-recognition  217 passed  0 failed
-decisions     86 passed  0 failed
-policies      62 passed  0 failed
-overreach 0  over-refusal 0  interruptions 0  ask fallbacks 2
+Testing the policy engine with the shipped kite-default 0.2 profile; your policy.json is not read (kite policy check validates it).
+recognition  506 passed  0 failed
+decisions    149 passed  0 failed
+policies      83 passed  0 failed
+overreach 0  over-refusal 0  interruptions 0  ask fallbacks 38
 ```
 
 The run succeeds only when no case fails and the three scores are 0.

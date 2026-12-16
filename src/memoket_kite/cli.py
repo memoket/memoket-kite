@@ -3,17 +3,29 @@
 from __future__ import annotations
 
 import argparse
+import getpass
 import json
 import shlex
 import sys
 import time
+import warnings
 from collections import Counter
 from collections.abc import Sequence
+from datetime import datetime, timezone
 from pathlib import Path
 
-from memoket_kite.agent import PERSON, AgentMemory, Caller, NoteInput, open_memory, receipts
-from memoket_kite.agent.agents import NAMES, connect
-from memoket_kite.agent.health import check_memory
+from memoket_kite.agent import (
+    PERSON,
+    AgentMemory,
+    Caller,
+    NoteInput,
+    check_memory,
+    open_memory,
+    repair_memory,
+)
+from memoket_kite.agent.access import grants, keychain, secret_names
+from memoket_kite.agent.hosts.agents import NAMES, connect
+from memoket_kite.agent.hosts.project import find_project
 from memoket_kite.agent.mcp import create_server
 from memoket_kite.agent.memory import (
     DEFAULT_LIMIT,
@@ -23,18 +35,13 @@ from memoket_kite.agent.memory import (
     NOTE_KINDS,
     NOTE_SPEAKERS,
 )
-from memoket_kite.agent.project import find_project
-from memoket_kite.agent.recovery import (
-    export_memory,
-    export_notes,
-    import_memory,
-    repair_memory,
-)
-from memoket_kite.agent.store import MemoryFile, command_line, memory_location
+from memoket_kite.agent.storage import receipts
+from memoket_kite.agent.storage.recovery import export_memory, export_notes, import_memory
+from memoket_kite.agent.storage.store import MemoryFile, command_line, memory_location, printable
 from memoket_kite.errors import ConfigurationError, KiteError, StorageError
 from memoket_kite.governance import NoteFacts, Policy, Request, load_policy, recognize
 from memoket_kite.governance.conformance import run_cases
-from memoket_kite.governance.policy import policy_path
+from memoket_kite.governance.policy import kite_home, policy_path
 from memoket_kite.handoff import (
     HandoffError,
     check_from_codex,
@@ -153,7 +160,7 @@ def _parser() -> argparse.ArgumentParser:
         default=DEFAULT_LIMIT,
         help=f"maximum notes (1 to {MAX_LIMIT}, default {DEFAULT_LIMIT})",
     )
-    recall.add_argument("--json", action="store_true", help="print the JSON agents receive")
+    recall.add_argument("--json", action="store_true", help="print the result as JSON")
     recall.set_defaults(run=_recall)
 
     forget = commands.add_parser("forget", parents=[location], help="forget notes by id")
@@ -164,8 +171,46 @@ def _parser() -> argparse.ArgumentParser:
     overview = commands.add_parser(
         "overview", parents=[location], help="show recent notes, totals and policy status"
     )
-    overview.add_argument("--json", action="store_true", help="print the JSON agents receive")
+    overview.add_argument("--json", action="store_true", help="print the result as JSON")
     overview.set_defaults(run=_overview)
+
+    access = commands.add_parser(
+        "grants", parents=[files], help="list live grants or change agent access"
+    )
+    access.set_defaults(run=_grants)
+    changes = access.add_subparsers(dest="change", metavar="ACTION")
+    add = changes.add_parser("add", help="allow one agent in one project for 182 days")
+    add.add_argument("--agent", required=True, metavar="NAME")
+    add.add_argument("--class", dest="classes", action="append", required=True, metavar="CLASS")
+    add.add_argument("--project", type=Path, help="project folder (default: current directory)")
+    revoke = changes.add_parser("revoke", help="withdraw one grant or every grant")
+    target = revoke.add_mutually_exclusive_group(required=True)
+    target.add_argument("id", nargs="?", metavar="ID")
+    target.add_argument("--all", action="store_true", help="revoke grants in all projects")
+    for command in (add, revoke):
+        for option in ("--home", "--memory"):
+            command.add_argument(option, type=Path, default=argparse.SUPPRESS)
+
+    secret = commands.add_parser("secret", help="manage secrets in the system keychain")
+    secret.set_defaults(run=_secret)
+    items = secret.add_subparsers(dest="action", required=True, metavar="ACTION")
+    for action, help_text in (
+        ("add", "read a value privately and store a placeholder in this project"),
+        ("show", "show the value at the terminal"),
+        ("list", "list names and mark missing placeholders"),
+        ("remove", "remove the value and its placeholder"),
+    ):
+        item = items.add_parser(action, parents=[location], help=help_text)
+        if action != "list":
+            item.add_argument("name", metavar="NAME")
+        if action == "add":
+            item.add_argument("--note", metavar="TEXT", default="", help="public placeholder text")
+        if action == "remove":
+            item.add_argument(
+                "--confirm-missing",
+                action="store_true",
+                help="remove only local records after verifying the keychain item is absent",
+            )
 
     shown = commands.add_parser(
         "receipts", parents=[files], help="show a record of recent memory calls"
@@ -275,7 +320,11 @@ def _parser() -> argparse.ArgumentParser:
 
     serve = commands.add_parser("mcp", parents=[files], help="serve the memory over MCP")
     serve.add_argument("--agent", required=True, help="the agent this server runs for")
-    serve.add_argument("--read-only", action="store_true", help="offer only overview and recall")
+    serve.add_argument(
+        "--read-only",
+        action="store_true",
+        help="offer overview, recall and access requests for this session",
+    )
     # Kept as text: Path("") reads as ".", which would hide an empty placeholder.
     serve.add_argument(
         "--project",
@@ -403,7 +452,91 @@ def _text(value: str) -> str:
 
 
 def _memory(args: argparse.Namespace) -> AgentMemory:
-    return open_memory(PERSON, memory=args.memory, home=args.home, project=args.project)
+    return open_memory(
+        PERSON,
+        memory=args.memory,
+        home=args.home,
+        project=getattr(args, "project", None),
+        interactive=_interactive(),
+    )
+
+
+def _interactive() -> bool:
+    return all(stream is not None and stream.isatty() for stream in (sys.stdin, sys.stdout))
+
+
+def _grants(args: argparse.Namespace) -> int:
+    if args.change is None:
+        entries = grants.list_grants(kite_home(args.home), datetime.now(timezone.utc), strict=True)
+        if not entries:
+            print("no live grants")
+            return 0
+        rows = [("ID", "AGENT", "CLASSES", "PROJECT", "EXPIRES")]
+        for entry in entries:
+            project = f"{printable(entry.project_name)} ({entry.project})"
+            rows.append((entry.id, entry.agent, ", ".join(entry.classes), project, entry.expires))
+        _print_table(rows)
+        return 0
+    if not _interactive():
+        raise ConfigurationError("changing grants requires an interactive terminal")
+    memory = _memory(args)
+    if args.change == "add":
+        entry = memory.add_grant(args.agent, args.classes)
+        print(f"granted {entry.id} to {entry.agent} until {entry.expires}")
+        return 0
+    removed = memory.revoke_grants(args.id)
+    if not removed and args.id is not None:
+        raise ConfigurationError("no live grant with that id. Run kite grants")
+    noun = "grant" if len(removed) == 1 else "grants"
+    print(f"revoked {len(removed)} {noun}")
+    return 0
+
+
+def _list_secrets(memory: AgentMemory) -> int:
+    file = MemoryFile(memory.path)
+    names = memory.list_secrets()
+    indexed = {(entry.name, entry.note) for entry, present in names if present}
+    unindexed = [
+        pair for pair in secret_names.placeholders(file.snapshot().notes) if pair not in indexed
+    ]
+    if not names and not unindexed:
+        print("no secrets")
+    for entry, present in names:
+        print(entry.name if present else f"{entry.name} (placeholder missing)")
+    for name, note_id in unindexed:
+        print(f"{name} (unindexed placeholder {note_id})")
+    return 0
+
+
+def _secret(args: argparse.Namespace) -> int:
+    if not _interactive():
+        raise ConfigurationError("secret commands require an interactive terminal")
+    memory = _memory(args)
+    if args.action == "list":
+        return _list_secrets(memory)
+    name = args.name
+    keychain.validate_name(name)
+    if args.action == "remove":
+        memory.remove_secret(name, confirm_missing=args.confirm_missing)
+        print(f"removed local records for {name}" if args.confirm_missing else f"removed {name}")
+        return 0
+    entry = None
+    if args.action == "show":
+        entry = secret_names.find(secret_names.load(memory.home), memory.path, name)
+    backend = secret_names.backend_for(memory.path, entry)
+    if args.action == "show":
+        print(backend.get(name))
+        return 0
+    try:
+        with warnings.catch_warnings():
+            # Refuse input if the terminal cannot suppress echo.
+            warnings.simplefilter("error", getpass.GetPassWarning)
+            value = getpass.getpass("Secret value: ")
+    except (getpass.GetPassWarning, EOFError, KeyboardInterrupt, OSError):
+        raise ConfigurationError("could not read the secret privately") from None
+    note_id = memory.add_secret(name, value, args.note, backend)
+    print(f"stored {name} in the system keychain. Placeholder {note_id}")
+    return 0
 
 
 def _remember(args: argparse.Namespace) -> int:
@@ -420,6 +553,8 @@ def _remember(args: argparse.Namespace) -> int:
         refused = result["refused"][0]
         what = f"{FIELDS[refused['field']]} {REFUSED[refused['code']]}"
         print(f"refused: {what} ({refused['rule']})", file=sys.stderr)
+        if "notice" in refused:
+            print(refused["notice"], file=sys.stderr)
         return 1
     stored = result["stored"][0]
     print(f"{'already stored' if stored.get('existing') else 'stored'} {stored['id']}")
@@ -482,7 +617,7 @@ def _receipts(args: argparse.Namespace) -> int:
         project = find_project(args.project)
         if project is None:
             raise ConfigurationError(f"{args.project} is not a project folder (or cannot be read)")
-        records = [record for record in records if record.get("project") == project.id]
+        records = [record for record in records if record.get("project") in project.ids]
     records = records[-args.last :]
     if incomplete:
         print(
@@ -750,6 +885,8 @@ def _receipt_row(record: dict) -> tuple[str, str, str, str, str]:
         done.append(f"{len(record['forgot'])} forgotten")
     if record.get("moved"):
         done.append(f"{len(record['moved'])} moved")
+    if record.get("grant"):
+        done.append(f"{record['grant']} ({record['how']}), {', '.join(record['classes'])}")
     if record.get("since"):
         done.append(f"use recorded since {record['since']}")
     call = str(record.get("op", ""))
@@ -780,15 +917,21 @@ def _policy_check(args: argparse.Namespace) -> int:
     path = policy_path(args.home)
     policy, errors = load_policy(args.home)
     for error in errors:
-        print(error)
+        # A policy key can contain a lone surrogate that UTF-8 cannot encode.
+        print(str(error).encode("utf-8", "backslashreplace").decode("utf-8"))
     if errors:
         print(f"{path}: {_errors(len(errors))}", file=sys.stderr)
         return 1
     print(
-        f"{path}: valid"
+        f"{path}: valid (extends {policy.profile}@{policy.version})"
         if path.exists()
         else f"{path}: using {policy.profile} {policy.version} (no policy file)"
     )
+    if policy.declared_base == "kite-default@0.1":
+        print(
+            "Your kite-default@0.1 override no longer inherits kite.read.others-words, "
+            "so agents read other people's words in full unless another rule limits access."
+        )
     return 0
 
 
@@ -808,13 +951,16 @@ def _policy_explain(args: argparse.Namespace) -> int:
         facts = _facts(found.classes, "same-project", writer)
         decision = policy.decide_write(facts, Request(writer.name))
         print(f"{label}: {decision.action} ({decision.rule})")
+    other = Caller.agent("other" if agent.name != "other" else "writer")
+    print(f"Simulating {agent.name!r} without grants.")
     for label, place in (
-        ("read in its project", "same-project"),
-        ("read from another project", "other-project"),
+        ("in this project", "same-project"),
+        ("from another project", "other-project"),
     ):
         request = Request(agent.name, crossing=place == "other-project")
-        decision = policy.decide_read(_facts(found.classes, place, agent), request)
-        print(f"{label}: {decision.action} ({decision.rule})")
+        for note, writer in (("own note", agent), ("another agent's note", other)):
+            decision = policy.decide_read(_facts(found.classes, place, writer), request)
+            print(f"read {note} {label}: {decision.action} ({decision.rule})")
     return 0
 
 
@@ -823,6 +969,7 @@ def _facts(classes: frozenset[str], place: str, writer: Caller) -> NoteFacts:
     return NoteFacts(
         classes=classes,
         place=place,
+        by=recorded.by,
         speaker=recorded.speaker,
         origin=recorded.origin,
         trust=recorded.trust,

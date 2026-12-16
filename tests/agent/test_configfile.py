@@ -7,8 +7,8 @@ import os
 
 import pytest
 
-from memoket_kite.agent import configfile
-from memoket_kite.agent.configfile import (
+from memoket_kite.agent.hosts import configfile
+from memoket_kite.agent.hosts.configfile import (
     CONFLICT,
     UNCHANGED,
     ChangedMeanwhile,

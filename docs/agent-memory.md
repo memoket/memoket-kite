@@ -84,7 +84,7 @@ $ kite setup cursor --print
 ```
 
 For a manual setup, make the printed changes and copy
-`memoket_kite/agent/skill/SKILL.md` from the installed package to the printed
+`memoket_kite/agent/hosts/skill/SKILL.md` from the installed package to the printed
 path. Skip adding the marketplace only when `claude plugin marketplace list`
 or `codex plugin marketplace list` shows a `memoket` marketplace that comes
 from `memoket/memoket-kite`. A `memoket` marketplace from anywhere else would
@@ -133,10 +133,10 @@ registers, except Claude Code, which setup registers as `claude-code`.
 Run `claude mcp get kite_memory` or `codex mcp get kite_memory`, then open
 `/mcp` in that host. Other agents list MCP servers in their settings or with
 their own `mcp list` command. Look for `kite_memory` (`kite-memory` in Gemini
-CLI) with `overview`, `recall`, `remember` and `forget`. The host presents
-tools to the agent under names like `mcp__kite_memory__recall`. For a
-read-only connection, add `--read-only` to the printed server command. Only
-`overview` and `recall` will be available.
+CLI) with `overview`, `recall`, `request_access`, `remember` and `forget`.
+The host may prefix names, as in `mcp__kite_memory__recall`.
+Add `--read-only` to the server command to offer only `overview`, `recall`
+and `request_access`. This limits approvals to the current session.
 
 From your project folder, try the same memory from the terminal:
 
@@ -152,7 +152,7 @@ ask the agent to recall the release decision. A shared note includes its id,
 source (when supplied) and writer. Notes you write at the terminal list
 `user` as the writer. Each server uses its registered `--agent` identity.
 
-Use `--json` on recall or overview to inspect the fields an agent receives.
+Use `--json` on recall or overview to see your results as JSON.
 `kite remember --topic` is repeatable. To write a preference that applies
 across projects, add `--kind preference --everywhere`. Add `--speaker other`
 when the note records what someone else said. The memory commands
@@ -171,7 +171,11 @@ KITE uses the nearest Git root. Linked worktrees share the primary checkout's
 project, and each submodule has its own project. For a separate Git directory,
 KITE uses the common Git directory unless Git configures a checkout path.
 Outside Git it uses the resolved launch directory. The selected directory's
-name labels the project and its path determines the id.
+name labels the project and its path determines the id. If the filesystem
+treats two spellings as the same path, KITE uses the capitalization and
+Unicode form on disk. This also applies to memory paths for keychain
+accounts. To include notes or grants saved under another spelling, pass
+that spelling to `--project`.
 A launch from your home, the filesystem root or an unreadable directory binds
 no project. There you can read and write only `everywhere` preferences. Start
 inside a project folder to save a project note.
@@ -187,12 +191,15 @@ keeping `everywhere` preferences, add this read rule to `$KITE_HOME/policy.json`
 {"rules":{"read":[{"id":"me.no-crossing","if":{"place":"other-project"},"then":"withhold"}]}}
 ```
 
-## The four tools
+<a id="the-four-tools"></a>
+
+## MCP tools
 
 | Tool | Input | Result |
 | --- | --- | --- |
 | `overview` | none | Up to eight newest visible notes, totals, policy status and, when any note is due, a review list. |
 | `recall` | Nonempty `query` (up to 2,000 UTF-16 units), optional `all_projects` and `limit` (1 to 50, default 8). | The best matching visible notes. |
+| `request_access` | 1 to 100 `ids` and a nonblank `reason` up to 300 characters. | Approved notes or `"granted": false`. |
 | `remember` | `notes`, a batch of 1 to 20. | Per-note results, similar earlier notes and the outcome of replacements. |
 | `forget` | 1 to 100 `ids`, optional `reason` (`wrong`, `outdated`, `private`, or the default `unspecified`). | `forgot`, `not_found` and guidance about existing copies. |
 
@@ -206,39 +213,57 @@ keeping `everywhere` preferences, add this read rule to `$KITE_HOME/policy.json`
 | `source` | Optional quote, file reference or commit, up to 2,000 UTF-16 units. Blank means absent. |
 | `scope` | `project` by default. Use `everywhere` only for a preference that applies to every project. |
 | `speaker` | `self` (default) when the words are the writer's, `other` when the text quotes or closely paraphrases what someone else said. |
-| `replaces` | Ids this note supersedes. Reachable notes are removed in the same write. |
+| `replaces` | Ids this note supersedes. KITE checks that the writer can remove all targets before saving the replacement. |
 
 Most emoji count as two UTF-16 units. KITE screens text and source in note
-mode, and topics in both label and note mode. A single match can mark the
-whole note. A field over its limit gets an individual refusal and other valid
-notes can be stored. Over MCP, the SDK rejects the whole call if its arguments
-violate the tool schema, and its error may quote the rejected value.
+mode, and topics in both label and note mode. One match can mark the whole
+note. KITE uses [context](../governance/README.md#context-words-in-a-note)
+to distinguish personal details from software terms. For example, `Priya
+out for surgery until the deploy freeze ends` counts as health information.
+`Priya is refactoring the medical records importer` describes software.
+KITE checks values even inside code.
+
+A field over its limit causes an individual refusal. Other valid notes can
+still be stored. Over MCP, the SDK rejects the whole call if the arguments
+have the wrong shape. Errors identify fields and list positions without
+repeating the values.
+
+If KITE detects a secret, it can offer to store the value in the
+[system keychain](#keep-a-secret-in-the-system-keychain). In this example,
+the second note contains a secret in its source and the person declines.
 
 ```json
 {
   "stored": [{"index": 0, "id": "m20261205k3x9qaF1"}, {"index": 2, "id": "m20261205k3x9qaF1", "existing": true}],
-  "refused": [{"index": 1, "field": "source", "code": "secret", "rule": "kite.write.secret"}],
+  "refused": [{"index": 1, "field": "source", "code": "secret", "rule": "kite.write.secret", "notice": "KITE did not store a secret. The person can keep it in the system keychain with: kite secret add NAME"}],
   "forgot": [],
   "not_found": []
 }
 ```
 
-Indices start at zero. A memory refusal names only the index, deciding field,
+Indices start at zero. A memory refusal names the index, deciding field,
 code (`invalid`, `secret`, `never`, `forgotten` or `policy`) and rule.
+For a secret, the notice suggests `kite secret add NAME` or reports a
+format, length or keychain problem. It never repeats the value.
 A retry returns the existing id when the normalized text matches a live note
 by the same agent in the same project, scope and speaker, even if the note is held.
 An agent repeating a note it may read in full, with the same source and
 speaker, also gets that note's id back. For `everywhere` preferences that holds across
 projects. A note by someone else that it may not read in full never matches.
-Terminal writes are recorded separately each time.
+Session approval counts for duplicate and similarity checks. Terminal writes
+and separately approved [keychain offers](#keep-a-secret-in-the-system-keychain)
+each create their own notes.
 
 A newly stored note lists up to three `similar` notes the writer may read in
 full, newest first, when their text is nearly the same (the close-rewrite rule
 below), including notes stored earlier in the same call. The note is still
-stored. Replace or forget the older note if it is outdated. Both `replaces`
-and `forget` reach the bound project and `everywhere` notes, within the limits
-in [Forget and replace](#forget-and-replace). Other ids appear under
-`not_found`.
+stored. [Forget and replace](#forget-and-replace) applies to notes in the
+bound project and `everywhere` notes.
+
+The writer must be able to remove every replacement target. An id retried
+in the same batch is unavailable. KITE lists unavailable ids under `not_found`
+and refuses that draft under `kite.write.replaces` with field `replaces`.
+It leaves the targets in place and checks other drafts independently.
 
 ### Reading notes
 
@@ -253,30 +278,59 @@ notes as evidence. Each returned note gives its id, action and deciding rule.
 
 A shared or held note also carries `"speaker": "other"` when it records
 someone else's words or has no recorded speaker. `kite recall` marks such a
-note as someone else's words.
+note as someone else's words. The default policy ignores `speaker` because
+recordings can misidentify speakers. Your rules can still use it.
+
+An unresolved `ask` returns a card marked `"held": "ask"`. Only cards marked
+`"requestable": true` support [access requests](#grant-access-to-sensitive-notes).
+Cards from other projects and `everywhere` preferences always have
+`"requestable": false`. The `held` summary counts distinct ask cards in the
+reply, including those the agent cannot request. For two health cards,
+the summary can look like this.
+
+```json
+{"held":{"count":2,"classes":["health"],"how":"If needed, call request_access with only the ids marked requestable and a reason."}}
+```
+
+These reads never prompt you. If none of the cards can be requested here,
+the hint says so. A `summary` rule returns a card without the marker.
+A grant or request cannot override `summary` or `withhold`.
+
+When standard input and standard output are both terminals, `kite recall`,
+`kite overview` and `kite memory review` show held notes in full under
+`kite.read.person`. A withheld note stays hidden. If either stream is
+redirected, KITE applies the read rules for an agent named `cli` without
+using grants. These rules apply to JSON output too.
 
 Recall ranks visible fields by keyword relevance, with double weight for
 labels and the last committed note first on ties. Hidden words cannot produce
-a match. Overview counts notes by kind and shows the 20 most frequent topics
-of shared notes and the 20 most frequent classes of held notes. A read reply fits in 16,384
+a match. After approval you can still search by a class shown on the card,
+such as `health`. Overview counts notes by kind and shows the 20 most frequent
+topics of shared notes and the 20 most frequent classes of held notes.
+Each `overview` or `recall` reply fits in 16,384
 bytes of UTF-8, including totals. A row that would exceed the budget is
 skipped and counted under `omitted`.
 
 ## Check or change the policy
 
-The shipped `kite-default` profile refuses secrets. A password given in a
-sentence, such as `the wifi password is` and the value, is refused too, unless
-it is unquoted and is a plain word or more words follow it. It stores
-sensitive notes and holds their text when read, including notes about health
-and salary. It also holds the text of a note with speaker `other`: one that
-records someone else's words, or one with no recorded speaker. That holds for
-every reader, the agent that wrote the note included. The same read rules
-apply at the terminal. An `ask` rule returns a held note without prompting. To
-read notes with speaker `other` in full at the terminal yourself, add a read
-rule for the reader `user`:
+The `kite-default@0.2` profile keeps detected secrets out of notes.
+KITE checks [labels and values](../governance/README.md#value-secrets)
+together. For example, `pin: 4831` contains a secret, while `Pin the numpy
+version` does not. The checks also cover card numbers, wallet keys and
+seed phrases. They can miss passwords made of plain words.
+
+KITE stores sensitive notes such as health and salary information. Agents
+can read their own notes in the same project under `kite.read.own`. This
+requires origin `agent` and a matching writer. Other agents get a card
+unless you allow access. The `never` tier hides notes even from the writer.
+
+Overrides extending `kite-default@0.1` use 0.2. Your rules run after the
+`never` and forgotten-note checks and before the defaults. The defaults
+allow agents to read other people's words unless another rule limits
+access. To hold quotes, add this rule.
 
 ```json
-{"rules":{"read":[{"id":"me.read-quotes","if":{"agent":"user","speaker":"other"},"then":"share"}]}}
+{"rules":{"read":[{"id":"me.hold-quotes","if":{"speaker":"other"},"then":"summary"}]}}
 ```
 
 Put overrides in `$KITE_HOME/policy.json`. For example, to make mentions of a
@@ -288,7 +342,7 @@ project keyword ineligible for storage or disclosure:
 
 | Command | Use |
 | --- | --- |
-| `kite policy check` | Validate your file and list errors by JSON path. |
+| `kite policy check` | See which default your file extends or list errors by JSON path. |
 | `kite policy show` | Inspect the merged profile. |
 | `kite policy explain TEXT` | See the classes and rules for a note. Use `--agent NAME` to simulate that agent. |
 | `kite policy test` | Run the conformance cases against the shipped profile. Use `--cases DIR` for another case set. |
@@ -299,23 +353,148 @@ classes: salary (salary)
 tier: ask
 written by an agent: store (kite.write.default)
 written by you: store (kite.write.default)
-read in its project: summary (kite.read.sensitive)
-read from another project: summary (kite.read.sensitive)
+Simulating 'agent' without grants.
+read own note in this project: share (kite.read.own)
+read another agent's note in this project: summary (kite.read.sensitive)
+read own note from another project: summary (kite.read.sensitive)
+read another agent's note from another project: summary (kite.read.sensitive)
 ```
 
-Both `kite policy explain -` and `kite remember -` accept standard input.
-An unreadable or invalid policy stops recall and remember. Run `kite policy
+`kite policy explain` shows how the rules apply when the agent reads its own
+note or another agent's note. It ignores grants. Both `kite policy explain -`
+and `kite remember -` accept standard input.
+An unreadable or invalid policy stops `recall`, `request_access` and
+`remember`. Run `kite policy
 check`, fix the file and retry. The server checks it on every operation.
 Overview still reports the error count and forget still works. Rule order,
 recognition and overrides are described in the [policy specification](../governance/README.md).
+
+## Grant access to sensitive notes
+
+An agent can send eligible ids together in `request_access`. KITE checks
+each id against the current rules. It lists ineligible ids under
+`not_requestable` and asks once about the notes that need permission.
+The question names the agent, project, note count and classes. It labels
+the reason as the agent's words after removing control characters.
+
+| Your choice | What the agent gets |
+| --- | --- |
+| Allow for this session (`once`) | Read-only access under `kite.read.once` to all notes held for the approved classes in this project, including future notes. Access ends on disconnect. KITE saves no grant. |
+| Allow for six months (`always`) | A saved grant for the same scope under `kite.read.granted`. A read-only server omits this choice. |
+| Don't allow | No text. Until the server process ends, KITE skips questions for this agent and project if any deciding class overlaps the refusal. Declining or cancelling has the same effect. |
+
+If a hold has no deciding class, approval and refusal cover only the
+requested notes while the notes and rule stay unchanged. KITE offers no
+six-month grant for a batch containing such a hold.
+
+KITE returns already approved notes without asking. If a batch also needs
+new permission and you decline, the entire request returns `"granted": false`
+with no notes. Earlier approvals still apply on the next read.
+
+Concurrent requests for the same classes share one question. KITE checks
+the notes again before releasing them. A question shown locally without
+an answer closes on disconnect or after five minutes. KITE records the
+unanswered request and lets the agent ask again.
+
+If the client cannot ask, KITE returns no text. For holds with deciding
+classes it supplies a `kite grants add` command for you to run at a terminal.
+
+To manage grants from a project folder, use the commands below. Add
+`--project PATH` to `add` to select another project.
+
+```bash
+kite grants add --agent codex --class health --class salary
+kite grants
+kite grants revoke ID
+kite grants revoke --all
+```
+
+`kite grants` lists active grants and expiry dates. Adding or revoking
+requires a terminal for input and output. Use the printed id to revoke one
+grant. `--all` revokes grants across every project in this KITE folder.
+
+Each grant lasts 182 days. One grant for this agent and project must cover
+every class that caused the hold. For example, a note held for health and
+salary needs both in the same grant. Grants cannot release `everywhere`
+preferences, notes from another project or holds without a deciding class.
+KITE ignores expired grants and drops them on the next grant change.
+
+A damaged or unreadable `grants.json` gives no access. The file must fit in
+4 MiB and contain only valid grants. `kite grants` and `kite memory check`
+report problems.
+
+If `kite memory check` reports an interrupted change, retry with the same
+memory file. Affected grants give no access. Before the next change, KITE
+cancels an unfinished grant or completes the revocation and writes missing
+receipts. Bulk revocation stays in effect while receipts are pending.
+
+## Keep a secret in the system keychain
+
+KITE refuses the original text containing a secret. Over MCP, `remember`
+can ask once per batch whether to keep the values. The prompt shows the
+agent and kinds of secrets without displaying their values.
+
+With **Keep**, KITE stores each value in the system keychain, preserving
+line breaks. It generates a name from the agent, secret type and four
+hexadecimal digits. It substitutes `[secret NAME in the system keychain]`
+in the text or source. Redacted topics move into the text because topic
+labels cannot contain spaces.
+
+KITE screens the resulting note. On success it returns the placeholder
+under `stored` without a refusal for the original. Approving the same offer
+twice creates two keychain items and two notes with distinct ids.
+
+KITE refuses secrets if you decline or cancel, the client cannot ask, or
+the keychain is unavailable. Overlapping matches or more than three matches
+in a batch also prevent storage. Each repeated topic counts. KITE refuses
+any note that would retain a plain copy in its text, source, topics or
+replacement ids. Unrelated notes can still be stored.
+
+To keep a value out of the agent's conversation, enter it at a terminal.
+
+In a project folder, use a non-sensitive name. Start it with a letter or
+digit and use up to 96 ASCII letters, digits, dots, underscores or hyphens.
+
+```bash
+kite secret add staging --note "Used for release builds."
+kite secret list
+kite secret show staging
+kite secret remove staging
+```
+
+All four commands require a terminal for input and output. Enter the value
+at the hidden prompt. KITE uses `/usr/bin/security` on macOS and `secret-tool`
+on Linux. Other platforms lack a backend. The keychain service is `memoket-kite`.
+The account uses the resolved memory path as spelled on disk and the secret
+name. To find an item indexed with different capitalization, pass the original
+spelling to `--memory`.
+
+The project note reads “A secret named staging is kept in the system keychain.”
+Its source is `keychain:staging`. KITE appends the optional note and screens
+the placeholder like any other note. Keep secrets out of the name and the
+optional note. Agents can see the placeholder under the usual policy.
+Forgetting it leaves the keychain item in place. The list marks a missing
+placeholder. Use `show` to display a value and `remove` to delete the keychain
+item and any remaining placeholder. When several names share a note,
+removing one deletes the note and leaves the other keychain items in place.
+Remove a name before reusing it.
+
+If the keychain confirms that the item is absent, removal clears the local
+records. If the result is uncertain, the name stays on the list even if
+the placeholder is gone. Check the keychain and retry removal. If you
+verify that the item is absent, run `kite secret remove staging --confirm-missing`
+to clear the name and any remaining placeholder without changing the keychain.
 
 ## Forget and replace
 
 Run `kite forget ID --reason private` to remove a note and its unused sources
 and topics. You can forget any note of the bound project and any `everywhere`
-note. An agent can forget or replace only notes it wrote itself or may read in
-full, so a held note is yours to remove. KITE keeps a tombstone with the id,
-time, writer, reason and salted fingerprints of text and source. Agents cannot
+note. An agent can forget or replace notes it wrote or can read in full
+without session approval. For another writer's held note, it needs a saved
+grant. **Allow for this session** gives no permission to forget or replace.
+
+KITE keeps the id, time, writer, reason and salted fingerprints of the
+text and source in a tombstone. Agents cannot
 write the same text back in either field. Close rewrites are also blocked when
 at least three three-word runs (three-character runs in CJK text) match and
 cover at least 80% of the smaller fingerprint set. KITE does not detect
@@ -354,7 +533,7 @@ or when they have confirmed it is done or wrong.
 | Command | Use |
 | --- | --- |
 | `kite memory review` | List every due note with its reason and print `kite forget` commands, at most 100 ids each, for the due notes reachable from this folder. `--all-projects` widens the list. |
-| `kite memory check` | Check the file, its format, the salt, permissions and the receipt logs, and print the note count, file size and number of snapshots. Exit 1 when something needs action. Changes nothing. |
+| `kite memory check` | Check the file, its format, the salt, permissions, grants and the receipt logs, and print the note count, file size and number of snapshots. Exit 1 when something needs action. Changes nothing. |
 | `kite memory repair` | Restore a damaged or missing file from its newest good snapshot, and tidy the memory's folder. See [Snapshots and repair](#snapshots-and-repair). |
 | `kite memory export PATH` | Write the memory, its salt, its receipts and the policy file to one private file. `--jsonl` writes every note with its full text instead. See [Back up and move](#back-up-and-move). |
 | `kite memory import PATH` | Install an export. `--replace` replaces a memory that has notes and keeps it to go back to. `--accept-policy` installs an export made under other policy rules. |
@@ -378,8 +557,13 @@ TIME                  AGENT        CALL                   PROJECT       RESULT
 2026-12-05T08:15:02Z  claude-code  recall (all projects)  a1b2c3d4e5f6  2 shared, 1 held
 ```
 
-Receipts record ids, actions, rules and counts. Text, topics, sources, queries
-and paths stay out of the log. KITE flushes the receipt before returning data.
+Receipts record ids, actions, rules and counts, including requests that
+release no text. A read under `kite.read.granted` identifies the grant.
+Grant and revocation receipts include the agent, classes, project id,
+decision method and grant id when applicable. The `how` field distinguishes
+session approval (`once`), a saved grant from a prompt (`ask`) and a terminal
+grant (`cli`). Receipts omit text, topics, sources, queries, the agent's
+reason and paths. KITE flushes the receipt before returning data.
 If a write committed first and its receipt fails, the error says the memory
 was changed. The receipts command skips an incomplete final line and reports it.
 A receipt log that is a symbolic link, not a regular file or a file with a
@@ -399,6 +583,9 @@ starting with `~/`. The memory commands and `kite mcp` accept `--home DIR`,
 | Default path under `$KITE_HOME` | Contents |
 | --- | --- |
 | `policy.json` | Optional policy changes. |
+| `grants.json` | Access grants on this machine. |
+| `grants.json.kite/pending.json` | The grant change and receipt details while a write is in progress. |
+| `secrets.json` | Names, memory ids, placeholder ids and creation times. Values stay in the keychain. |
 | `memory/agents.xml` | Notes, sources, topics and tombstones. |
 | `memory/agents.xml.kite/` | Writer lock, fingerprint salt, `receipts.jsonl` with up to three rotated logs and their lock file, `snapshots/`, any damaged file kept by a repair, any memory replaced by an import and, while an import is cut short, its record `import.json`. |
 | `kite.json` | The path of the `kite` command, written by `kite setup` for the Console plugins. |
@@ -458,8 +645,8 @@ A write still succeeds when its snapshot cannot be kept, as on a full disk.
 next write keeps one.
 
 A memory file that cannot be read as a shared memory, such as one cut short
-or edited into invalid XML, stops `overview`, `recall`, `remember` and `forget`
-for every agent. So does a missing file while snapshots of it remain. KITE
+or edited into invalid XML, stops all five MCP tools for every agent.
+So does a missing file while snapshots of it remain. KITE
 never repairs it on its own. The error names the command:
 
 ```text
@@ -509,6 +696,16 @@ the import and changes nothing else. An import that kept nothing to go back
 to is ended instead, and the memory stays as it is.
 
 ### Back up and move
+
+Exports include receipts and placeholders. Grants, secret indexes and
+keychain values stay on the machine. Import leaves local permissions and
+keychain items intact. Grant access again on a new machine.
+
+Use `kite secret list` to find unindexed placeholder ids. If another KITE
+folder manages the item, use that folder. On a new machine, move notes
+with `kite memory move` first if the project path changed. In the placeholder's
+project, run `kite forget ID --reason private`, then `kite secret add NAME`
+and enter the value at the prompt.
 
 `kite memory export PATH` writes one gzip-compressed tar file, a single file
 that is easy to copy to another computer, written and read with Python's
@@ -617,14 +814,18 @@ import leaves the rules of the new folder as they are. Import compares the
 policy fingerprint in the manifest with the policy in effect in the new
 folder. When they differ, a note the old rules held could be shared under the
 new ones, so import says how the rules differ, such as other read rules or
-classes, and refuses before it changes anything. Add `--accept-policy` to read
-the notes under the new folder's rules: import then prints the difference
-before it installs anything, and `import.json` keeps that choice, so finishing
-an import cut short needs no second confirmation. To carry the old rules
-instead, extract them into an empty folder with `tar -xzf PATH policy.json`,
-check them with `kite policy check --home FOLDER`, read them with
-`kite policy show --home FOLDER`, copy the file into the new KITE folder and
-import again.
+classes, and refuses before it changes anything. Review the new folder's rules
+with `kite policy show --home FOLDER`. If you want agents to read the notes
+under those rules, add `--accept-policy`. Import prints the difference before
+it installs anything. `import.json` keeps that choice, so finishing an import
+cut short needs no second confirmation.
+
+Import suggests copying the exported `policy.json` only when applying it to
+the installed defaults reproduces the exported policy. In that case, extract
+it into an empty folder with `tar -xzf PATH policy.json`, check it with
+`kite policy check --home FOLDER` and review `kite policy show --home FOLDER`
+before copying it into the new KITE folder and importing again. When the
+defaults differ, copying the override alone cannot restore the old rules.
 
 To move to another computer, export on the old one, copy the file, install
 KITE and run `kite setup` on the new one, carry or review the policy as above,
@@ -648,7 +849,8 @@ on other systems.
 The commands that KITE prints for you to run are quoted for PowerShell on
 Windows and for a POSIX shell elsewhere.
 
-The memory file is plaintext under your user account. Any process running as you,
+Governance guards against accidental disclosure to agents through KITE's
+tools. The memory file is plaintext under your user account. Any process running as you,
 including an agent with shell access, can read or change it. KITE governs
 access through the memory tools. The host controls filesystem sandboxing.
 Recognition covers listed terms and formats.
@@ -690,9 +892,20 @@ folder is the shared one. For Claude Desktop, remove the skill in Customize >
 Skills. The plugins are removed with `claude plugin uninstall kite@memoket`
 and `codex plugin remove kite@memoket`.
 
-Disconnecting an agent keeps the data. To erase the shared memory for all hosts,
+Disconnecting an agent keeps the data. To discard grants and keychain items,
+run `kite grants revoke --all` and use `kite secret remove NAME` for each name
+before deleting the indexes and their lock files. To erase the shared memory for all hosts,
 remove its XML file and its matching `.kite` directory, including the salt and
 receipts. Remove `policy.json`, `kite.json`, `kite-memory.zip` and every
 `handoffs*.jsonl` file with `handoffs.jsonl.lock` separately if you also want
 to discard your rules, the plugins' link to `kite`, the packed skill and the
 handoff receipts.
+
+## Code layout
+
+`memoket_kite.agent` exposes the Python API. `memory.py` defines `AgentMemory`
+and `mcp.py` serves it over MCP.
+
+- `storage/` stores notes and receipts, checks integrity and repairs memory.
+- `access/` manages grants, secret names and offers to save secrets in the keychain.
+- `hosts/` resolves projects, configures agents and includes the skill that `kite setup` installs.

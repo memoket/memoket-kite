@@ -13,8 +13,8 @@ from pathlib import Path
 import pytest
 
 import memoket_kite
-from memoket_kite.agent import setup as host_setup
-from memoket_kite.agent.setup import SetupError, setup
+from memoket_kite.agent.hosts import setup as host_setup
+from memoket_kite.agent.hosts.setup import SetupError, setup
 from memoket_kite.errors import ConfigurationError
 
 KITE = Path("/opt/tools/kite-env/bin/kite")

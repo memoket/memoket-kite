@@ -6,6 +6,7 @@ on:
       - 'plugins/**'
       - 'governance/**'
       - 'tests/fixtures/**'
+      - 'tests/governance/fixtures/**'
       - '.agents/plugins/marketplace.json'
       - '.claude-plugin/marketplace.json'
       - '.github/ci/claude-plugin/**'

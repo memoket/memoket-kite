@@ -9,8 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from memoket_kite.agent.agents import AGENTS
-from memoket_kite.agent.fingerprint import is_reference
+from memoket_kite.agent.hosts.agents import AGENTS
 from memoket_kite.agent.mcp import SERVER_NAME
 from memoket_kite.agent.memory import (
     MAX_QUERY,
@@ -18,6 +17,7 @@ from memoket_kite.agent.memory import (
     TOTALS_LIMIT,
     NoteInput,
 )
+from memoket_kite.agent.storage.fingerprint import is_reference
 from memoket_kite.cli import main
 from memoket_kite.governance.conformance import generated_key
 
@@ -41,9 +41,11 @@ def test_the_guide_installs_and_removes_each_host(host, remove, variable, monkey
     for name in ("KITE_HOME", "KITE_MEMORY", variable):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(Path, "home", lambda: Path("/home/you"))
-    monkeypatch.setattr("memoket_kite.agent.agents.kite_executable", lambda: Path("/path/to/kite"))
+    monkeypatch.setattr(
+        "memoket_kite.agent.hosts.agents.kite_executable", lambda: Path("/path/to/kite")
+    )
     # The guide shows the bare command, as for a host found on PATH.
-    monkeypatch.setattr("memoket_kite.agent.agents.host_command", lambda machine, name: None)
+    monkeypatch.setattr("memoket_kite.agent.hosts.agents.host_command", lambda machine, name: None)
     monkeypatch.setattr(
         "subprocess.run", lambda *a, **kw: pytest.fail("--print ran a host command")
     )
@@ -56,7 +58,9 @@ def test_the_guide_shows_a_settings_file_agent(monkeypatch, capsys):
     for name in ("KITE_HOME", "KITE_MEMORY"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(Path, "home", lambda: Path("/home/you"))
-    monkeypatch.setattr("memoket_kite.agent.agents.kite_executable", lambda: Path("/path/to/kite"))
+    monkeypatch.setattr(
+        "memoket_kite.agent.hosts.agents.kite_executable", lambda: Path("/path/to/kite")
+    )
     assert main(["setup", "cursor", "--print"]) == 0
     assert capsys.readouterr().out.splitlines() == _shown("kite setup cursor --print")
 
@@ -179,7 +183,7 @@ def test_the_documented_api_examples_use_the_exported_interfaces(home, demo, mon
             assert re.search(rf"\b{name}\b", section), name
         example = section.split("```python\n", 1)[1].split("```", 1)[0]
         context = {}
-        exec(compile(example, "api.md", "exec"), context)
+        exec(compile(example, "<api.md>", "exec"), context)
         if module is agent:
             assert context["memory"].recall("Thursday")["notes"]
         else:

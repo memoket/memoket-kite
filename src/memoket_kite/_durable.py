@@ -1,7 +1,7 @@
 """Writer locks and durable replacement shared by KITE's two memory stores.
 
 The conversation memory (`memoket_kite.storage`) and the shared agent memory
-(`memoket_kite.agent.store`) keep a sidecar folder beside each memory file,
+(`memoket_kite.agent.storage.store`) keep a sidecar folder beside each memory file,
 named after the full filename plus `.kite`. It holds the writer lock and the
 staged copy of each write, so a writer that is killed leaves its copy there,
 where the next write removes it, rather than beside the user's file.

@@ -18,9 +18,8 @@ from functools import partial
 from pathlib import Path
 from typing import TextIO
 
-from memoket_kite.agent import configfile
-from memoket_kite.agent.mcp import INSTALL_HINT, SERVER_NAME
-from memoket_kite.agent.setup import (
+from memoket_kite.agent.hosts import configfile
+from memoket_kite.agent.hosts.setup import (
     EditedSkill,
     Runner,
     SetupError,
@@ -34,6 +33,7 @@ from memoket_kite.agent.setup import (
     setup,
     skill_text,
 )
+from memoket_kite.agent.mcp import INSTALL_HINT, SERVER_NAME
 from memoket_kite.governance.policy import kite_home
 from memoket_kite.handoff.server import APP_CODEX
 
@@ -830,11 +830,22 @@ def _mcp_missing() -> bool:
     These are the imports of `create_server`; an older SDK has `mcp.server` without them.
     """
     try:
+        import anyio  # noqa: F401
+        from mcp import MCPError  # noqa: F401
         from mcp.server import MCPServer  # noqa: F401
+        from mcp.server.elicitation import render_elicitation_schema  # noqa: F401
+        from mcp.server.mcpserver import Context  # noqa: F401
         from mcp.server.mcpserver.exceptions import ToolError  # noqa: F401
         from mcp.server.mcpserver.tools import Tool  # noqa: F401
-        from mcp.types import ToolAnnotations  # noqa: F401
-        from pydantic import BaseModel, ConfigDict, Field  # noqa: F401
+        from mcp.shared.exceptions import NoBackChannelError  # noqa: F401
+        from mcp.types import (  # noqa: F401
+            ElicitRequest,
+            ElicitRequestFormParams,
+            ElicitResult,
+            InputRequiredResult,
+            ToolAnnotations,
+        )
+        from pydantic import BaseModel, ConfigDict, Field, ValidationError  # noqa: F401
     except (ImportError, ValueError, RecursionError):
         return True
     return False

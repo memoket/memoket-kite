@@ -77,6 +77,26 @@ test('policy.json can remove a word from legacy rules and malformed legacy rules
   assert.deepEqual((await readPolicy(path, legacy)).errors, [])
 })
 
+test('the word limit includes legacy words after all edits are applied', async t => {
+  const { path, legacy } = await files(t)
+  await writeFile(legacy, JSON.stringify(legacyWords))
+  const original = (await readPolicy(path, legacy)).policy.classes.health.words
+  const added = Array.from({ length: 1000 - original.length }, (_, i) => `word${i}`)
+  const words = [...original, ...added, 'extra', '!extra']
+  const override = { extends: 'kite-default@0.1', classes: { health: { words } }, alerts: { send: 'high' } }
+  await writeFile(path, JSON.stringify(override))
+  const valid = await readPolicy(path, legacy)
+  assert.deepEqual(valid.errors, [])
+  assert.equal(valid.policy.classes.health.words.length, 1000)
+  assert.equal(valid.policy.alerts.send, 'high')
+  words.pop()
+  await writeFile(path, JSON.stringify(override))
+  const invalid = await readPolicy(path, legacy)
+  assert.deepEqual(invalid.errors, ['$.classes.health.words'])
+  assert.deepEqual(invalid.policy.classes.health.words, original)
+  assert.equal(invalid.policy.alerts.send, 'any')
+})
+
 for (const [name, word, valid] of [
   ['UTF-8', Buffer.from('café 账单'), true], ['Latin-1', Buffer.from([0xe9]), false],
   ['overlong UTF-8', Buffer.from([0xc0, 0xaf]), false], ['surrogate', Buffer.from([0xed, 0xa0, 0x80]), false],

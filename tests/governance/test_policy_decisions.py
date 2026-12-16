@@ -70,11 +70,23 @@ def test_default_reads_explain_held_text_even_when_crossing(place):
     request = Request("codex", crossing=True)
     assert DEFAULT.decide_read(note(place=place), request) == Decision("share", "kite.read.default")
     assert DEFAULT.decide_read(note("health", place=place), request) == Decision(
-        "summary", "kite.read.sensitive", decided_by=frozenset({"health"})
+        "summary", "kite.read.sensitive", asked=True, decided_by=frozenset({"health"})
     )
     assert DEFAULT.decide_read(note(speaker="other", place=place), request) == Decision(
-        "summary", "kite.read.others-words"
+        "share", "kite.read.default"
     )
+
+
+def test_secrets_and_explicit_rules_take_priority_over_author_access():
+    own = note("salary", "health", by="codex", speaker="other")
+    assert DEFAULT.decide_read(own, CODEX) == Decision("share", "kite.read.own")
+    assert DEFAULT.decide_read(own, Request("cursor")) == Decision(
+        "summary", "kite.read.sensitive", asked=True, decided_by=frozenset({"salary", "health"})
+    )
+    assert DEFAULT.decide_read(note("secret", by="codex"), CODEX).action == "withhold"
+    rule = {"id": "mine.quotes", "if": {"speaker": "other"}, "then": "summary"}
+    policy = merged({"extends": "kite-default@0.1", "rules": {"read": [rule]}})
+    assert policy.decide_read(own, CODEX) == Decision("summary", "mine.quotes")
 
 
 def test_a_never_note_is_refused_and_withheld_whatever_the_persons_rules_say():
@@ -170,7 +182,6 @@ def test_nothing_decided_a_note_that_is_stored_or_shared():
         {"rules": {"read": [{"id": "mine.health", "if": {"class": "health"}, "then": "share"}]}}
     )
     assert shared.decide_read(note("health"), CODEX).decided_by == frozenset()
-    # A held read about who said the note is decided by nothing in its words.
     assert DEFAULT.decide_read(note(speaker="other"), CODEX).decided_by == frozenset()
 
 

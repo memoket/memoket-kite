@@ -31,7 +31,7 @@ data = resources.files("memoket_kite.governance") / "data"
 for name in ("policy.schema.json", "default-policy.json",
              "cases/decisions.json", "cases/recognition.json", "cases/policies.json"):
     assert (data / name).is_file(), name
-assert (resources.files("memoket_kite.agent") / "skill" / "SKILL.md").is_file()
+assert (resources.files("memoket_kite.agent.hosts") / "skill" / "SKILL.md").is_file()
 PY
 python -m pip check
 kite policy test

@@ -12,7 +12,7 @@ import pytest
 
 from memoket_kite import StorageError
 from memoket_kite import _durable as durable
-from memoket_kite.agent import receipts as receipts_module
+from memoket_kite.agent.storage import receipts as receipts_module
 
 LINKS = pytest.mark.skipif(sys.platform == "win32", reason="symbolic and hard links")
 

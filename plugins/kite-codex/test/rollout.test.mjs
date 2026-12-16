@@ -147,23 +147,33 @@ function mcpCall(id, server, tool, args, result, appName) {
     result: { content: [{ type: 'text', text }], structuredContent: { result: text } } })
 }
 
-test('shared recall shows the author and tags held notes without counting them as high risk', async t => {
+test('shared recall shows the author and keeps a note tagged Held until access is granted', async t => {
   const { audit } = await setup(t)
   const notes = [
-    { id: 'm1', kind: 'decision', text: 'Hang the lanterns on the east pier.', by: 'claude-code', action: 'share', rule: 'kite.read.default' },
-    { id: 'm2', kind: 'fact', classes: ['health'], by: 'codex', action: 'summary', rule: 'kite.read.sensitive' },
+    { id: 'm1', kind: 'decision', text: 'Hang the lanterns on the east pier.', by: 'codex', action: 'share', rule: 'kite.read.default' },
+    { id: 'm2', kind: 'fact', classes: ['health'], by: 'claude-code', action: 'summary', rule: 'kite.read.sensitive', held: 'ask', requestable: true },
   ]
-  await audit.line(mcpCall('recall', 'kite_memory', 'recall', { query: 'lanterns' }, { notes }))
+  const held = { count: 1, classes: ['health'], how: 'If needed, call request_access with only the ids marked requestable and a reason.' }
+  await audit.line(mcpCall('recall', 'kite_memory', 'recall', { query: 'lanterns' }, { notes, held }))
   await audit.line(mcpCall('hosted', 'codex_apps', 'kite_memory_recall', { query: 'lanterns' }, { notes: [{ ...notes[0], id: 'hosted-note' }] }, 'Kite Memory'))
   const shared = items(audit).filter(item => item.source === 'shared')
   assert.deepEqual(shared.map(item => [item.ref, item.depth, item.origin?.label]).sort(), [
-    ['m1', 'full', 'by Claude Code'], ['m2', 'subject', 'by Codex'],
+    ['m1', 'full', 'by Codex'], ['m2', 'subject', 'by Claude Code'],
   ])
   const model = paneModel(view(audit))
   assert.deepEqual(model.groups.find(group => group.source === 'shared').lines.map(line => [line.name, line.level, line.tag]).sort(), [
     ['Hang the lanterns on the east pier.', 'ordinary', undefined], ['Health fact', 'ordinary', { word: 'Held', isHeld: true }],
   ])
   assert.equal(model.stats.high, 0)
+
+  const reason = 'Check availability'
+  await audit.line(mcpCall('invalid', 'kite_memory', 'request_access', { ids: ['m1'], reason }, { granted: false }))
+  assert.deepEqual(items(audit).filter(item => item.source === 'shared'), shared)
+  const text = 'The dentist moved the visit to Friday.'
+  const released = { id: 'm2', kind: 'fact', text, by: 'claude-code', action: 'share', rule: 'kite.read.granted' }
+  await audit.line(mcpCall('allow', 'kite_memory', 'request_access', { ids: ['m2'], reason }, { granted: true, notes: [released] }))
+  assert.deepEqual(items(audit).filter(item => item.ref === 'm2').map(item => [item.title, item.depth, item.level]),
+    [[text, 'full', 'high']])
 })
 
 test('a remember adds a destination only when this call stored the note', async t => {

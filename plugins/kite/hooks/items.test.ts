@@ -1455,7 +1455,7 @@ const wholeNote = {
 }
 const heldNote = {
   id: 'n2', kind: 'fact', classes: ['health'], project: 'orchard', by: 'claude-code', at: '2025-02-06T09:00:00Z',
-  action: 'summary', rule: 'kite.read.sensitive',
+  action: 'summary', rule: 'kite.read.sensitive', held: 'ask', requestable: true,
 }
 const viaSdk = (answer: object) => ({ result: JSON.stringify(answer) })
 
@@ -1467,6 +1467,7 @@ async function take(tool: string, input: Call['input'], result: object, isError 
 for (const [name, action, ruleId, input, reach] of [
   ['recall', 'connector', 'connector.other', { query: 'lantern' }, { source: 'shared', query: 'lantern' }],
   ['overview', 'connector', 'connector.other', {}, { source: 'shared' }],
+  ['request_access', 'connector', 'connector.other', { ids: ['n2'], reason: 'Check availability' }, { source: 'shared' }],
   ['remember', 'write', 'connector.write', { notes: [wholeNote] }, undefined],
   ['forget', 'write', 'connector.write', { ids: ['n1'] }, undefined],
 ] as const) {
@@ -1491,7 +1492,10 @@ test('lookalike names and hosted connectors do not read or carry shared memory',
 
 for (const name of ['recall', 'overview']) {
   test(`${name} shows whole notes and held summaries with their writer, project and detail`, async () => {
-    const response = { notes: [wholeNote, heldNote] }
+    const response = {
+      notes: [wholeNote, heldNote],
+      held: { count: 1, classes: ['health'], how: 'If needed, call request_access with only the ids marked requestable and a reason.' },
+    }
     const answer = name === 'overview' ? viaSdk(response) : response
     const items = await itemsOf(SHARED + name, {}, answer)
     expect(items).toHaveLength(2)
@@ -1512,6 +1516,17 @@ for (const name of ['recall', 'overview']) {
     expect(held.fields.some(field => field.name === 'text')).toBe(false)
   })
 }
+
+test('request_access shows only the notes released by the person', async () => {
+  const tool = SHARED + 'request_access'
+  const input = { ids: ['n2'], reason: 'Check availability' }
+  expect(await itemsOf(tool, input, { granted: false })).toEqual([])
+  const note = { ...wholeNote, id: 'n2', text: 'Dr Chen moved the follow-up to Friday.', rule: 'kite.read.once' }
+  const answer = viaSdk({ granted: true, notes: [note] })
+  const item = only(await itemsOf(tool, input, answer))
+  expect(item).toMatchObject({ source: 'shared', depth: 'full', ref: 'n2', level: 'high', reason: 'health' })
+  expect(itemDetail(item, JSON.stringify(answer)).caption).toBe('Whole note')
+})
 
 test('an overview\'s notes due for review are listed and judged like its newest notes, each note once, with their detail', async () => {
   const due = { ...wholeNote, id: 'n0', text: 'Dr Chen moved the follow-up to Friday.', at: '2024-11-02T08:00:00Z' }

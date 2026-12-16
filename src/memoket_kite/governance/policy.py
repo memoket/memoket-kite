@@ -8,14 +8,20 @@ import json
 import os
 import stat
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from importlib import resources
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any, BinaryIO
 
 from memoket_kite.errors import ConfigurationError
-from memoket_kite.governance.validate import TIERS, PolicyError, check_override, check_profile
+from memoket_kite.governance.validate import (
+    TIERS,
+    PolicyError,
+    check_override,
+    check_profile,
+    edited,
+)
 
 
 def strictest_tier(tiers: Iterable[str], default: str) -> str:
@@ -25,13 +31,42 @@ def strictest_tier(tiers: Iterable[str], default: str) -> str:
 
 @dataclass(frozen=True)
 class PolicyClass:
-    """One class of sensitive text: its tier, whether the Console alerts on it, and its words."""
+    """In notes, `context` applies to all tiers except `never`."""
 
     tier: str
     alert: bool = False
     talk_only: bool = False
     words: tuple[str, ...] = ()
     exceptions: tuple[str, ...] = ()
+    context: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class NoteCues:
+    """Profile terms that help distinguish personal details from software references."""
+
+    personal: tuple[str, ...] = ()
+    possessive: tuple[str, ...] = ()
+    software: tuple[str, ...] = ()
+    exceptions: tuple[str, ...] = ()
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> NoteCues:
+        return cls(
+            personal=tuple(data.get("personal", ())),
+            possessive=tuple(data.get("possessive", ())),
+            software=tuple(data.get("software", ())),
+            exceptions=tuple(data.get("except", ())),
+        )
+
+    def as_dict(self) -> dict[str, list[str]]:
+        lists = {
+            "personal": self.personal,
+            "possessive": self.possessive,
+            "software": self.software,
+            "except": self.exceptions,
+        }
+        return {name: list(terms) for name, terms in lists.items() if terms}
 
 
 @dataclass(frozen=True)
@@ -59,6 +94,7 @@ class NoteFacts:
     origin: str
     trust: str
     forgotten: bool = False
+    by: str | None = None
 
 
 @dataclass(frozen=True)
@@ -103,6 +139,9 @@ class Policy:
     write_rules: tuple[Rule, ...]
     trusted: tuple[str, ...] = ()
     send_alert: str = "any"
+    cues: NoteCues = NoteCues()
+    # The declared version affects migration warnings only.
+    declared_base: str | None = field(default=None, compare=False, repr=False)
 
     def tier_of(self, classes: Iterable[str], place: str) -> str:
         """The strictest tier of `classes`; with none, task for a project note, open otherwise."""
@@ -124,7 +163,11 @@ class Policy:
         tier = self.tier_of(note.classes, note.place)
         if tier == "never":
             return Decision("withhold", "kite.read.never", decided_by=self._at_tier(note, tier))
-        facts = _facts(note, tier, request.agent) | {"crossing": frozenset((request.crossing,))}
+        own = note.origin == "agent" and note.by == request.agent
+        facts = _facts(note, tier, request.agent) | {
+            "crossing": frozenset((request.crossing,)),
+            "own": frozenset((own,)),
+        }
         return self._first_match(self.read_rules, facts, note, tier)
 
     def _first_match(
@@ -166,20 +209,26 @@ class Policy:
                 entry["talkOnly"] = True
             if name != "secret":
                 entry["words"] = list(policy_class.words)
+            if policy_class.context:
+                entry["context"] = list(policy_class.context)
             if policy_class.exceptions:
                 entry["except"] = list(policy_class.exceptions)
             classes[name] = entry
-        return {
+        shown: dict[str, Any] = {
             "profile": self.profile,
             "version": self.version,
             "classes": classes,
-            "rules": {
-                "read": [_rule_dict(rule) for rule in self.read_rules],
-                "write": [_rule_dict(rule) for rule in self.write_rules],
-            },
-            "places": {"trusted": list(self.trusted)},
-            "alerts": {"send": self.send_alert},
         }
+        cues = self.cues.as_dict()
+        if cues:
+            shown["cues"] = cues
+        shown["rules"] = {
+            "read": [_rule_dict(rule) for rule in self.read_rules],
+            "write": [_rule_dict(rule) for rule in self.write_rules],
+        }
+        shown["places"] = {"trusted": list(self.trusted)}
+        shown["alerts"] = {"send": self.send_alert}
+        return shown
 
 
 def _facts(note: NoteFacts, tier: str, agent: str) -> dict[str, frozenset[Any]]:
@@ -213,20 +262,9 @@ def _rule_dict(rule: Rule) -> dict[str, Any]:
     return out
 
 
-def _edit(entries: tuple[str, ...], edits: Iterable[str]) -> tuple[str, ...]:
-    """Apply edits in order: `!x` removes every entry equal to `x`; others are appended once."""
-    entries_by_name = dict.fromkeys(entries)
-    for edit in edits:
-        if edit.startswith("!"):
-            entries_by_name.pop(edit[1:], None)
-        else:
-            entries_by_name[edit] = None
-    return tuple(entries_by_name)
-
-
 @functools.lru_cache(maxsize=1)
 def default_policy() -> Policy:
-    """The packaged `kite-default` profile, version 0.1."""
+    """The packaged `kite-default` profile, version 0.2."""
     data = json.loads(
         (resources.files(__package__) / "data" / "default-policy.json").read_text(encoding="utf-8")
     )
@@ -258,17 +296,20 @@ def _merge(base: Policy, data: Mapping[str, Any]) -> Policy:
             tier=change.get("tier", previous.tier),
             alert=change.get("alert", previous.alert),
             talk_only=change.get("talkOnly", previous.talk_only),
-            words=_edit(previous.words, change.get("words", ())),
-            exceptions=_edit(previous.exceptions, change.get("except", ())),
+            words=edited(previous.words, change.get("words", ())),
+            exceptions=edited(previous.exceptions, change.get("except", ())),
+            context=edited(previous.context, change.get("context", ())),
         )
     rules = data.get("rules", {})
     return replace(
         base,
+        declared_base=data.get("extends"),
         classes=MappingProxyType(classes),
         read_rules=tuple(_rule(rule) for rule in rules.get("read", ())) + base.read_rules,
         write_rules=tuple(_rule(rule) for rule in rules.get("write", ())) + base.write_rules,
-        trusted=_edit(base.trusted, data.get("places", {}).get("trusted", ())),
+        trusted=edited(base.trusted, data.get("places", {}).get("trusted", ())),
         send_alert=data.get("alerts", {}).get("send", base.send_alert),
+        cues=NoteCues.from_dict(data["cues"]) if "cues" in data else base.cues,
     )
 
 
@@ -363,12 +404,23 @@ def _open_regular(path: Path) -> tuple[BinaryIO, os.stat_result]:
         raise
 
 
+def _not_json(constant: str) -> None:
+    raise ValueError(f"{constant} is not a JSON number")
+
+
+def _integer(digits: str) -> int | float:
+    """Use a JavaScript number for long inputs that can exceed Python's integer limit."""
+    return int(digits) if len(digits) <= 4000 else float(digits)
+
+
 def _parsed(data: bytes) -> tuple[Policy, tuple[PolicyError, ...]]:
     try:
-        parsed = json.loads(data.decode("utf-8"))
+        parsed = json.loads(data.decode("utf-8"), parse_constant=_not_json, parse_int=_integer)
     except UnicodeDecodeError:
         return default_policy(), (PolicyError("$", "is not UTF-8 text"),)
     except json.JSONDecodeError as error:
         where = f"line {error.lineno} column {error.colno}"
         return default_policy(), (PolicyError("$", f"is not valid JSON: {error.msg} at {where}"),)
+    except ValueError as error:
+        return default_policy(), (PolicyError("$", f"is not valid JSON: {error}"),)
     return policy_from_override(parsed)

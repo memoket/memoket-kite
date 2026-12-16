@@ -68,10 +68,10 @@ test('a rule id is used once across both lists: the later use, in file order, is
   expect(loadPolicy(DEFAULT_POLICY, undefined, { rules }).errors).toEqual(['$.rules.read[0].id'])
 })
 
-test('class settings replace, words and exceptions are edited in order, and a new class takes its defaults', () => {
+test('class overrides apply word, context and exception edits in order', () => {
   const policy = merged({
     classes: {
-      money: { alert: true, words: ['escrow', '!rent', 'invoice'] },
+      money: { alert: true, words: ['escrow', '!rent', 'invoice'], context: ['!bank', 'escrow'] },
       family: { except: ['!kid-friendly', 'family-friendly'] },
       personal: { talkOnly: false },
       bluebird: { tier: 'never', words: ['bluebird'] },
@@ -83,9 +83,12 @@ test('class settings replace, words and exceptions are edited in order, and a ne
   expect(money.words).toContain('escrow')
   expect(money.words).not.toContain('rent')
   expect(money.words!.filter(word => word === 'invoice')).toHaveLength(1)
+  expect(money.context).not.toContain('bank')
+  expect(money.context?.at(-1)).toBe('escrow')
   expect(policy.classes.family!.except).toEqual(['孩子王', 'family-friendly'])
   expect(policy.classes.personal!.talkOnly).toBe(false)
-  expect(policy.classes.bluebird).toEqual({ tier: 'never', alert: false, talkOnly: false, words: ['bluebird'], except: [] })
+  expect(policy.classes.bluebird).toEqual({ tier: 'never', alert: false, talkOnly: false, words: ['bluebird'], context: [], except: [] })
+  expect(policy.cues).toBe(DEFAULT_POLICY.cues)
   expect(DEFAULT_POLICY.classes.money.words).toContain('rent')
 })
 
@@ -97,6 +100,21 @@ test("the person's rules run before the profile's, trusted places are appended a
   expect(policy.rules.write).toEqual(DEFAULT_POLICY.rules.write)
   expect(policy.places.trusted).toEqual(['*.example.com'])
   expect(policy.alerts.send).toBe('private')
+})
+
+test('both override versions put user rules before the default read rules', () => {
+  const mine = { id: 'hold-quotes', if: { speaker: 'other' }, then: 'summary' }
+  for (const version of ['0.1', '0.2']) {
+    const policy = merged({ extends: `kite-default@${version}`, rules: { read: [mine] } })
+    expect(policy.version).toBe('0.2')
+    expect(policy.rules.read).toEqual([
+      mine,
+      { id: 'kite.read.never', if: { tier: 'never' }, then: 'withhold' },
+      { id: 'kite.read.own', if: { own: true, place: 'same-project' }, then: 'share' },
+      { id: 'kite.read.sensitive', if: { tier: 'ask' }, then: 'ask' },
+      { id: 'kite.read.default', then: 'share' },
+    ])
+  }
 })
 
 test("an older rules.json's word lists come between the default profile and policy.json", () => {

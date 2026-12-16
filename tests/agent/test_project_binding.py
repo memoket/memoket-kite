@@ -12,7 +12,7 @@ import pytest
 
 from memoket_kite import ConfigurationError
 from memoket_kite.agent import PERSON, Caller, open_memory
-from memoket_kite.agent.project import Project, find_project
+from memoket_kite.agent.hosts.project import Project, find_project
 
 
 @pytest.fixture

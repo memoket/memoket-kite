@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from memoket_kite.agent import AgentMemory, Caller
-from memoket_kite.agent.project import Project
+from memoket_kite.agent.hosts.project import Project
 
 
 @pytest.fixture

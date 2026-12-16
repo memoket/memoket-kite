@@ -145,7 +145,7 @@ memory.recall("release day")
 ```
 
 `open_memory(caller, *, memory=None, home=None, project=None, project_env=None,
-no_project=False)` returns an `AgentMemory` for one caller. It selects the project
+no_project=False, interactive=False)` returns an `AgentMemory` for one caller. It selects the project
 folder from `project`, then the variable named by `project_env`, then the current
 working directory; an empty or unexpanded `${...}` value is skipped. With
 `no_project=True` nothing is bound, and only preferences saved for every project apply. The XML location defaults to `$KITE_MEMORY` or
@@ -153,24 +153,31 @@ working directory; an empty or unexpanded `${...}` value is skipped. With
 Use `path` and `receipts_path` on the returned memory to find both files.
 
 - `Caller.agent(name)` uses an agent identity. `PERSON` uses the identity of the terminal user.
+  For `PERSON`, the CLI sets `interactive=True` when both input and output
+  are terminals. This lets `recall`, `overview` and `review` show held notes
+  under `kite.read.person`. Otherwise, reads use `cli` without grants.
+  `AgentMemory` trusts this flag and ignores it for agent callers.
 - Pass a sequence of 1 to 20 `NoteInput` objects to `remember(notes)`. Each stores one idea.
   Optional fields are `kind`, `topics`, `source`, `scope`, `speaker` and `replaces`.
 - `overview()`, `recall(query, *, all_projects=False, limit=8)`, `remember(notes)` and
   `forget(ids, *, reason="unspecified")` return the dictionaries in the
   [tool guide](agent-memory.md#the-four-tools). A note that exceeds its limits receives an
-  individual refusal with code `invalid`.
+  individual refusal with code `invalid`. Secret refusals include a `notice` pointing
+  the owner to [`kite secret add`](agent-memory.md#keep-a-secret-in-the-system-keychain).
+  The memory stores only a screened placeholder for a keychain item.
 - `review(*, all_projects=False)` lists notes due for review, `projects()` lists the
   projects that have notes, and `move_project(project_id)` moves a project's notes to the
   bound project. See [Keep the memory healthy](agent-memory.md#keep-the-memory-healthy).
-  `memoket_kite.agent.health.check_memory(memory=None, home=None)` returns the report
+  `memoket_kite.agent.check_memory(memory=None, home=None)` returns the report
   of `kite memory check` without changing anything.
-  `memoket_kite.agent.recovery.repair_memory(memory=None, home=None, *,
+  `memoket_kite.agent.repair_memory(memory=None, home=None, *,
   drop_fingerprints=False)` runs `kite memory repair` and returns what it restored and
   tidied. See [Snapshots and repair](agent-memory.md#snapshots-and-repair).
+  The CLI uses three internal functions in `memoket_kite.agent.storage.recovery`
+  for `kite memory export` and `kite memory import`. They are
   `export_memory(target, memory=None, home=None)`, `export_notes(target, memory=None,
   home=None)` and `import_memory(source, memory=None, home=None, *, replace=False,
-  accept_policy=False, warn=None)` in the same module run `kite memory export` and
-  `kite memory import`. `warn`, when given, is called with the policy difference that
+  accept_policy=False, warn=None)`. `warn`, when given, is called with the policy difference that
   `accept_policy` accepts, before anything is installed. See
   [Back up and move](agent-memory.md#back-up-and-move).
 - `NoteError` reports invalid call arguments or a missing project for a project write.
@@ -202,11 +209,32 @@ decision = policy.decide_read(note, Request("codex"))
 
 - `load_policy(home=None)` returns a `Policy` and a tuple of `PolicyError` objects.
   Each error has a JSON `path` and a `message`. A missing override selects the shipped
-  profile. An invalid override returns that profile with errors. Check them before using it.
+  `kite-default@0.2` profile. Overrides extending `kite-default@0.1` also use
+  0.2. KITE checks invariants, then your rules, then defaults. An invalid
+  override returns the shipped profile with errors. Check them before use.
 - `recognize(text, policy, mode="content", talk=False)` returns a `Recognition` with
   `classes` and `matched` terms. Use `mode="note"` for note text, `"label"` for
   titles and `"content"` for longer text. Set `talk=True` for dialogue.
+  In note mode, [context words](../governance/README.md#context-words-in-a-note)
+  such as `invoice` can indicate sensitive data. KITE considers values,
+  personal cues, names and nearby software terms.
 - `Policy.decide_read(note, request)` and `Policy.decide_write(note, request)` take
   `NoteFacts` and a `Request`. Use `Request(agent, crossing=True)` for a read across
   all projects. The returned `Decision` names the `action` and `rule`. A held note
   has action `summary`. Its `asked` flag is true if an `ask` rule produced that action.
+  Pass the writer as `NoteFacts(..., by="codex")`. The `own` condition requires
+  origin `agent` and a writer matching the requester. The default shares an
+  agent's own notes in the same project and ignores `speaker`.
+- `Policy.decide_read` evaluates rules alone. For an `ask`, `AgentMemory` checks
+  [access grants](agent-memory.md#grant-access-to-sensitive-notes). One live
+  grant for the agent and project must cover every class in `Decision.decided_by`.
+  KITE records the grant id and `kite.read.granted` on disclosure.
+  An unresolved `ask` marks the card with `"held": "ask"`. An explicit `summary`
+  leaves the card unmarked.
+  Only cards with `"requestable": true` qualify for MCP access requests.
+- **Allow for this session** (`kite.read.once`) gives the agent read-only access
+  to the approved classes in this project until disconnect. With no deciding
+  class, it covers only the requested notes. Duplicate and similarity checks
+  use this permission. Forgetting and replacing require separate authority.
+  Session approval saves no grant.
+  Grants last 182 days and stay on the local machine across exports and imports.

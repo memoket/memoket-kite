@@ -10,12 +10,13 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from memoket_kite import StorageError
-from memoket_kite.agent import PERSON, AgentMemory, Caller, NoteError, NoteInput
-from memoket_kite.agent import receipts as receipts_module
-from memoket_kite.agent.health import check_memory
+from memoket_kite.agent import PERSON, AgentMemory, Caller, NoteError, NoteInput, check_memory
 from memoket_kite.agent.memory import REVIEW_SHOWN
-from memoket_kite.agent.receipts import Receipt
-from memoket_kite.agent.store import FORMAT
+from memoket_kite.agent.storage import receipts as receipts_module
+from memoket_kite.agent.storage.receipts import Receipt
+from memoket_kite.agent.storage.store import FORMAT
+
+from .helpers import hold_health_notes
 
 
 class Clock:
@@ -404,12 +405,12 @@ def test_a_long_running_memory_forgets_cached_details_of_forgotten_notes(memory_
 
 def test_a_hand_edited_note_is_judged_on_its_new_text(memory_as, memory_file):
     memory = memory_as()
-    _one(memory.remember([NoteInput("Beacon uses port 7070.")]))
+    _one(memory_as("claude-code").remember([NoteInput("Beacon uses port 7070.")]))
     assert memory.recall("beacon")["notes"][0]["action"] == "share"
     text = memory_file.read_text("utf-8").replace("Beacon uses port 7070.", "My salary is 99000.")
     memory_file.write_text(text, "utf-8")
     (row,) = memory.recall("salary")["notes"]
-    assert row["action"] == "summary" and "text" not in row
+    assert row["action"] == "summary" and row["held"] == "ask" and "text" not in row
 
 
 def test_similar_notes_named_in_a_write_are_recorded_in_its_receipt(memory_as):
@@ -473,10 +474,12 @@ def test_an_agent_cannot_forget_a_note_it_may_not_read(memory_as):
     assert memory_as(caller=PERSON).forget([note], reason="wrong")["forgot"] == [note]
 
 
-def test_an_agent_can_forget_its_own_held_note(memory_as):
+def test_an_agent_can_forget_its_own_held_note(memory_as, write_policy):
+    hold_health_notes(write_policy)
     held = "My dentist moved the checkup to Friday afternoon at the clinic."
     memory = memory_as("codex")
     note = _one(memory.remember([NoteInput(held)]))["id"]
+    assert memory.overview()["notes"][0]["action"] == "summary"
     assert memory.forget([note], reason="private")["forgot"] == [note]
 
 
@@ -501,7 +504,7 @@ def test_review_receipts_count_withheld_notes_like_other_reads(memory_as, write_
 
 def test_a_relative_kite_memory_is_refused(monkeypatch, tmp_path):
     from memoket_kite import ConfigurationError
-    from memoket_kite.agent.store import memory_location
+    from memoket_kite.agent.storage.store import memory_location
 
     monkeypatch.setenv("KITE_MEMORY", "mem/agents.xml")
     with pytest.raises(ConfigurationError, match="relative"):
@@ -617,7 +620,8 @@ def test_editing_a_note_by_hand_drops_its_earlier_search_words(memory_as, memory
     assert len([key for key in memory._bags if key[0] == note]) == 1
 
 
-def test_a_held_note_in_the_same_write_is_not_named_as_similar(memory_as):
+def test_a_held_note_in_the_same_write_is_not_named_as_similar(memory_as, write_policy):
+    hold_health_notes(write_policy)
     held = "My dentist moved the checkup to Friday afternoon at the clinic downtown"
     first, second = memory_as().remember([NoteInput(held + "."), NoteInput(held + " now.")])[
         "stored"

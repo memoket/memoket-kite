@@ -16,6 +16,8 @@ _SPACE_SET = (
     + "\u2028\u2029\u202f\u205f\u3000\ufeff"
 )
 
+SPACE_SET = frozenset(_SPACE_SET)
+
 
 def utf16_view(text: str) -> str:
     """Represent every UTF-16 unit as one Python character so regexes and slices count units."""
