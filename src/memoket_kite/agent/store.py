@@ -11,14 +11,24 @@ import hashlib
 import os
 import re
 import secrets
-import sys
-import tempfile
 import xml.etree.ElementTree as ET
 from collections.abc import Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
+from memoket_kite._durable import (
+    FolderNotFlushed,
+    change_mode,
+    check_target,
+    exclusive_lock,
+    fsync_directory,
+    open_regular,
+    private_directory,
+    remove_staged,
+    replace_durably,
+    sidecar_folder,
+)
 from memoket_kite.agent.fingerprint import VERSION, Fingerprint, note_fingerprints, same_text
 from memoket_kite.agent.project import Project
 from memoket_kite.core.algebra import Store
@@ -39,7 +49,6 @@ KITE_KINDS = {
 }
 
 SALT_BYTES = 32
-STAGING = "staging-"
 
 _NOT_XML = re.compile("[^\t\n\x20-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
 _ID_LETTERS = "abcdefghijklmnopqrstuvwxyz0123456789"
@@ -136,7 +145,7 @@ class MemoryFile:
 
     def __init__(self, path: str | os.PathLike[str], *, own_folder: bool = False) -> None:
         self.path = Path(path).expanduser().absolute()
-        self.sidecar = self.path.with_name(f"{self.path.name}.kite")
+        self.sidecar = sidecar_folder(self.path)
         self.own_folder = own_folder
         self._stamp: tuple[int, int, int] | None = None
         self._snapshot = Snapshot()
@@ -168,46 +177,76 @@ class MemoryFile:
         """Repair managed directory permissions before taking the shared writer lock."""
         try:
             if self.own_folder:
-                private_directory(self.path.parent)
+                private_directory(self.path.parent, follow=True)
             private_directory(self.sidecar)
         except OSError as error:
             raise StorageError(f"cannot prepare the folder {self.sidecar}: {error}") from error
         path = self.sidecar / "lock"
-        try:
-            descriptor = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
-        except OSError as error:
-            raise StorageError(f"cannot open the memory lock {path}: {error}") from error
-        with os.fdopen(descriptor, "r+b") as lock:
+        with ExitStack() as held:
             try:
-                os.chmod(path, 0o600)
-                _set_lock(lock.fileno(), acquire=True)
+                held.enter_context(exclusive_lock(path))
             except OSError as error:
                 raise StorageError(f"could not lock the memory ({path}): {error}") from error
-            try:
-                yield
-            finally:
-                _set_lock(lock.fileno(), acquire=False)
+            yield
 
     @contextmanager
     def edit(self) -> Iterator[Edit]:
-        """Keep the lock through the commit and its receipt, even on a deduplicated write."""
+        """Keep the lock through the commit and its receipt, even on a deduplicated write.
+
+        A memory file that is a link, not a regular file, or not a shared
+        agent memory this version can write is refused before any folder is
+        made or changed, any leftover removed or any salt made, and so on an
+        edit that changes nothing too. Under the lock the file is read and
+        made private through one descriptor that does not follow a link, so a
+        link put in its place cannot pass the change on.
+        """
+        self._check_writable()
         with self.locked():
-            for stale in self.sidecar.glob(f"{STAGING}*"):
-                stale.unlink(missing_ok=True)  # left by a writer that was killed
-            try:
-                data = self.path.read_bytes()
-            except FileNotFoundError:
-                root = _empty_memory()
-            except OSError as error:
-                raise StorageError(f"cannot read the memory file {self.path}: {error}") from error
-            else:
-                root = _parse(data, self.path)
-                try:
-                    os.chmod(self.path, 0o600)
-                except OSError as error:
-                    raise StorageError(f"cannot keep {self.path} private: {error}") from error
+            remove_staged(self.sidecar)
+            root = self._private_root()
             salt = _keyed_salt(root, self.sidecar / "salt", self.path)
             yield Edit(root, salt, self)
+
+    def _check_writable(self) -> None:
+        """Refuse a memory file this store cannot write, reading no more than its root tag."""
+        try:
+            check_target(self.path)
+            descriptor = open_regular(self.path)
+        except FileNotFoundError:
+            return
+        except OSError as error:
+            raise StorageError(f"cannot write the memory file {self.path}: {error}") from error
+        with os.fdopen(descriptor, "rb") as handle:
+            try:
+                _, root = next(ET.iterparse(handle, events=("start",)))
+            except (ET.ParseError, LookupError, ValueError) as error:
+                # An encoding the parser cannot decode raises LookupError or ValueError.
+                raise StorageError(
+                    f"the memory file {self.path} is not valid XML: {error}"
+                ) from error
+            except OSError as error:
+                raise StorageError(f"cannot read the memory file {self.path}: {error}") from error
+        _check_root(root, self.path)
+
+    def _private_root(self) -> ET.Element:
+        """The memory's root, from a file made private only once it parses as one."""
+        try:
+            descriptor = open_regular(self.path)
+        except FileNotFoundError:
+            return _empty_memory()
+        except OSError as error:
+            raise StorageError(f"cannot read the memory file {self.path}: {error}") from error
+        with os.fdopen(descriptor, "rb") as handle:
+            try:
+                data = handle.read()
+            except OSError as error:
+                raise StorageError(f"cannot read the memory file {self.path}: {error}") from error
+            root = _parse(data, self.path)
+            try:
+                change_mode(handle.fileno(), self.path, 0o600)
+            except OSError as error:
+                raise StorageError(f"cannot keep {self.path} private: {error}") from error
+        return root
 
 
 class Edit:
@@ -298,33 +337,18 @@ class Edit:
         tree = ET.ElementTree(self.root)
         ET.indent(tree, space="  ")
         try:
-            descriptor, name = tempfile.mkstemp(
-                prefix=STAGING, suffix=".xml", dir=self._memory.sidecar
-            )
-        except OSError as error:
-            raise StorageError(f"cannot stage the memory file {path}: {error}") from error
-        temporary = Path(name)
-        try:
-            with os.fdopen(descriptor, "wb") as handle:
-                tree.write(handle, encoding="utf-8", xml_declaration=True)
-                handle.flush()
-                os.fsync(handle.fileno())
-            Store.load([str(temporary)])
-            os.replace(temporary, path)
-            # The cached snapshot holds the replaced text, which may include forgotten notes.
-            self._memory.forget_snapshot()
+            replace_durably(path, tree, staging=self._memory.sidecar, check=_loadable)
+        except FolderNotFlushed as error:
+            raise StorageError(
+                f"the memory file {path} was replaced, but its folder could not be flushed: {error}"
+            ) from error
         except (OSError, ET.ParseError, ValueError) as error:
             raise StorageError(
                 f"could not write the memory file {path} ({error}); the previous file is unchanged"
             ) from error
         finally:
-            temporary.unlink(missing_ok=True)  # gone already after a successful replace
-        try:
-            fsync_directory(path.parent)
-        except OSError as error:
-            raise StorageError(
-                f"the memory file {path} was replaced, but its folder could not be flushed: {error}"
-            ) from error
+            # The cached snapshot may hold replaced text, including forgotten notes.
+            self._memory.forget_snapshot()
         return True
 
     def _new_session_id(self, at: str) -> str:
@@ -371,20 +395,9 @@ class Edit:
                     topic.remove(use)
 
 
-def private_directory(path: Path) -> None:
-    """Set the managed directory to 0700 and flush new directories into their parents."""
-    missing = []
-    directory = path
-    while not directory.exists():
-        missing.append(directory)
-        directory = directory.parent
-    for directory in reversed(missing):
-        try:
-            directory.mkdir(mode=0o700)
-        except FileExistsError:
-            continue
-        fsync_directory(directory.parent)
-    os.chmod(path, 0o700)  # mkdir's mode passes through the umask
+def _loadable(staged: Path) -> None:
+    """Load the staged copy the way KITE will read it, before it replaces the memory."""
+    Store.load([str(staged)], allow_governed=True)
 
 
 def _empty_memory() -> ET.Element:
@@ -407,6 +420,14 @@ def _parse(data: bytes, path: Path) -> ET.Element:
     except (ET.ParseError, LookupError, ValueError) as error:
         # An encoding the parser cannot decode raises LookupError or ValueError.
         raise StorageError(f"the memory file {path} is not valid XML: {error}") from error
+    _check_root(root, path)
+    if root.find("timeline") is None:
+        raise StorageError(f"the shared memory file {path} is missing its timeline")
+    return root
+
+
+def _check_root(root: ET.Element, path: Path) -> None:
+    """Refuse a root that is not a shared agent memory in a format this version reads."""
     if root.get(GOVERNED) != GOVERNED_BY:
         raise StorageError(
             f"{path} is not a shared agent memory written by this version of KITE "
@@ -420,9 +441,6 @@ def _parse(data: bytes, path: Path) -> ET.Element:
             f"{path} was written by a newer version of KITE (format {written}); "
             "upgrade KITE to use it"
         )
-    if root.find("timeline") is None:
-        raise StorageError(f"the shared memory file {path} is missing its timeline")
-    return root
 
 
 def _snapshot(root: ET.Element) -> Snapshot:
@@ -497,17 +515,6 @@ def _keyed_salt(root: ET.Element, path: Path, memory: Path) -> bytes:
     return salt
 
 
-def fsync_directory(path: Path) -> None:
-    """Flush new directory entries on platforms with directory descriptors."""
-    if sys.platform == "win32":
-        return
-    descriptor = os.open(path, os.O_RDONLY)
-    try:
-        os.fsync(descriptor)
-    finally:
-        os.close(descriptor)
-
-
 def _salt(path: Path) -> bytes:
     try:
         descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -527,16 +534,3 @@ def _salt(path: Path) -> bytes:
         os.fsync(handle.fileno())
     fsync_directory(path.parent)
     return salt
-
-
-def _set_lock(descriptor: int, *, acquire: bool) -> None:
-    if sys.platform == "win32":
-        import msvcrt
-
-        # LK_LOCK retries for up to 10 seconds. Both operations target byte zero.
-        os.lseek(descriptor, 0, os.SEEK_SET)
-        msvcrt.locking(descriptor, msvcrt.LK_LOCK if acquire else msvcrt.LK_UNLCK, 1)
-    else:
-        import fcntl
-
-        fcntl.flock(descriptor, fcntl.LOCK_EX if acquire else fcntl.LOCK_UN)

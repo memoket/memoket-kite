@@ -9,9 +9,10 @@ import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+from memoket_kite._durable import list_managed
 from memoket_kite.agent import receipts
 from memoket_kite.agent.fingerprint import VERSION
-from memoket_kite.agent.store import SALT_BYTES, STAGING, MemoryFile, _parse, memory_location
+from memoket_kite.agent.store import SALT_BYTES, MemoryFile, _parse, memory_location
 from memoket_kite.core.algebra import Store
 from memoket_kite.errors import StorageError
 from memoket_kite.governance.policy import PolicySource, kite_home
@@ -59,7 +60,7 @@ def _check_file(file: MemoryFile, report: dict, problems: list[str]) -> ET.Eleme
         "tombstones": len(snapshot.tombstones),
     }
     try:
-        Store.load([str(path)])
+        Store.load([str(path)], allow_governed=True)
     except (OSError, ET.ParseError, ValueError) as error:
         problems.append(f"the memory file fails validation, so writes will fail: {error}")
     problems += _private(path, 0o600)
@@ -80,7 +81,11 @@ def _check_sidecar(
         return
     problems += _private(file.sidecar, 0o700)
     problems += _salt_problems(salt)
-    leftovers = list(file.sidecar.glob(f"{STAGING}*"))
+    try:
+        leftovers = list_managed(file.sidecar)
+    except StorageError as error:
+        problems.append(str(error))
+        return
     if leftovers:
         report["staging"] = len(leftovers)  # removed by the next write
     sizes = 0

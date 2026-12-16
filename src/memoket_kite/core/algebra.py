@@ -18,6 +18,11 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field, replace
 from datetime import date as _date
 
+from memoket_kite.core.safe_regex import (
+    MAX_PLAN_PATTERN_CHARACTERS,
+    compile_pattern,
+    plan_pattern_characters,
+)
 from memoket_kite.core.vocab import Vocab, norm_code
 
 CONF_ORDER = {"low": 0, "med": 1, "high": 2, "": 1}
@@ -98,6 +103,48 @@ def _valid_event_time(value: str) -> bool:
     except ValueError:
         return False
     return False
+
+
+GOVERNED = "governed"
+"""The root attribute that marks a memory file governed by a KITE policy.
+
+The shared agent memory carries it. Its notes reach a reader only through the
+policy-checked `kite recall` and `kite_memory` tools, so the loaders here
+refuse such a file unless the caller enforces the policy itself.
+"""
+
+
+FORMAT = "format"
+CODEBOOK_FORMAT = 1
+"""The conversation codebook format this version reads and writes.
+
+A root without the `format` attribute is format 1. Writers record it when they
+append a session.
+"""
+
+
+def codebook_format(root: ET.Element, path) -> int:
+    """The format of a conversation codebook root, refusing one written by a newer KITE."""
+    written = root.get(FORMAT, "1")
+    if not (written.isascii() and written.isdigit() and len(written) < 6):
+        raise ValueError(f"{path} has an unreadable codebook format version")
+    if int(written) > CODEBOOK_FORMAT:
+        raise ValueError(
+            f"{path} was written by a newer version of KITE (codebook format {written}); "
+            "upgrade KITE to use it"
+        )
+    return int(written)
+
+
+class GovernedCodebookError(ValueError):
+    """A memory file governed by a KITE policy was opened without that policy."""
+
+    def __init__(self, path) -> None:
+        self.path = path
+        super().__init__(
+            f"{path} is a shared agent memory governed by a KITE policy. "
+            "Read it with kite recall or the kite_memory MCP server, which apply the policy."
+        )
 
 
 class Store:
@@ -231,7 +278,13 @@ class Store:
                     )
 
     @classmethod
-    def load(cls, xml_paths: list[str], *, strict: bool = False) -> tuple["Store", Vocab]:
+    def load(
+        cls,
+        xml_paths: list[str],
+        *,
+        strict: bool = False,
+        allow_governed: bool = False,
+    ) -> tuple["Store", Vocab]:
         """Load Codebook shards into a single queryable Store.
 
         ``strict`` governs taxonomy consistency only: with it off, a topic or
@@ -239,11 +292,22 @@ class Store:
         posting key. Malformed records, IDs that two shards define
         differently, invalid unit dates, and dangling provenance are rejected
         in every mode.
+
+        A shard whose root carries the ``governed`` marker raises
+        ``GovernedCodebookError``, checked on the same parse that loads it.
+        Only the shared agent memory, which applies the policy to everything
+        it hands out and versions its own format, passes
+        ``allow_governed=True``. Any other shard written in a newer codebook
+        format is refused.
         """
         st = cls()
         vocab = None
         for p in xml_paths:
             root = ET.parse(p).getroot()
+            if root.get(GOVERNED) is None:
+                codebook_format(root, p)
+            elif not allow_governed:
+                raise GovernedCodebookError(p)
             vel = root.find("vocab")
             v = Vocab.from_xml(vel, strict=strict) if vel is not None else Vocab()
             if vocab is None:
@@ -686,16 +750,18 @@ def _match_facts(
     lo, hi = w.time
     if lo or hi:
         cand = {i for i in cand if _time_ok(store.facts[i].when, lo, hi)}
+    # Plan patterns compile through the regex screen, so a pattern whose
+    # matching time could run away is handled like one that does not compile.
     if w.grep:
         try:
-            rx = re.compile(w.grep, re.I)
+            rx = compile_pattern(w.grep)
             cand = {i for i in cand if rx.search(store.facts[i].text)}
         except re.error:
             pass
     for g in w.grep_all or ():
         # Every pattern in grep_all must independently match.
         try:
-            rx = re.compile(g, re.I)
+            rx = compile_pattern(g)
             cand = {i for i in cand if rx.search(store.facts[i].text)}
         except re.error:
             pass
@@ -725,7 +791,7 @@ def _grep_score(store: Store, pattern: str, text: str) -> float:
     their individual semantic terms cannot be separated reliably.
     """
     try:
-        if not re.search(pattern, text, re.I):
+        if not compile_pattern(pattern).search(text):
             return 0.0
     except re.error:
         return 0.0
@@ -874,7 +940,7 @@ def execute(
             ]
             if sq.where.grep:
                 try:
-                    rx = re.compile(sq.where.grep, re.I)
+                    rx = compile_pattern(sq.where.grep)
                     branches = _grep_branches(sq.where.grep, rx)
                     scored_u = []
                     for u in rows:
@@ -912,7 +978,7 @@ def execute(
                 ids = {i for i in ids if _time_ok(store.lines[i].unit_date, lo, hi)}
             if w.grep:
                 try:
-                    rx = re.compile(w.grep, re.I)
+                    rx = compile_pattern(w.grep)
                     ids = {i for i in ids if rx.search(store.lines[i].text)}
                 except re.error:
                     ids = set()
@@ -1257,7 +1323,7 @@ def _grep_branches(pattern: str, whole) -> list:
         if not part:
             continue
         try:
-            compiled.append(re.compile(part, re.I))
+            compiled.append(compile_pattern(part))
         except re.error:
             return [whole]
     return compiled or [whole]
@@ -1356,7 +1422,23 @@ def execute_plan(
     - {"stages": [{"name": ..., <subquery>}, ...]} : sequential; later stages may
       reference earlier results via "$name.unit" / "$name.units" / "$name.date".
       Reference resolution is deterministic — the LLM only writes the template.
+
+    A plan whose patterns total more than ``MAX_PLAN_PATTERN_CHARACTERS``
+    runs no query: the screen bounds the work of each pattern, and this bounds
+    their number. The limit holds for the patterns stages run once their
+    references are filled in too, so a stage that would take the plan past it
+    is skipped.
     """
+    entries = [
+        entry
+        for key in ("stages", "queries")
+        if isinstance(plan_obj.get(key), list)
+        for entry in plan_obj[key]
+    ]
+    if plan_pattern_characters(entries) > MAX_PLAN_PATTERN_CHARACTERS:
+        trace = Trace()
+        trace.log("refused", reason=f"patterns total over {MAX_PLAN_PATTERN_CHARACTERS} characters")
+        return [], trace
     stages = plan_obj.get("stages") or []
     if not stages:
         subs = parse_plan(plan_obj, vocab, speakers=speakers)
@@ -1374,6 +1456,7 @@ def execute_plan(
     bindings: dict[str, dict] = {}
     bound_rows: list[dict] = []  # stages that consumed a $ref: the refined output
     free_rows: list[dict] = []  # unbound stages (anchors / wide nets): context
+    pattern_characters = 0  # in the patterns the stages run, references filled in
     for i, raw in enumerate(stages[:4]):
         if not isinstance(raw, dict):
             continue  # malformed compile output must degrade, not crash
@@ -1386,6 +1469,12 @@ def execute_plan(
             bindings[name] = _stage_binding([])
             continue
         subs = parse_plan({"queries": [resolved]}, vocab, speakers=speakers)
+        characters = sum(len(sub.where.grep) + sum(map(len, sub.where.grep_all)) for sub in subs)
+        if pattern_characters + characters > MAX_PLAN_PATTERN_CHARACTERS:
+            trace.log("stage", name=name, skipped="pattern_limit")
+            bindings[name] = _stage_binding([])
+            continue
+        pattern_characters += characters
         rows, st_trace = execute(
             store,
             vocab,

@@ -35,7 +35,9 @@ print(result.citations)
 `Memory.load(source)` loads one XML file or a sequence of XML shards. Advanced
 callers may override `model`, `answer_model`, and `reference_date` as
 keyword-only parameters. Loading XML is offline; provider configuration is
-checked when an operation needs an LLM.
+checked when an operation needs an LLM. A shared agent memory, whose root is
+marked governed by a KITE policy, raises `StorageError`; see
+[Shared agent memory](#shared-agent-memory).
 
 ## Experimental remember
 
@@ -53,8 +55,49 @@ available on returned Facts through `fact.metadata["objects"]`,
 
 Set `include_facets=False` to run facet-free extraction for ablation. In that
 mode the prompt does not request facet fields and any unexpected facet fields
-in the model response are discarded. `remember()` does not support multiple
-writable shards, concurrent writers, or conflict resolution.
+in the model response are discarded. `remember()` writes to a memory loaded
+from exactly one XML file.
+
+Each write takes an exclusive lock in a folder beside the file, named after
+the full filename plus `.kite`, and reads the file again under it, so writers
+in several processes, and threads that share one `Memory`, each add their
+session. The new file is staged and flushed in that folder, loaded back, and
+then atomically replaces the old one. On platforms other than Windows, the
+folder holding the file is flushed too.
+
+The new file keeps the permission bits of the old one and, when they give its
+group other access than everyone else, its group. Both are set before the new
+file is flushed and checked before it replaces the old one; if the writer
+cannot read them from the old file or give them to the new one, nothing is
+written and `StorageError` is raised. The file then
+belongs to the account that wrote it, and access control lists and extended
+attributes are not carried over. The folder and its lock take the group and other write
+permission of the memory file, so each account that can write the file can
+also take the lock. A folder open to its group keeps the set-group-ID bit it
+inherited. When the writer owns the folder or the lock, it gives them the
+file's group and those permissions, and stops before writing if it cannot. A
+folder or lock is refused when it belongs to an account that could not change
+the memory file anyway: one other than the writer, the owner of the file or of
+the folder holding it, and the accounts the file's group or other write
+permission lets write it. A folder that another account keeps is also refused
+when it lets more accounts change it than the memory file does, or a group
+other than the file's.
+
+From that folder, a write removes only the staged copies KITE names
+`staging-` plus eight letters, digits or underscores plus `.xml`, and then
+flushes the folder; if the folder cannot be listed or flushed, the write stops
+first. A folder or lock that is a symbolic link or junction is refused.
+`Memory.load` resolves each path once, every symbolic link and `..` in it
+included, and writes go to that file, so every name for the file shares one
+lock. Hard links to a memory file are not supported: each name has its own
+lock, and a write replaces only the name it was given. On Windows, a write
+waits about a second for another program that has the file open and then
+raises `StorageError` with the file unchanged, and a read-only memory file is
+refused before anything is staged.
+
+If another writer changed the topics or entities after this memory was
+loaded, `remember()` writes nothing and raises `StorageError`. It reloads the
+memory first, so calling it again retries against the current file.
 
 
 ## Recall
@@ -125,9 +168,10 @@ Use `path` and `receipts_path` on the returned memory to find both files.
   `PolicyFileError` reports a policy that prevents recall or remember. Both derive from `KiteError`.
 
 
-`Memory.load` can read the shared memory file too. `Memory.governed` is then
-true, and `Memory.remember` raises `StorageError` before it calls a provider,
-because writes must pass through the shared memory API.
+`Memory.load` refuses the shared memory file with `StorageError`, because its
+notes must pass through the policy on every read. Read them with this API,
+`kite recall` or the `kite_memory` MCP server. `Memory.governed` is therefore
+false for every loaded memory.
 
 ## Memory policy
 

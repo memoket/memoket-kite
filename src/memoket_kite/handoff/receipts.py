@@ -7,8 +7,8 @@ from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 
+from memoket_kite._durable import fsync_directory
 from memoket_kite.agent import receipts
-from memoket_kite.agent.store import fsync_directory
 from memoket_kite.governance.policy import default_policy, kite_home
 from memoket_kite.handoff.provider import receipt_name
 from memoket_kite.handoff.server import KITE_FOLDER, HandoffError

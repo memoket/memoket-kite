@@ -20,7 +20,7 @@ conversation episode
 - `memoket_kite.defaults`: the built-in profile for the standard Memory workflow.
 - `memoket_kite.prompts`: internal prompt templates grouped by extraction,
   recall, answer, and build-time instance-alignment responsibilities.
-- `memoket_kite.storage`: XML loading and atomic session persistence.
+- `memoket_kite.storage`: XML loading and locked, atomic session persistence.
 - `memoket_kite.fact`: the single read-only public Fact returned by Memory.
 - `memoket_kite.research`: Codebook/query/profile/trace APIs for experiments.
 - `memoket_kite.core.vocab`: controlled topic DAG, entity registry,

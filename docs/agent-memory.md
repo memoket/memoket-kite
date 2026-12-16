@@ -402,7 +402,15 @@ A file written by a newer KITE is refused until you upgrade.
 an absolute path; a relative `--memory` is read from the current folder. Its sidecar directory is
 the full filename plus `.kite`, beside the file. KITE creates private
 directories (0700) and data files (0600). Writers lock, verify the staged XML
-with KITE, then atomically replace the file. Back up the XML and salt together.
+with KITE, then atomically replace the file. Before each write, KITE removes
+the staged copies a killed writer left, and only those, and flushes the
+sidecar; a sidecar it cannot list or flush stops the write, so a forget never
+commits beside a staged copy of the note. A sidecar or lock that is a symbolic
+link or junction, or that belongs to another account, stops writes. So does a
+memory file that is a symbolic link, not a regular file or not a shared agent
+memory, before anything in the sidecar changes and on a write that would
+change nothing: point `KITE_MEMORY` at the file itself. Back up the XML and
+salt together.
 A missing or mismatched salt for forgotten fingerprints, or an unknown
 tombstone version, stops writes.
 
@@ -414,11 +422,12 @@ Forgetting reaches the local file only. Existing transcripts, model contexts
 and backups can still contain the original text.
 
 Use [the shared memory Python API](api.md#shared-agent-memory) for the same policy checks as the CLI.
-The lower-level `Memory.load` can read the XML directly.
-The [legacy server](mcp.md) and `Memory.remember` refuse a governed file.
-`Memory.load` checks the `governed` marker in a second read. A process with
-write access could replace the file between reads, allowing legacy reads or
-a model call before the append guard refuses a write.
+`Memory.load`, `memoket_kite.research.Codebook.load` and the [legacy server](mcp.md)
+refuse a governed file, checking the `governed` marker in the same read that
+loads it. Its notes reach a reader only through paths that apply the policy:
+`kite recall`, `kite overview` and `kite memory review`, the `kite_memory` MCP
+server, and the `recall`, `overview` and `review` methods of the shared memory
+Python API.
 
 ## Remove it
 

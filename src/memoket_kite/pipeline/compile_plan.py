@@ -25,6 +25,14 @@ from memoket_kite.providers.llm import base_url, llm_json
 _CACHE_SCHEMA = "3"
 
 
+class PlanCacheError(RuntimeError):
+    """A cached plan fails validation, so it is kept and nothing is compiled in its place.
+
+    Entries are validated before they are written, so one that fails now was
+    written under an earlier plan check, or was changed on disk.
+    """
+
+
 def _hash_record(digest, *values) -> None:
     digest.update(json.dumps(values, ensure_ascii=False, separators=(",", ":")).encode())
     digest.update(b"\n")
@@ -48,6 +56,12 @@ def _validated_compiled_plan(value: object) -> dict:
 
 
 def _read_cached_plan(path: str) -> dict | None:
+    """The cached plan at `path`; None if it cannot be read as JSON.
+
+    A cached plan that reads but fails validation raises `PlanCacheError`
+    rather than counting as a miss, so a replay never compiles a question
+    again in place of the plan it recorded.
+    """
     try:
         with open(path, encoding="utf-8") as stream:
             plan = json.load(stream)
@@ -55,8 +69,14 @@ def _read_cached_plan(path: str) -> dict | None:
         return None
     try:
         return _validated_compiled_plan(plan)
-    except RuntimeError:
-        return None
+    except RuntimeError as exc:
+        from memoket_kite.core.safe_regex import SCREEN_VERSION
+
+        raise PlanCacheError(
+            f"the cached plan {path} fails validation under plan screen version "
+            f"{SCREEN_VERSION} ({exc.__cause__ or exc}); it is kept, and the question is "
+            "not compiled again. Remove the entry to compile the question anew."
+        ) from exc
 
 
 def _write_cached_plan(path: str, plan: dict) -> None:

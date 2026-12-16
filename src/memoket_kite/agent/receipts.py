@@ -9,12 +9,11 @@ from __future__ import annotations
 import json
 import os
 from collections import Counter
-from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from memoket_kite.agent.store import _set_lock, fsync_directory
+from memoket_kite._durable import exclusive_lock, fsync_directory
 from memoket_kite.errors import StorageError
 
 ROTATE_BYTES = 4 * 1024 * 1024
@@ -183,19 +182,9 @@ def _read_one(path: Path) -> tuple[list[dict[str, object]], bool]:
     return records, incomplete
 
 
-@contextmanager
-def _log_lock(path: Path) -> Iterator[None]:
+def _log_lock(path: Path) -> AbstractContextManager[None]:
     """Hold the lock file beside `path`; it stays put while the log itself is renamed."""
-    lock = path.with_name(f"{path.name}.lock")
-    descriptor = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
-    try:
-        _set_lock(descriptor, acquire=True)
-        try:
-            yield
-        finally:
-            _set_lock(descriptor, acquire=False)
-    finally:
-        os.close(descriptor)
+    return exclusive_lock(path.with_name(f"{path.name}.lock"))
 
 
 def _open_live(path: Path) -> int:

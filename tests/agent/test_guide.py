@@ -111,7 +111,7 @@ def test_the_guide_documents_the_read_and_privacy_limits():
         "SDK rejects the whole call",
         "absolute path or a path starting with `~/`",
         "skips an incomplete final line",
-        "`governed` marker in a second read",
+        "`governed` marker in the same read that loads it",
     ):
         assert phrase in prose
 

@@ -19,7 +19,7 @@ from uuid import uuid4
 
 from memoket_kite import ConfigurationError, Fact, KiteError, Memory, ProviderError, __version__
 from memoket_kite.providers.llm import ensure_configured
-from memoket_kite.storage import is_governed
+from memoket_kite.storage import GovernedMemoryError, is_governed
 
 if TYPE_CHECKING:
     from mcp.server import MCPServer
@@ -76,15 +76,14 @@ def _validate_memory_path(memory_path: str | Path, *, read_only: bool = False) -
 
 def _load_memory(memory_path: str | Path, *, read_only: bool = False, **models: str) -> Memory:
     try:
-        memory = Memory.load(_validate_memory_path(memory_path, read_only=read_only), **models)
+        return Memory.load(_validate_memory_path(memory_path, read_only=read_only), **models)
     except ConfigurationError:
         raise
+    except GovernedMemoryError as exc:
+        # The memory as loaded decides, not the file as it was when validated.
+        raise _governed_error(memory_path) from exc
     except (OSError, RuntimeError, KiteError) as exc:
         raise ConfigurationError(f"could not configure memory {memory_path!s}: {exc}") from exc
-    # The memory as loaded decides, not the file as it was when validated.
-    if memory.governed:
-        raise _governed_error(memory_path)
-    return memory
 
 
 def _check_xml(memory_path: str | Path, path: Path) -> None:
@@ -192,7 +191,7 @@ def create_server(
     memory = _load_memory(memory_path, read_only=read_only, **models)
     server = MCPServer("KITE Memory", version=__version__)
     # SDK sync handlers run in worker threads. Serialize this instance's calls;
-    # separate processes/writers against the same artifact are still unsupported.
+    # writers in other processes are serialized by the memory file's lock.
     lock = Lock()
 
     @contextmanager

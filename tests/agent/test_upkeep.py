@@ -519,7 +519,7 @@ def test_check_reports_a_damaged_salt_without_tombstones(memory_as, memory_file)
 def test_check_reads_the_sidecar_even_before_the_first_note(memory_as, memory_file):
     memory_as().overview()
     sidecar = memory_file.with_name("agents.xml.kite")
-    (sidecar / "staging-left.xml").write_text("x")
+    (sidecar / "staging-l3ft0ver.xml").write_text("x")
     report = check_memory(memory_file)
     assert report["exists"] is False and report["staging"] == 1
 

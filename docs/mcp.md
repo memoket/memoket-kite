@@ -36,7 +36,8 @@ The synthetic seed has an empty timeline and root topics to support extraction.
 Copy it once into `artifacts/`; existing memory must not be overwritten when
 restarting the server. You can also use an existing KITE XML file. Both modes
 require a readable, valid XML file. The default read-write mode also requires
-write access to the file and its parent directory for atomic updates.
+write access to the file and its parent directory, which holds the
+`.kite` folder with the writer lock and staged updates.
 
 It also refuses the shared agent memory, a file whose root carries
 `governed="kite-policy/0.1"`, because it would hand out those notes without
@@ -225,5 +226,6 @@ can also refer to raw lines or instances outside that list. See [the public API]
 ## Concurrent access
 
 Each server process loads one memory file at startup and handles tool calls
-one at a time. Use a single writer per file. Stop the server before editing
-the file externally, then restart it to load the changes.
+one at a time. Writes lock the file, so several servers can write to it, and
+each server reloads the file after its own writes. Stop the server before
+editing the file externally, then restart it to load the changes.
