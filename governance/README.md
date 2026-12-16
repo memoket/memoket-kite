@@ -111,7 +111,7 @@ A saved grant can release a note held by `ask` only for the named agent in the b
 
 One grant must cover all classes that caused the hold. A `class` condition selects matching classes. A `tier` condition selects all classes at that tier. By default, a note about health and salary needs both classes in one grant. A hold without a deciding class cannot use a grant.
 
-Run `kite grants add --agent codex --class health` from the project to grant access for 182 days. Use [`kite grants`](../docs/agent-memory.md#grant-access-to-sensitive-notes) to list or revoke grants. KITE removes expired entries from `$KITE_HOME/grants.json` on the next change. A damaged file gives no access. Grants stay local to the machine.
+Run `kite grants add --agent codex --class health` from the project to grant access for 182 days. Use [`kite grants`](../docs/agent-memory.md#grant-access-to-sensitive-notes) to list or revoke grants. KITE stores grants in the local memory database and drops expired entries on the next change. Damaged grants give no access. Exports include receipts but omit grants.
 
 When both input and output are terminals, the owner can read held notes under `kite.read.person`. Redirecting either stream applies the `cli` rules without grants.
 
@@ -135,7 +135,7 @@ If the client cannot ask, KITE returns no notes and suggests a terminal command 
 
 ### Secrets
 
-Use [`kite secret add NAME`](../docs/agent-memory.md#keep-a-secret-in-the-system-keychain) at a terminal to store a value in the macOS or Linux system keychain. The placeholder has source `keychain:NAME`. KITE screens the placeholder and any `--note` text. `$KITE_HOME/secrets.json` records names, memory and placeholder ids and timestamps. Forgetting a placeholder leaves the keychain item in place.
+Use [`kite secret add NAME`](../docs/agent-memory.md#keep-a-secret-in-the-system-keychain) at a terminal to store a value in the macOS or Linux system keychain. The placeholder has source `keychain:NAME`. KITE screens the placeholder and any `--note` text. The local database records names, memory and placeholder ids and timestamps. Exports include placeholders but omit this index. Forgetting a placeholder leaves the keychain item in place.
 
 The write policy refuses the original text containing a secret. Over MCP, `remember` can ask once per batch. The prompt names the agent and kind of secret without displaying the value.
 

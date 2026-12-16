@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
-from collections.abc import Callable
-from datetime import datetime, timedelta, timezone
+import sqlite3
+from collections.abc import Callable, Iterator
+from contextlib import closing, contextmanager
+from datetime import datetime, timezone
 from itertools import count
 from pathlib import Path
 
@@ -13,6 +16,11 @@ import pytest
 
 from memoket_kite.agent import AgentMemory, Caller
 from memoket_kite.agent.hosts.project import Project
+from memoket_kite.agent.storage.maintenance.archive import NOTES_FILE, read_export
+from memoket_kite.agent.storage.maintenance.recovery import export_memory
+from memoket_kite.cli import main
+
+from .helpers import minute_clock
 
 
 @pytest.fixture
@@ -26,7 +34,54 @@ def home(tmp_path, monkeypatch) -> Path:
 
 @pytest.fixture
 def memory_file(home) -> Path:
-    return home / "memory" / "agents.xml"
+    return home / "memory" / "agents.sqlite3"
+
+
+@pytest.fixture
+def kite(home, demo, capsys, monkeypatch):
+    monkeypatch.chdir(demo.root)
+
+    def run(*arguments: str, stdin: str | None = None):
+        if stdin is not None:
+            monkeypatch.setattr("sys.stdin", io.StringIO(stdin))
+        code = main(list(arguments))
+        captured = capsys.readouterr()
+        return code, captured.out, captured.err
+
+    return run
+
+
+@pytest.fixture
+def observer() -> Callable[[Path], object]:
+    """Keep the WAL and shared memory index open for file scans without blocking writes."""
+
+    @contextmanager
+    def hold(path: Path) -> Iterator[sqlite3.Connection]:
+        with closing(sqlite3.connect(path, isolation_level=None)) as db:
+            assert db.execute("PRAGMA journal_mode").fetchone() == ("wal",)
+            yield db
+            for suffix in ("-wal", "-shm"):
+                assert Path(f"{path}{suffix}").is_file(), f"{path}{suffix} is not there to scan"
+
+    return hold
+
+
+@pytest.fixture
+def exported_xml(memory_file, home, tmp_path) -> Callable[[], Path]:
+    """Read the current governed codebook through the public archive format."""
+    serial = count()
+
+    def write() -> Path:
+        folder = tmp_path / f"export-{next(serial)}"
+        folder.mkdir()
+        archive = folder / "memory.tar.gz"
+        export_memory(archive, memory_file, home)
+        _, files = read_export(archive)
+        xml = folder / "agents.xml"
+        xml.write_bytes(files[NOTES_FILE])
+        return xml
+
+    return write
 
 
 @pytest.fixture
@@ -47,10 +102,7 @@ def other(tmp_path) -> Project:
 def open_as(memory_file, home, demo) -> Callable[..., AgentMemory]:
     """`open_as("codex")` is the memory as that agent sees it from the demo project."""
     start = datetime(2026, 12, 5, 8, 0, tzinfo=timezone.utc)
-    minutes = count(1)
-
-    def clock() -> datetime:
-        return start + timedelta(minutes=next(minutes))
+    clock = minute_clock(start)
 
     def make(agent: str = "codex", project: Project | None = demo, caller=None) -> AgentMemory:
         who = caller or Caller.agent(agent)
@@ -72,3 +124,17 @@ def write_policy(home) -> Callable[[object], None]:
         os.utime(path, ns=(stamp, stamp))
 
     return write
+
+
+@pytest.fixture
+def moved(tmp_path, demo):
+    """Open the same project in a second KITE folder."""
+    home = tmp_path / "new-home"
+    path = home / "memory" / "agents.sqlite3"
+
+    def make(agent: str = "codex", caller=None) -> AgentMemory:
+        who = caller or Caller.agent(agent)
+        return AgentMemory(path, caller=who, project=demo, home=home)
+
+    make.path = path
+    return make

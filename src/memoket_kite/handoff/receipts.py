@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from memoket_kite._durable import fsync_directory
-from memoket_kite.agent.storage import receipts
+from memoket_kite.agent.storage import receipt_log
 from memoket_kite.governance.policy import default_policy, kite_home
 from memoket_kite.handoff.provider import receipt_name
 from memoket_kite.handoff.server import KITE_FOLDER, HandoffError
@@ -44,7 +44,7 @@ def record(
         | {"secrets": crossing["secrets"], "classes": dict(classes), "outcome": outcome}
     )
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    receipts.append_record(path, line)
+    receipt_log.append_record(path, line)
 
 
 def ensure_writable(path: Path) -> None:

@@ -11,13 +11,9 @@ import pytest
 
 from memoket_kite.agent import PERSON
 from memoket_kite.agent.mcp import SERVER_NAME, create_server
-from memoket_kite.agent.memory import (
-    FORGET_REASONS,
-    NOTE_KINDS,
-    NOTE_SPEAKERS,
-    PAYLOAD_LIMIT,
-    POLICY_BROKEN,
-)
+from memoket_kite.agent.memory import POLICY_BROKEN
+from memoket_kite.agent.notes import FORGET_REASONS, NOTE_KINDS, NOTE_SPEAKERS
+from memoket_kite.agent.operations.recall import PAYLOAD_LIMIT
 from memoket_kite.cli import main
 from memoket_kite.governance.conformance import generated_key
 
@@ -113,7 +109,7 @@ async def test_schema_violations_reject_the_whole_call(client, memory_file, inva
 
 
 async def test_a_quote_rule_can_hold_notes_even_from_the_writer(
-    client, open_as, memory_file, write_policy
+    client, open_as, exported_xml, write_policy
 ):
     quote = "Mira said the lantern demo slips to Friday."
     notes = [{"text": quote, "speaker": "other"}, {"text": "The lantern demo runs from main."}]
@@ -121,7 +117,7 @@ async def test_a_quote_rule_can_hold_notes_even_from_the_writer(
         entry["id"]
         for entry in _json(await client.call_tool("remember", {"notes": notes}))["stored"]
     )
-    facts = {fact.get("id"): fact for fact in ET.parse(memory_file).getroot().iter("fact")}
+    facts = {fact.get("id"): fact for fact in ET.parse(exported_xml()).getroot().iter("fact")}
     assert [facts[note].get("speaker") for note in (quoted, own)] == ["other", "agent"]
     assert facts[quoted].get("origin") == "agent" and facts[quoted].get("by") == "codex"
 
@@ -189,7 +185,7 @@ async def test_a_running_server_applies_policy_changes_and_reports_errors(client
 
 async def test_every_tool_refuses_a_damaged_file_and_names_the_repair(client, memory_file):
     stored = _json(await client.call_tool("remember", {"notes": [{"text": "Beacon uses 7070."}]}))
-    memory_file.write_bytes(memory_file.read_bytes()[:-40])
+    memory_file.write_bytes(b"damaged database")
     calls = {
         "overview": {},
         "recall": {"query": "beacon"},

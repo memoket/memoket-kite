@@ -1,0 +1,115 @@
+"""Note fields, validation and snapshots shared by SQLite and XML."""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+
+from memoket_kite.agent.storage.erasure.fingerprint import Fingerprint, same_text
+from memoket_kite.governance._jstext import utf16_length
+from memoket_kite.governance.recognize import NOTE_FIELD_LIMIT
+
+NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+SCOPES = ("project", "everywhere")
+KITE_KINDS = {
+    "decision": "plan",
+    "todo": "plan",
+    "preference": "preference",
+    "fact": "other",
+    "lesson": "opinion",
+}
+
+ORIGINS = ("agent", "user")
+TRUSTS = ("user", "external")
+
+MAX_TOPICS = 8
+MAX_TOPIC = 64
+_NOT_XML = re.compile("[^\t\n\x20-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
+
+
+@dataclass(frozen=True)
+class Note:
+    id: str
+    kind: str
+    text: str
+    topics: tuple[str, ...]
+    source: str | None
+    scope: str
+    project: str | None
+    project_name: str | None
+    by: str
+    at: str
+    origin: str
+    speaker: str
+    trust: str
+
+
+@dataclass(frozen=True)
+class Draft:
+    """A note and the classes recognized in its fields."""
+
+    kind: str
+    text: str
+    topics: tuple[str, ...]
+    source: str | None
+    scope: str
+    classes: frozenset[str]
+
+
+@dataclass(frozen=True)
+class Writer:
+    by: str
+    origin: str
+    speaker: str
+    trust: str
+
+
+@dataclass(frozen=True)
+class Tombstone:
+    id: str
+    fingerprints: tuple[Fingerprint, ...]
+
+    def repeated_in(self, fields: dict[str, Fingerprint]) -> str | None:
+        """The first new field that repeats either forgotten field, or None."""
+        for name, new in fields.items():
+            if any(same_text(new, previous) for previous in self.fingerprints):
+                return name
+        return None
+
+
+@dataclass(frozen=True)
+class Snapshot:
+    """The notes and tombstones from one read, in commit order."""
+
+    notes: tuple[Note, ...] = ()
+    tombstones: tuple[Tombstone, ...] = ()
+
+
+def xml_text(text: str) -> str:
+    """Clean XML characters before screening so the policy sees exactly what is stored."""
+    return _NOT_XML.sub("", text.replace("\r\n", "\n").replace("\r", "\n"))
+
+
+def note_problem(note: Note) -> str | None:
+    """Describe invalid stored fields before bounded recognition can miss protected text."""
+    if not NAME.fullmatch(note.id) or not NAME.fullmatch(note.by):
+        return "an id or writer that is not a name"
+    if note.kind not in KITE_KINDS:
+        return f"the kind {note.kind!r}"
+    if not note.text or utf16_length(note.text) > NOTE_FIELD_LIMIT:
+        return f"text that is empty or longer than {NOTE_FIELD_LIMIT:,} UTF-16 units"
+    if note.source is not None and utf16_length(note.source) > NOTE_FIELD_LIMIT:
+        return f"a source longer than {NOTE_FIELD_LIMIT:,} UTF-16 units"
+    if len(note.topics) > MAX_TOPICS or any(
+        utf16_length(topic) > MAX_TOPIC for topic in note.topics
+    ):
+        return f"more than {MAX_TOPICS} topics, or a topic longer than {MAX_TOPIC} units"
+    if note.scope == "everywhere" and note.kind != "preference":
+        return "scope everywhere on a note that is not a preference"
+    if (
+        note.origin not in ORIGINS
+        or note.trust not in TRUSTS
+        or note.speaker not in (*ORIGINS, "other")
+    ):
+        return "an unknown origin, speaker or trust"
+    return None

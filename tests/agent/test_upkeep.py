@@ -2,21 +2,26 @@
 
 from __future__ import annotations
 
+import gc
 import json
 import os
+import sqlite3
 import sys
+import weakref
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 
 import pytest
 
 from memoket_kite import StorageError
-from memoket_kite.agent import PERSON, AgentMemory, Caller, NoteError, NoteInput, check_memory
-from memoket_kite.agent.memory import REVIEW_SHOWN
-from memoket_kite.agent.storage import receipts as receipts_module
+from memoket_kite.agent import PERSON, AgentMemory, Caller, NoteError, NoteInput
+from memoket_kite.agent.operations.recall import REVIEW_SHOWN
+from memoket_kite.agent.storage import receipt_log
+from memoket_kite.agent.storage.maintenance.health import check_memory
+from memoket_kite.agent.storage.notes.codebook import FORMAT
 from memoket_kite.agent.storage.receipts import Receipt
-from memoket_kite.agent.storage.store import FORMAT
 
-from .helpers import hold_health_notes
+from .helpers import hold_health_notes, join_children
 
 
 class Clock:
@@ -130,14 +135,11 @@ def test_notes_nobody_recalled_for_ninety_days_come_up_for_review(memory_as, clo
     assert used not in [row["id"] for row in rows]
 
 
-def test_unused_notes_are_not_guessed_without_ninety_days_of_receipts(
-    memory_as, clock, memory_file
-):
+def test_unused_review_requires_ninety_days_of_receipts(memory_as, clock):
     memory = memory_as()
     memory.remember([NoteInput("Docs live in the handbook folder.")])
     clock.advance(100)
-    receipts = memory_file.with_name("agents.xml.kite") / "receipts.jsonl"
-    receipts.unlink()
+    memory.receipts_path.unlink()
     found = memory.review()
     assert found["notes"] == [] and found["usage_since"] is not None
 
@@ -192,16 +194,18 @@ def test_projects_lists_each_project_with_its_newest_note(memory_as, other):
     ]
 
 
-def test_a_file_from_a_newer_kite_is_refused_and_an_old_one_is_upgraded(memory_as, memory_file):
+def test_schema_versions_control_upgrades(memory_as, memory_file, exported_xml):
     memory = memory_as()
     memory.remember([NoteInput("Beacon uses port 7070.")])
-    text = memory_file.read_text("utf-8")
+    text = exported_xml().read_text("utf-8")
     assert f'format="{FORMAT}"' in text
-    memory_file.write_text(text.replace(f'format="{FORMAT}"', ""), "utf-8")
+    legacy = memory_file.with_suffix(".xml")
+    memory_file.unlink()
+    legacy.write_text(text.replace(f'format="{FORMAT}"', ""), "utf-8")
     memory.remember([NoteInput("Atlas uses port 8080.")])
-    assert f'format="{FORMAT}"' in memory_file.read_text("utf-8")
-    newer = memory_file.read_text("utf-8").replace(f'format="{FORMAT}"', 'format="99"')
-    memory_file.write_text(newer, "utf-8")
+    assert f'format="{FORMAT}"' in exported_xml().read_text("utf-8")
+    with closing(sqlite3.connect(memory_file, isolation_level=None)) as db:
+        assert db.execute("UPDATE meta SET value='99' WHERE key='format'").rowcount == 1
     with pytest.raises(StorageError, match="newer version of KITE"):
         memory_as("claude-code").recall("beacon")
 
@@ -209,11 +213,11 @@ def test_a_file_from_a_newer_kite_is_refused_and_an_old_one_is_upgraded(memory_a
 def test_receipt_logs_rotate_and_keep_three_archives(tmp_path):
     path = tmp_path / "receipts.jsonl"
     for number in range(40):
-        receipts_module.append_record(path, {"n": number, "pad": "x" * 80}, rotate_at=1000)
-    logs = [*receipts_module.archives(path), path]
+        receipt_log.append_record(path, {"n": number, "pad": "x" * 80}, rotate_at=1000)
+    logs = [*receipt_log.archives(path), path]
     assert all(log.exists() for log in logs)
     assert not path.with_name("receipts.4.jsonl").exists()
-    records, incomplete = receipts_module.read(path)
+    records, incomplete = receipt_log.read(path)
     numbers = [record["n"] for record in records]
     assert numbers == sorted(numbers) and numbers[-1] == 39 and not incomplete
     assert sum(log.stat().st_size for log in logs) <= 4 * 1000
@@ -221,17 +225,17 @@ def test_receipt_logs_rotate_and_keep_three_archives(tmp_path):
 
 def test_a_rotation_keeps_complete_lines_only(tmp_path):
     path = tmp_path / "receipts.jsonl"
-    receipts_module.append_record(path, {"n": 0, "pad": "x" * 600}, rotate_at=1000)
+    receipt_log.append_record(path, {"n": 0, "pad": "x" * 600}, rotate_at=1000)
     with open(path, "ab") as log:
         log.write(b'{"n": "half')
-    receipts_module.append_record(path, {"n": 1, "pad": "x" * 600}, rotate_at=1000)
-    records, incomplete = receipts_module.read(path)
+    receipt_log.append_record(path, {"n": 1, "pad": "x" * 600}, rotate_at=1000)
+    records, incomplete = receipt_log.read(path)
     assert [record["n"] for record in records] == [0, 1] and not incomplete
 
 
 def _append_many(path, first, count):
     for number in range(first, first + count):
-        receipts_module.append_record(path, {"n": number}, rotate_at=64)
+        receipt_log.append_record(path, {"n": number}, rotate_at=64)
 
 
 def test_writers_in_several_processes_keep_every_receipt_the_logs_can_hold(tmp_path):
@@ -244,10 +248,8 @@ def test_writers_in_several_processes_keep_every_receipt_the_logs_can_hold(tmp_p
     ]
     for worker in workers:
         worker.start()
-    for worker in workers:
-        worker.join(60)
-        assert worker.exitcode == 0
-    records, incomplete = receipts_module.read(path)
+    join_children(workers, timeout=60)
+    records, incomplete = receipt_log.read(path)
     numbers = [record["n"] for record in records]
     assert not incomplete and len(numbers) == len(set(numbers))
     for k in range(4):
@@ -259,8 +261,8 @@ def test_writers_in_several_processes_keep_every_receipt_the_logs_can_hold(tmp_p
 def test_a_rotation_interrupted_midway_is_finished_by_the_next_writer(tmp_path, monkeypatch):
     path = tmp_path / "receipts.jsonl"
     for number in range(6):
-        receipts_module.append_record(path, {"n": number}, rotate_at=24)
-    real = receipts_module._promote
+        receipt_log.append_record(path, {"n": number}, rotate_at=24)
+    real = receipt_log._promote
     calls = []
 
     def crash_once(log):
@@ -269,35 +271,43 @@ def test_a_rotation_interrupted_midway_is_finished_by_the_next_writer(tmp_path, 
             raise OSError("disk went away")
         real(log)
 
-    monkeypatch.setattr(receipts_module, "_promote", crash_once)
+    monkeypatch.setattr(receipt_log, "_promote", crash_once)
     with pytest.raises(StorageError):
-        receipts_module.append_record(path, {"n": 6}, rotate_at=24)
-    assert [r["n"] for r in receipts_module.read(path)[0]] == [0, 1, 2, 3, 4, 5]
-    monkeypatch.setattr(receipts_module, "_promote", real)
-    receipts_module.append_record(path, {"n": 7}, rotate_at=24)
+        receipt_log.append_record(path, {"n": 6}, rotate_at=24)
+    assert [r["n"] for r in receipt_log.read(path)[0]] == [0, 1, 2, 3, 4, 5]
+    monkeypatch.setattr(receipt_log, "_promote", real)
+    receipt_log.append_record(path, {"n": 7}, rotate_at=24)
     control = tmp_path / "control.jsonl"
     for number in [0, 1, 2, 3, 4, 5, 7]:
-        receipts_module.append_record(control, {"n": number}, rotate_at=24)
-    assert receipts_module.read(path)[0] == receipts_module.read(control)[0]
+        receipt_log.append_record(control, {"n": number}, rotate_at=24)
+    assert receipt_log.read(path)[0] == receipt_log.read(control)[0]
 
 
-def test_a_read_during_constant_rotation_still_returns_one_consistent_set(tmp_path, monkeypatch):
+@pytest.mark.parametrize("rotations, scans, expected", [(1, 2, [1, 2, 3, 4]), (3, 4, [3, 4, 5, 6])])
+def test_reader_retries_rotation_before_using_the_lock(
+    tmp_path, monkeypatch, rotations, scans, expected
+):
     path = tmp_path / "receipts.jsonl"
     for number in range(4):
-        receipts_module.append_record(path, {"n": number}, rotate_at=24)
-    real_read = receipts_module._read_one
-    calls = []
-    following = iter(range(4, 100))
+        receipt_log.append_record(path, {"n": number}, rotate_at=8)
+    read_all = receipt_log._read_all
+    attempts = 0
 
-    def rotate_on_every_attempt(log):
-        calls.append(log)
-        if len(calls) <= 15 and len(calls) % 5 == 2:  # the three lock-free attempts
-            receipts_module.append_record(path, {"n": next(following)}, rotate_at=24)
-        return real_read(log)
+    def rotate(log):
+        nonlocal attempts
+        attempts += 1
+        result = read_all(log)
+        if attempts <= rotations:
+            receipt_log.append_record(path, {"n": 3 + attempts}, rotate_at=8)
+        return result
 
-    monkeypatch.setattr(receipts_module, "_read_one", rotate_on_every_attempt)
-    numbers = [record["n"] for record in receipts_module.read(path)[0]]
-    assert numbers == list(range(numbers[0], numbers[0] + len(numbers)))
+    monkeypatch.setattr(receipt_log, "_read_all", rotate)
+    records, incomplete = receipt_log.read(path)
+    assert attempts == scans
+    assert not incomplete
+    assert [record["n"] for record in records] == expected
+    for slot, number in zip(receipt_log.archives(path), expected[:-1], strict=True):
+        assert slot.read_bytes() == b'{"n":%d}\n' % number
 
 
 def test_check_reports_sizes_and_finds_nothing_wrong_in_a_fresh_memory(memory_as, memory_file):
@@ -318,7 +328,8 @@ def test_check_reports_a_missing_salt_and_a_newer_file(memory_as, memory_file):
     salt.unlink()
     (problem,) = check_memory(memory_file)["problems"]
     assert "salt file" in problem and not salt.exists()
-    memory_file.write_text(memory_file.read_text("utf-8").replace('format="1"', 'format="7"'))
+    with closing(sqlite3.connect(memory_file, isolation_level=None)) as db:
+        assert db.execute("UPDATE meta SET value='7' WHERE key='format'").rowcount == 1
     assert "newer version" in check_memory(memory_file)["problems"][0]
 
 
@@ -328,6 +339,9 @@ def test_check_reports_a_memory_others_can_read(memory_as, memory_file):
     memory_file.chmod(0o644)
     (problem,) = check_memory(memory_file)["problems"]
     assert "can be read by other users" in problem
+    assert memory_file.stat().st_mode & 0o777 == 0o644
+    for auxiliary in memory_file.parent.glob(f"{memory_file.name}-*"):
+        assert auxiliary.stat().st_mode & 0o077 == 0
 
 
 def test_check_of_a_missing_memory_reports_no_notes(tmp_path):
@@ -336,15 +350,18 @@ def test_check_of_a_missing_memory_reports_no_notes(tmp_path):
 
 
 def test_a_receipt_records_moved_ids_only_when_something_moved():
-    plain = Receipt("recall", "codex", None).as_record("2026-01-01T00:00:00Z")
-    assert "moved" not in plain
+    receipt = Receipt("recall", "codex", None)
+    at = "2026-01-01T00:00:00Z"
+    assert "moved" not in receipt.as_record(at)
+    receipt.moved.append("m20260101F1")
+    assert receipt.as_record(at)["moved"] == ["m20260101F1"]
 
 
 def test_a_rotation_that_cannot_rename_the_live_log_keeps_every_archive(tmp_path, monkeypatch):
     path = tmp_path / "receipts.jsonl"
     for number in range(12):
-        receipts_module.append_record(path, {"n": number}, rotate_at=24)
-    before = {log.name: log.read_bytes() for log in receipts_module.archives(path)}
+        receipt_log.append_record(path, {"n": number}, rotate_at=24)
+    before = {log.name: log.read_bytes() for log in receipt_log.archives(path)}
     real_replace = os.replace
 
     def refuse_live(source, target):
@@ -352,29 +369,11 @@ def test_a_rotation_that_cannot_rename_the_live_log_keeps_every_archive(tmp_path
             raise PermissionError("in use")
         real_replace(source, target)
 
-    monkeypatch.setattr(receipts_module.os, "replace", refuse_live)
+    monkeypatch.setattr(receipt_log.os, "replace", refuse_live)
     for number in range(12, 15):
-        receipts_module.append_record(path, {"n": number}, rotate_at=24)
-    assert {log.name: log.read_bytes() for log in receipts_module.archives(path)} == before
-    assert [r["n"] for r in receipts_module.read(path)[0]][-3:] == [12, 13, 14]
-
-
-def test_a_read_that_meets_a_rotation_reads_again(tmp_path, monkeypatch):
-    path = tmp_path / "receipts.jsonl"
-    for number in range(4):
-        receipts_module.append_record(path, {"n": number}, rotate_at=24)
-    real_read = receipts_module._read_one
-    calls = []
-
-    def rotate_once(log):
-        calls.append(log)
-        if len(calls) == 2:
-            receipts_module.append_record(path, {"n": 4}, rotate_at=24)
-        return real_read(log)
-
-    monkeypatch.setattr(receipts_module, "_read_one", rotate_once)
-    numbers = [record["n"] for record in receipts_module.read(path)[0]]
-    assert numbers == sorted(numbers) and numbers[-1] == 4 and len(numbers) == len(set(numbers))
+        receipt_log.append_record(path, {"n": number}, rotate_at=24)
+    assert {log.name: log.read_bytes() for log in receipt_log.archives(path)} == before
+    assert [r["n"] for r in receipt_log.read(path)[0]][-3:] == [12, 13, 14]
 
 
 def test_another_writers_note_with_a_differently_spelled_source_is_kept(memory_as):
@@ -407,8 +406,8 @@ def test_a_hand_edited_note_is_judged_on_its_new_text(memory_as, memory_file):
     memory = memory_as()
     _one(memory_as("claude-code").remember([NoteInput("Beacon uses port 7070.")]))
     assert memory.recall("beacon")["notes"][0]["action"] == "share"
-    text = memory_file.read_text("utf-8").replace("Beacon uses port 7070.", "My salary is 99000.")
-    memory_file.write_text(text, "utf-8")
+    with closing(sqlite3.connect(memory_file, isolation_level=None)) as db:
+        db.execute("UPDATE notes SET text='My salary is 99000.'")
     (row,) = memory.recall("salary")["notes"]
     assert row["action"] == "summary" and row["held"] == "ask" and "text" not in row
 
@@ -504,7 +503,7 @@ def test_review_receipts_count_withheld_notes_like_other_reads(memory_as, write_
 
 def test_a_relative_kite_memory_is_refused(monkeypatch, tmp_path):
     from memoket_kite import ConfigurationError
-    from memoket_kite.agent.storage.store import memory_location
+    from memoket_kite.agent.storage.files import memory_location
 
     monkeypatch.setenv("KITE_MEMORY", "mem/agents.xml")
     with pytest.raises(ConfigurationError, match="relative"):
@@ -529,16 +528,16 @@ def test_check_reads_the_sidecar_even_before_the_first_note(memory_as, memory_fi
 
 def test_check_finds_a_file_every_write_would_refuse(memory_as, memory_file):
     memory_as().remember([NoteInput("Beacon uses port 7070.")])
-    text = memory_file.read_text("utf-8")
-    memory_file.write_text(text.replace('date="2026-01-05"', 'date="2026-13-05"'), "utf-8")
+    with closing(sqlite3.connect(memory_file, isolation_level=None)) as db:
+        db.execute("UPDATE notes SET session_date='2026-13-05'")
     assert any("fails validation" in problem for problem in check_memory(memory_file)["problems"])
 
 
 @pytest.mark.parametrize("value", ["draft", "²", "1" * 9])
 def test_an_unreadable_format_version_is_reported_not_raised(memory_as, memory_file, value):
     memory_as().remember([NoteInput("Beacon uses port 7070.")])
-    text = memory_file.read_text("utf-8").replace(f'format="{FORMAT}"', f'format="{value}"')
-    memory_file.write_text(text, "utf-8")
+    with closing(sqlite3.connect(memory_file, isolation_level=None)) as db:
+        assert db.execute("UPDATE meta SET value=? WHERE key='format'", (value,)).rowcount == 1
     with pytest.raises(StorageError, match="format version"):
         memory_as().recall("beacon")
     assert "format version" in check_memory(memory_file)["problems"][0]
@@ -570,8 +569,9 @@ def test_check_reports_a_file_where_its_folder_belongs(memory_as, memory_file):
 @pytest.mark.parametrize("encoding", ["shift_jis", "no-such-encoding"])
 def test_an_undecodable_memory_file_is_a_storage_problem(memory_file, encoding):
     memory_file.parent.mkdir(parents=True)
-    memory_file.write_bytes(f'<?xml version="1.0" encoding="{encoding}"?><codebook/>'.encode())
-    (problem,) = check_memory(memory_file)["problems"]
+    legacy = memory_file.with_suffix(".xml")
+    legacy.write_bytes(f'<?xml version="1.0" encoding="{encoding}"?><codebook/>'.encode())
+    (problem,) = check_memory(legacy)["problems"]
     assert f"declares the encoding '{encoding}', and KITE reads only UTF-8" in problem
 
 
@@ -614,8 +614,9 @@ def test_editing_a_note_by_hand_drops_its_earlier_search_words(memory_as, memory
     note = _one(memory.remember([NoteInput("Beacon uses port 7070.")]))["id"]
     for port in range(7071, 7076):
         memory.recall("beacon")
-        text = memory_file.read_text("utf-8")
-        memory_file.write_text(text.replace(f"port {port - 1}", f"port {port}"), "utf-8")
+        with closing(sqlite3.connect(memory_file, isolation_level=None)) as db:
+            db.execute("UPDATE notes SET text=?", (f"Beacon uses port {port}.",))
+        assert memory.recall("beacon")["notes"][0]["text"] == f"Beacon uses port {port}."
     memory.recall("beacon")
     assert len([key for key in memory._bags if key[0] == note]) == 1
 
@@ -650,9 +651,12 @@ def test_after_a_forget_no_copy_of_the_forgotten_text_stays_in_memory(memory_as)
     memory = memory_as()
     note = _one(memory.remember([NoteInput("Beacon uses port 7070.")]))["id"]
     memory.recall("beacon")
+    cached = weakref.ref(memory._live[note])
     memory.forget([note], reason="outdated")
     assert note not in memory._live and memory._seen is None
-    assert not any(n.id == note for n in memory._file._snapshot.notes)
+    gc.collect()
+    assert cached() is None
+    assert memory.recall("beacon")["notes"] == []
 
 
 def test_a_receipt_whose_note_action_is_not_text_is_skipped(memory_as, memory_file):

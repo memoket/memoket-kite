@@ -6,9 +6,10 @@ import random
 import time
 from datetime import datetime, timedelta, timezone
 
-from memoket_kite.agent import AgentMemory, Caller, NoteInput, check_memory
+from memoket_kite.agent import AgentMemory, Caller, NoteInput
 from memoket_kite.agent.hosts.project import Project
-from memoket_kite.agent.storage import receipts as receipts_module
+from memoket_kite.agent.storage import receipt_log
+from memoket_kite.agent.storage.maintenance.health import check_memory
 
 WORDS = (
     "beacon gateway release staging deploy schema auth cache index queue worker migration "
@@ -17,10 +18,10 @@ WORDS = (
 
 
 def test_a_year_of_use_keeps_logs_bounded_and_review_reasons_right(tmp_path, monkeypatch):
-    monkeypatch.setattr(receipts_module, "ROTATE_BYTES", 16 * 1024)
+    monkeypatch.setattr(receipt_log, "ROTATE_BYTES", 16 * 1024)
     random.seed(2026)
     home = tmp_path / "home"
-    path = home / "memory" / "agents.xml"
+    path = home / "memory" / "agents.sqlite3"
     projects = [Project(tmp_path / name) for name in ("atlas", "beacon", "comet")]
     for project in projects:
         project.root.mkdir()
@@ -66,7 +67,7 @@ def test_a_year_of_use_keeps_logs_bounded_and_review_reasons_right(tmp_path, mon
                 gone.update(agent.forget([victim], reason="outdated")["forgot"])
         now[0] += timedelta(days=3)
 
-    logs = [*receipts_module.archives(memory.receipts_path), memory.receipts_path]
+    logs = [*receipt_log.archives(memory.receipts_path), memory.receipts_path]
     assert all(log.exists() for log in logs)
     assert sum(log.stat().st_size for log in logs) <= 4 * 16 * 1024 + 4096
 

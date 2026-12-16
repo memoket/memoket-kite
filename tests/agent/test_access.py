@@ -10,18 +10,11 @@ from select import select
 
 import pytest
 
-from memoket_kite.agent import (
-    PERSON,
-    AgentMemory,
-    Caller,
-    NoteError,
-    NoteInput,
-    check_memory,
-    open_memory,
-)
+from memoket_kite.agent import PERSON, AgentMemory, Caller, NoteError, NoteInput, open_memory
 from memoket_kite.agent.access import grants
-from memoket_kite.agent.storage import receipts
-from memoket_kite.agent.storage.recovery import export_memory, import_memory
+from memoket_kite.agent.storage import receipt_log
+from memoket_kite.agent.storage.maintenance.health import check_memory
+from memoket_kite.agent.storage.maintenance.recovery import export_memory, import_memory
 from memoket_kite.cli import main
 
 from .helpers import read_receipts
@@ -180,7 +173,7 @@ def test_export_includes_grant_receipts_but_excludes_live_grants(
         assert "grants.json" not in tar.getnames()
     destination = tmp_path / "destination"
     assert import_memory(archive, home=destination)["receipts_skipped"] == 0
-    assert not (destination / "grants.json").exists()
+    assert not (destination / "grants.json").exists() and not grants.load(destination)
     imported = open_memory(Caller.agent("codex"), home=destination)
     assert issued in read_receipts(imported)
     assert imported.overview()["notes"][0]["held"] == "ask"
@@ -191,8 +184,8 @@ def test_export_includes_grant_receipts_but_excludes_live_grants(
 
 def test_cli_shows_personal_notes_only_with_two_terminal_streams(terminal, write_policy):
     owner = open_memory(PERSON)
+    owner._clock = lambda: datetime.now(timezone.utc) - timedelta(days=60)
     owner.remember([NoteInput(PRIVATE, kind="todo")])
-    owner.path.write_text(owner.path.read_text().replace('at="20', 'at="19'))
     write_policy(
         {
             "extends": "kite-default@0.1",
@@ -244,7 +237,7 @@ def test_failed_grant_receipt_does_not_leave_permission(terminal, home, monkeypa
     def broken(*args):
         raise StorageError("cannot append a receipt")
 
-    monkeypatch.setattr(receipts, "append", broken)
+    monkeypatch.setattr(receipt_log, "append", broken)
     assert terminal("grants", "add", "--agent", "codex", "--class", "health")[0] == 1
     assert not grants.load(home)
 

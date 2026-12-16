@@ -5,15 +5,15 @@ import json
 
 import pytest
 
-from memoket_kite import StorageError, _durable
+from memoket_kite import StorageError
 from memoket_kite.agent import PERSON, NoteInput, mcp
 from memoket_kite.agent.access import grants, keychain
+from memoket_kite.agent.hosts.shell import command_line
 from memoket_kite.agent.mcp import create_server
-from memoket_kite.agent.memory import MAX_IDS
-from memoket_kite.agent.storage import receipts
-from memoket_kite.agent.storage.store import command_line
+from memoket_kite.agent.notes import MAX_IDS
+from memoket_kite.agent.storage import receipt_log, receipts
 
-from .helpers import answer_with, read_receipts
+from .helpers import answer_with, fail_grant_save, read_receipts
 from .helpers import anyio_backend as anyio_backend
 from .helpers import backend as backend
 
@@ -260,14 +260,14 @@ async def test_a_failed_grant_receipt_blocks_release_and_undoes_permission(
 ):
     ids = _ids(open_as("cursor"), VISIT)
     reader = open_as()
-    original = receipts.append
+    original = receipt_log.append
 
     def fail_grant(path, receipt, at):
         if receipt.op == "grant":
             raise StorageError("could not record the grant")
         original(path, receipt, at)
 
-    monkeypatch.setattr(receipts, "append", fail_grant)
+    monkeypatch.setattr(receipt_log, "append", fail_grant)
     async with _client(reader, [], "always") as client:
         result = await client.call_tool("request_access", {"ids": ids, "reason": REASON})
     assert result.is_error and VISIT not in result.content[0].text
@@ -493,35 +493,30 @@ async def test_refusal_covers_original_classes_after_removal(open_as, mode, answ
 
 
 @pytest.mark.parametrize("mode", ["auto", "legacy"])
-async def test_grant_requires_a_receipt_even_after_a_failed_flush(open_as, home, mode, monkeypatch):
+async def test_grant_requires_a_receipt_even_after_an_uncertain_commit(
+    open_as, home, mode, monkeypatch
+):
     ids = _ids(open_as("cursor"), VISIT)
     reader = open_as()
-    flush = _durable.fsync_directory
-    original = receipts.append
+    fail_grant_save(monkeypatch, after_commit=True)
+    original = receipt_log.append
     hits = []
-
-    def fail_once(path):
-        if path == home and (home / "grants.json").exists() and not hits:
-            hits.append("flush")
-            raise OSError("failed after replacement")
-        flush(path)
 
     def check_pending(path, receipt, at):
         if receipt.op == "grant":
             hits.append("receipt")
             assert not grants.list_grants(home, reader._clock())
-            assert (home / "grants.json").exists()
+            assert grants.load(home)[0].id == receipt.grant
         original(path, receipt, at)
 
-    monkeypatch.setattr(_durable, "fsync_directory", fail_once)
-    monkeypatch.setattr(receipts, "append", check_pending)
+    monkeypatch.setattr(receipt_log, "append", check_pending)
     async with _client(reader, [], "always", mode=mode) as client:
         result = await client.call_tool("request_access", {"ids": ids, "reason": REASON})
         assert result.is_error and VISIT not in result.model_dump_json()
-        assert hits == ["flush"] and not grants.load(home)
+        assert not hits and not grants.load(home)
         assert open_as().overview()["notes"][0]["held"] == "ask"
         assert (await _request(client, ids))["granted"]
-    assert hits == ["flush", "receipt"]
+    assert hits == ["receipt"]
     failure, success = _records(reader)
     assert failure["refused"] == 1 and success["grant"] == grants.load(home)[0].id
 

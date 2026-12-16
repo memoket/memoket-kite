@@ -2,115 +2,46 @@
 
 from __future__ import annotations
 
-import os
-import re
 import secrets
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 
 from memoket_kite._durable import (
-    check_managed_folder,
     fsync_directory,
     private_directory,
     remove_file,
     sidecar_folder,
 )
 from memoket_kite.agent.hosts.project import Project
-from memoket_kite.agent.storage import receipts
-from memoket_kite.agent.storage.index import IndexNotFlushed, locked_index, read_index, write_index
-from memoket_kite.agent.storage.receipts import Receipt, valid_grant
+from memoket_kite.agent.storage import receipt_log
+from memoket_kite.agent.storage.accounts import index as access_index
+from memoket_kite.agent.storage.accounts import location as locations
+from memoket_kite.agent.storage.accounts.index import IndexNotFlushed, locked_index, write_index
+from memoket_kite.agent.storage.accounts.location import Location
+from memoket_kite.agent.storage.accounts.rows import (
+    INDEX_LIMIT,
+    LIFETIME,
+    Grant,
+    decode_grants,
+    parse_time,
+)
+from memoket_kite.agent.storage.receipts import Receipt
 from memoket_kite.errors import StorageError
 
-_LIFETIME = timedelta(days=182)
+# A full grant index plus the header and an escaped Windows receipt path.
+_PENDING_LIMIT = INDEX_LIMIT + (256 << 10)
 _FORMAT = "%Y-%m-%dT%H:%M:%SZ"
-_FIELDS = {"id", "agent", "classes", "project", "projectName", "granted", "expires", "how"}
-
-
-@dataclass(frozen=True)
-class Grant:
-    id: str
-    agent: str
-    classes: tuple[str, ...]
-    project: str
-    project_name: str
-    granted: str
-    expires: str
-    how: str
-
-    def receipt(self, op: str) -> Receipt:
-        return Receipt(
-            op,
-            self.agent,
-            self.project,
-            classes=self.classes,
-            how="cli" if op == "revoke" else self.how,
-            grant=self.id,
-        )
-
-    def as_dict(self) -> dict:
-        return {
-            "id": self.id,
-            "agent": self.agent,
-            "classes": list(self.classes),
-            "project": self.project,
-            "projectName": self.project_name,
-            "granted": self.granted,
-            "expires": self.expires,
-            "how": self.how,
-        }
 
 
 def new_id() -> str:
     return f"g-{secrets.token_hex(6)}"
 
 
-def _parse_time(value: str) -> datetime:
-    # strptime accepts missing zeroes, but grant dates must sort chronologically as text.
-    parsed = datetime.strptime(value, _FORMAT)
-    if parsed.strftime(_FORMAT) != value:
-        raise ValueError
-    return parsed
-
-
-def _checked(rows: list[dict]) -> list[Grant]:
-    """Reject the entire index if any entry is invalid or ambiguous."""
-    found = {}
-    for row in rows:
-        if (
-            row.keys() != _FIELDS
-            or not valid_grant(row["agent"], row["project"], row["classes"], row["id"])
-            or row["id"] in found
-            or not re.fullmatch(r"[0-9a-f]{12}", row["project"])
-            or not isinstance(row["projectName"], str)
-            or not row["projectName"]
-            or not isinstance(row["granted"], str)
-            or row["how"] not in ("cli", "ask")
-        ):
-            raise ValueError
-        granted = _parse_time(row["granted"])
-        if (granted + _LIFETIME).strftime(_FORMAT) != row["expires"]:
-            raise ValueError
-        found[row["id"]] = Grant(
-            row["id"],
-            row["agent"],
-            tuple(row["classes"]),
-            row["project"],
-            row["projectName"],
-            row["granted"],
-            row["expires"],
-            row["how"],
-        )
-    return list(found.values())
-
-
-def load(home: Path) -> list[Grant]:
+def load(home: Location) -> list[Grant]:
     """Read all grants, including expired entries."""
-    try:
-        return _checked(read_index(home, "grants"))
-    except (ValueError, OverflowError):
-        raise StorageError(f"{home / 'grants.json'} is damaged. No grants apply.") from None
+    return decode_grants(locations.read_rows(home, "grants"))
 
 
 @dataclass(frozen=True)
@@ -124,24 +55,17 @@ class _Change:
     def ids(self) -> set[str]:
         return {entry.id for entry in self.entries}
 
-    def prepare(self, home: Path) -> None:
-        folder = sidecar_folder(home / "grants.json")
+    def prepare(self, home: Location) -> None:
+        folder = sidecar_folder(locations.folder(home) / "grants.json")
         private_directory(folder)
         header = {"op": self.op, "at": self.at, "log": str(self.log) if self.log else None}
         rows = [header, *(entry.as_dict() for entry in self.entries)]
-        # A bulk revoke may cover the entire grants index. Leave room for the header.
-        write_index(folder, "pending", rows, compact=True)
+        write_index(folder, "pending", rows, compact=True, limit=_PENDING_LIMIT)
 
 
-def _pending(home: Path) -> _Change | None:
-    folder = sidecar_folder(home / "grants.json")
-    try:
-        check_managed_folder(folder)
-    except FileNotFoundError:
-        return None
-    except OSError as error:
-        raise StorageError(f"cannot check pending grants in {folder}") from error
-    rows = read_index(folder, "pending")
+def _pending(home: Location) -> _Change | None:
+    folder = sidecar_folder(locations.folder(home) / "grants.json")
+    rows = access_index.read_pending(folder, "pending", limit=_PENDING_LIMIT)
     if not rows:
         return None
     header = rows[0]
@@ -154,16 +78,14 @@ def _pending(home: Path) -> _Change | None:
             or (header["op"] == "grant" and len(rows) != 2)
         ):
             raise ValueError
-        _parse_time(header["at"])
+        parse_time(header["at"])
         log = Path(header["log"]) if header["log"] is not None else None
-        return _Change(header["op"], header["at"], log, _checked(rows[1:]))
+        return _Change(header["op"], header["at"], log, decode_grants(rows[1:]))
     except (TypeError, ValueError, OverflowError):
         raise StorageError(f"the pending grant change in {folder} is damaged") from None
 
 
-def check(home: Path) -> None:
-    """Check the grant index for damage or pending changes."""
-    load(home)
+def check_pending(home: Location) -> None:
     change = _pending(home)
     if change:
         first = change.entries[0].id
@@ -174,52 +96,47 @@ def check(home: Path) -> None:
         )
 
 
-def list_grants(home: Path, now: datetime, *, strict: bool = False) -> list[Grant]:
+def list_grants(home: Location, now: datetime, *, strict: bool = False) -> list[Grant]:
     """List active grants, returning no grants on read errors unless strict is set."""
-    path = home / "grants.json"
     at = now.astimezone(timezone.utc).strftime(_FORMAT)
     try:
-        for _ in range(3):
-            before = path.lstat()
-            entries = load(home)
-            change = _pending(home)
-            # A rollback between the two reads can remove both the grant and its marker.
-            if os.path.samestat(before, path.lstat()):
-                pending = change.ids if change else set()
-                return [
-                    entry
-                    for entry in entries
-                    if entry.id not in pending and entry.granted <= at < entry.expires
-                ]
-        raise StorageError(f"{path} kept changing. Try again.")
-    except FileNotFoundError:
-        return []
+        entries = load(home)
+        if not entries:
+            return []
+        change = _pending(home)
+        pending = change.ids if change else set()
+        # A rollback can remove the grant and its marker between the two reads.
+        confirmed = set(load(home))
+        return [
+            entry
+            for entry in entries
+            if entry in confirmed
+            and entry.id not in pending
+            and entry.granted <= at < entry.expires
+        ]
     except StorageError:
         if strict:
             raise
-    except OSError as error:
-        if strict:
-            raise StorageError(f"cannot read {path}") from error
-    return []
+        return []
 
 
 def _rows(entries: Sequence[Grant], now: datetime) -> list[dict]:
     at = now.astimezone(timezone.utc).strftime(_FORMAT)
     rows = [entry.as_dict() for entry in entries if entry.expires > at]
     try:
-        _checked(rows)
+        decode_grants(rows)
     except (ValueError, OverflowError):
         raise StorageError("cannot save invalid grants") from None
     return rows
 
 
-def save(home: Path, entries: Sequence[Grant], now: datetime) -> None:
+def save(home: Location, entries: Sequence[Grant], now: datetime) -> None:
     """Replace the grant index while holding its lock."""
-    write_index(home, "grants", _rows(entries, now))
+    locations.save_rows(home, "grants", _rows(entries, now))
 
 
-def _clear(home: Path) -> None:
-    folder = sidecar_folder(home / "grants.json")
+def _clear(home: Location) -> None:
+    folder = sidecar_folder(locations.folder(home) / "grants.json")
     remove_file(folder / "pending.json")
     fsync_directory(folder)
 
@@ -235,14 +152,14 @@ def _record_revocations(change: _Change, seen: set[tuple[str, str]]) -> None:
             continue
         try:
             # A writer may read the clock before waiting for the grants lock.
-            receipts.append(change.log, entry.receipt("revoke"), max(change.at, entry.granted))
+            receipt_log.append(change.log, entry.receipt("revoke"), max(change.at, entry.granted))
         except StorageError as error:
             failure = error
     if failure:
         raise StorageError(f"grants revoked, but some receipts are pending. {failure}") from failure
 
 
-def _recover(home: Path, log: Path | None, now: datetime) -> list[Grant]:
+def _recover(home: Location, log: Path | None, now: datetime) -> list[Grant]:
     """Under the grants lock, recover the pending change using only the caller's log."""
     change = _pending(home)
     if not change:
@@ -257,9 +174,9 @@ def _recover(home: Path, log: Path | None, now: datetime) -> list[Grant]:
     if len(kept) != len(entries):
         save(home, kept, now)
     else:
-        fsync_directory(home)  # The directory flush after replacement may have failed.
+        fsync_directory(locations.folder(home))
     if change.log is not None and log is not None:
-        seen = receipts.grant_events(log, ids)
+        seen = receipt_log.grant_events(log, ids)
         _record_revocations(change, seen)
         fsync_directory(log.parent)
     _clear(home)
@@ -267,21 +184,20 @@ def _recover(home: Path, log: Path | None, now: datetime) -> list[Grant]:
 
 
 def _apply(
-    home: Path,
+    home: Location,
     change: _Change,
     after: list[Grant],
     now: datetime,
     issue: Receipt | None = None,
 ) -> None:
     """Apply a change under the grants lock, taking the receipt lock second."""
-    rows = _rows(after, now)
     try:
         change.prepare(home)
     except IndexNotFlushed:
         _clear(home)
         raise
     try:
-        write_index(home, "grants", rows)
+        save(home, after, now)
     except IndexNotFlushed:
         if change.op == "grant":
             _recover(home, change.log, now)
@@ -296,7 +212,7 @@ def _apply(
     try:
         if change.log is not None:
             assert issue is not None
-            receipts.append(change.log, issue, change.at)
+            receipt_log.append(change.log, issue, change.at)
         _clear(home)
     except (StorageError, OSError) as error:
         # A failed flush can leave a visible grant without a marker. Recovery needs both.
@@ -315,7 +231,7 @@ def _apply(
 
 
 def add(
-    home: Path,
+    home: Location,
     agent: str,
     classes: Sequence[str],
     project: Project,
@@ -334,13 +250,13 @@ def add(
         project.id,
         project.name,
         utc.strftime(_FORMAT),
-        (utc + _LIFETIME).strftime(_FORMAT),
+        (utc + LIFETIME).strftime(_FORMAT),
         how,
     )
     issue = entry.receipt("grant")
     if describe is not None:
         describe(issue)
-    with locked_index(home, "grants"):
+    with locked_index(locations.folder(home), "grants"):
         _recover(home, log, now)
         change = _Change("grant", entry.granted, log, [entry])
         _apply(home, change, [*load(home), entry], now, issue)
@@ -348,11 +264,11 @@ def add(
 
 
 def revoke(
-    home: Path, grant_id: str | None, now: datetime, *, log: Path | None = None
+    home: Location, grant_id: str | None, now: datetime, *, log: Path | None = None
 ) -> list[Grant]:
     """Revoke one grant or all grants if grant_id is None."""
     at = now.astimezone(timezone.utc).strftime(_FORMAT)
-    with locked_index(home, "grants"):
+    with locked_index(locations.folder(home), "grants"):
         recovered = _recover(home, log, now)
         entries = load(home)
         kept = [entry for entry in entries if grant_id is not None and entry.id != grant_id]

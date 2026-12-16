@@ -4,18 +4,17 @@ from __future__ import annotations
 
 import base64
 import hashlib
-import os
 import re
 import shutil
 import subprocess
 import sys
 from pathlib import Path
 
-from memoket_kite.agent.hosts.project import disk_spelling
+from memoket_kite.agent.storage.accounts.index import memory_ids
+from memoket_kite.agent.storage.accounts.rows import validate_name
 from memoket_kite.errors import ConfigurationError, StorageError
 
 SERVICE = "memoket-kite"
-NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,95}")
 _SECURITY = "/usr/bin/security"
 _ENCODED = "kite-utf8:"
 UNAVAILABLE = "the system keychain is unavailable. Use macOS or Linux with secret-tool."
@@ -23,32 +22,6 @@ UNAVAILABLE = "the system keychain is unavailable. Use macOS or Linux with secre
 
 class ItemNotFound(StorageError):
     """The keychain confirmed the item is absent."""
-
-
-def validate_name(name: str) -> None:
-    if not isinstance(name, str) or not NAME.fullmatch(name):
-        raise ConfigurationError(
-            "a secret name is 1 to 96 letters, digits, '.', '_' or '-', starting with a "
-            "letter or digit"
-        )
-
-
-def memory_id(memory: Path) -> str:
-    """Return a stable account prefix without exposing the memory path."""
-    return memory_ids(memory)[0]
-
-
-def memory_ids(memory: Path) -> tuple[str, str]:
-    """Return account prefixes for the on-disk and supplied path spellings."""
-    try:
-        path = memory.resolve()
-    except (OSError, RuntimeError):
-        raise StorageError("cannot resolve the memory path for the system keychain") from None
-
-    def prefix(path: Path) -> str:
-        return hashlib.sha256(os.fsencode(path)).hexdigest()[:24]
-
-    return prefix(disk_spelling(path)), prefix(path)
 
 
 def backend(memory: Path, *, legacy: bool = False) -> Keychain:
@@ -74,8 +47,12 @@ class Keychain:
         return self._tool is not None
 
     def _account(self, name: str) -> str:
+        prefix = self._prefix
+        if match := re.fullmatch(r"@([0-9a-f]{32})\.(.+)", name):
+            token, name = match.groups()
+            prefix = "k" + hashlib.sha256(f"{prefix}/{token}".encode()).hexdigest()[:23]
         validate_name(name)
-        return f"{self._prefix}/{name}"
+        return f"{prefix}/{name}"
 
     def _run(self, operation: str, *args: str, data: bytes = b"") -> bytes:
         if self._tool is None:
@@ -85,13 +62,18 @@ class Keychain:
                 [self._tool, *args],
                 input=data,
                 stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
+                stderr=subprocess.PIPE if operation == "read" else subprocess.DEVNULL,
                 timeout=60,
             )
         except (OSError, subprocess.SubprocessError):
             raise StorageError(UNAVAILABLE) from None
         if result.returncode:
-            # A failed lookup can mean either a missing item or a keychain error.
+            if operation == "read" and (
+                result.returncode == 44
+                if self._tool == _SECURITY
+                else result.returncode == 1 and not result.stderr and not result.stdout
+            ):
+                raise ItemNotFound("the secret is missing from the system keychain")
             raise StorageError(f"could not {operation} the secret. Check the system keychain.")
         return result.stdout
 
@@ -108,7 +90,7 @@ class Keychain:
             if not (value.isascii() and value.isprintable()) or value.startswith(_ENCODED):
                 value = _ENCODED + base64.b64encode(data).decode("ascii")
             quoted = value.replace("\\", "\\\\").replace('"', '\\"')
-            command = f'add-generic-password -U -s {SERVICE} -a {account} -w "{quoted}"\n'
+            command = f'add-generic-password -s {SERVICE} -a {account} -w "{quoted}"\n'
             # The input buffer must also fit the terminator.
             if len(command) >= 4096:
                 raise ConfigurationError("the secret is too long for the macOS keychain command")

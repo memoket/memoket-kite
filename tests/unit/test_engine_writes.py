@@ -194,6 +194,7 @@ def test_a_staged_copy_left_by_a_killed_writer_is_removed_by_the_next_write(
     assert sorted(p.name for p in memory_path.parent.iterdir()) == ["memory.xml", "memory.xml.kite"]
 
 
+@POSIX
 def test_removing_a_staged_copy_is_flushed_before_the_write_replaces_the_file(
     memory_path, monkeypatch
 ):
@@ -202,36 +203,38 @@ def test_removing_a_staged_copy_is_flushed_before_the_write_replaces_the_file(
     sidecar.mkdir()
     (sidecar / "staging-k1ll3d00.xml").write_text("<codebook>a full copy</codebook>", "utf-8")
     events: list[tuple[str, Path]] = []
-    real_folder, real_replace = durable.fsync_directory, durable._replace
+    real_fsync, real_replace = os.fsync, durable._replace
 
-    def flushing(path):
-        events.append(("flush", Path(path)))
-        real_folder(path)
+    def flushing(descriptor):
+        if os.path.samestat(os.fstat(descriptor), sidecar.stat()):
+            events.append(("flush", sidecar))
+        real_fsync(descriptor)
 
     def replacing(source, target):
         events.append(("replace", Path(target)))
         real_replace(source, target)
 
-    monkeypatch.setattr(durable, "fsync_directory", flushing)
+    monkeypatch.setattr(os, "fsync", flushing)
     monkeypatch.setattr(durable, "_replace", replacing)
     _remember(Memory.load(memory_path), "after")
     assert events.index(("flush", sidecar)) < events.index(("replace", memory_path))
 
 
+@POSIX
 def test_a_sidecar_that_cannot_be_flushed_after_cleanup_stops_the_write(memory_path, monkeypatch):
     _offline(monkeypatch)
     sidecar = durable.sidecar_folder(memory_path)
     sidecar.mkdir()
     (sidecar / "staging-k1ll3d00.xml").write_text("<codebook>a full copy</codebook>", "utf-8")
     before = memory_path.read_bytes()
-    real_folder = durable.fsync_directory
+    real_fsync = os.fsync
 
-    def failing(path):
-        if Path(path) == sidecar:
+    def failing(descriptor):
+        if os.path.samestat(os.fstat(descriptor), sidecar.stat()):
             raise OSError(errno.EIO, "flush failed")
-        real_folder(path)
+        real_fsync(descriptor)
 
-    monkeypatch.setattr(durable, "fsync_directory", failing)
+    monkeypatch.setattr(os, "fsync", failing)
     with pytest.raises(StorageError, match="cannot flush the folder"):
         _remember(Memory.load(memory_path), "refused")
     assert memory_path.read_bytes() == before
@@ -552,7 +555,8 @@ def test_a_sidecar_that_cannot_be_listed_stops_the_write(memory_path, monkeypatc
     listing = os.scandir
 
     def refused(path="."):
-        if Path(path) == sidecar:
+        status = os.fstat(path) if isinstance(path, int) else os.stat(path)
+        if os.path.samestat(status, sidecar.stat()):
             raise failure(13, "The listing failed", str(path))
         return listing(path)
 

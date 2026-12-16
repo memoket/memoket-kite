@@ -11,40 +11,38 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from memoket_kite import StorageError, _durable
-from memoket_kite.agent import AgentMemory, Caller, NoteInput, check_memory
+from memoket_kite.agent import AgentMemory, Caller, NoteInput
 from memoket_kite.agent.access import grants
-from memoket_kite.agent.storage import index, receipts
+from memoket_kite.agent.storage import receipt_log, receipts
+from memoket_kite.agent.storage.accounts import index as access_index
+from memoket_kite.agent.storage.maintenance.health import check_memory
 from memoket_kite.cli import main
 
-from .helpers import fail_grant_replace
+from .helpers import fail_grant_save
 
 NOW = datetime(2026, 12, 5, 8, 0, tzinfo=timezone(timedelta(hours=-5)))
 EXPIRES = NOW + timedelta(days=182)
 
 
-def test_a_grant_lasts_182_days_and_is_pruned_only_on_write(home, demo):
+def test_grants_expire_after_182_days_and_are_pruned_on_write(home, demo, memory_file):
     path = home / "grants.json"
     assert grants.list_grants(home, NOW) == [] and not home.exists()
     grant = grants.add(home, "codex", ["health", "money", "health"], demo, NOW)
     assert re.fullmatch(r"g-[0-9a-f]{12}", grant.id)
-    assert json.loads(path.read_bytes()) == {
-        "version": 1,
-        "grants": [
-            {
-                "id": grant.id,
-                "agent": "codex",
-                "classes": ["health", "money"],
-                "project": demo.id,
-                "projectName": demo.name,
-                "granted": "2026-12-05T13:00:00Z",
-                "expires": "2027-06-05T13:00:00Z",
-                "how": "cli",
-            }
-        ],
+    assert not path.exists()
+    assert grant.as_dict() == {
+        "id": grant.id,
+        "agent": "codex",
+        "classes": ["health", "money"],
+        "project": demo.id,
+        "projectName": demo.name,
+        "granted": "2026-12-05T13:00:00Z",
+        "expires": "2027-06-05T13:00:00Z",
+        "how": "cli",
     }
     if sys.platform != "win32":
         assert stat.S_IMODE(home.stat().st_mode) == 0o700
-        for file in (path, home / "grants.json.lock"):
+        for file in (memory_file, home / "grants.json.lock"):
             assert stat.S_IMODE(file.stat().st_mode) == 0o600
     assert grants.list_grants(home, NOW - timedelta(seconds=1)) == []
     assert grants.list_grants(home, NOW) == [grant]
@@ -188,12 +186,13 @@ def test_grant_dates_require_utc_stamps(active_grant, capsys, field, value):
 
 
 def test_grant_files_at_the_size_limit_are_valid(home, active_grant, capsys):
-    reader, _ = active_grant
+    reader, row = active_grant
     path = home / "grants.json"
-    path.write_bytes(path.read_bytes().ljust(4 << 20))
+    data = json.dumps({"version": 1, "grants": [row]}).encode().ljust(4 << 20)
+    path.write_bytes(data)
+    assert access_index.read_index(home, "grants") == [row]
     assert reader.overview()["notes"][0]["rule"] == "kite.read.granted"
-    with path.open("ab") as out:
-        out.write(b" ")
+    path.write_bytes(data + b" ")
     _assert_unusable(reader, capsys, "damaged. It exceeds the limit of 4,194,304 bytes")
 
 
@@ -250,8 +249,9 @@ def test_oversized_grants_are_rejected_before_reading_the_body(
 def test_unusable_grants_keep_notes_held_and_report_the_cause(
     home, active_grant, capsys, monkeypatch, problem, message
 ):
-    reader, _ = active_grant
+    reader, row = active_grant
     path = home / "grants.json"
+    path.write_text(json.dumps({"version": 1, "grants": [row]}))
     if problem == "symlink":
         if sys.platform == "win32":
             pytest.skip("creating a symlink can require extra privileges")
@@ -262,14 +262,14 @@ def test_unusable_grants_keep_notes_held_and_report_the_cause(
     elif problem == "unreadable":
         path.chmod(0)
         if os.access(path, os.R_OK):  # Privileged test runners can still read mode 000.
-            original = index.open_regular
+            original = access_index.open_regular
 
             def denied(target):
                 if target == path:
                     raise PermissionError
                 return original(target)
 
-            monkeypatch.setattr(index, "open_regular", denied)
+            monkeypatch.setattr(access_index, "open_regular", denied)
     else:
         path.write_bytes(path.read_text().encode("utf-16"))
     _assert_unusable(reader, capsys, message)
@@ -280,6 +280,7 @@ def test_unusable_grants_keep_notes_held_and_report_the_cause(
 def test_linked_grants_file_gives_no_access(home, demo, link):
     path = home / "grants.json"
     grant = grants.add(home, "codex", ["health"], demo, NOW)
+    path.write_text(json.dumps({"version": 1, "grants": [grant.as_dict()]}))
     target = path.rename(home / "target")
     link(target, path)
     assert grants.list_grants(home, NOW) == []
@@ -288,14 +289,14 @@ def test_linked_grants_file_gives_no_access(home, demo, link):
     assert json.loads(target.read_bytes())["grants"] == [grant.as_dict()]
 
 
-def test_failed_replace_preserves_the_previous_grants(home, demo, monkeypatch):
+def test_failed_save_preserves_grants(home, demo, monkeypatch):
     grant = grants.add(home, "codex", ["health"], demo, NOW)
-    fail_grant_replace(monkeypatch, home)
-    with pytest.raises(StorageError, match="grants.json"):
+    fail_grant_save(monkeypatch)
+    with pytest.raises(StorageError, match="grant write failed"):
         grants.add(home, "cursor", ["health"], demo, NOW)
     assert grants.load(home) == [grant]
     assert grants.list_grants(home, NOW) == [grant]
-    grants.check(home)
+    grants.check_pending(home)
     assert not _durable.list_managed(home)
 
 
@@ -342,5 +343,5 @@ def test_grant_receipts_merge_only_the_authorized_disclosures(home, demo):
     ]
     incoming = b"".join(json.dumps(row).encode() + b"\n" for row in valid + invalid)
     path = home / "receipts.jsonl"
-    assert receipts.merge(path, [incoming]).skipped == len(invalid)
-    assert receipts.read(path) == (valid, False)
+    assert receipt_log.merge(path, [incoming]).skipped == len(invalid)
+    assert receipt_log.read(path) == (valid, False)

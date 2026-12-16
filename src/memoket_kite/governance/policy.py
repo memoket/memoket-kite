@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import errno
 import functools
+import hashlib
 import json
 import os
 import stat
@@ -424,3 +425,15 @@ def _parsed(data: bytes) -> tuple[Policy, tuple[PolicyError, ...]]:
     except ValueError as error:
         return default_policy(), (PolicyError("$", f"is not valid JSON: {error}"),)
     return policy_from_override(parsed)
+
+
+def policy_fingerprint(policy: Policy) -> str:
+    """The SHA-256 of the policy in effect, the same for equal rules wherever they are."""
+    text = json.dumps(policy.as_dict(), sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def current_policy(home: str | os.PathLike[str] | None) -> tuple[str | None, Policy]:
+    """Return the local policy and its fingerprint, omitted for invalid rules."""
+    policy, errors = PolicySource(home).current()
+    return (None if errors else policy_fingerprint(policy)), policy

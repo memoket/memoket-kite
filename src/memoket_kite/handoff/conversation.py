@@ -9,8 +9,8 @@ from dataclasses import dataclass
 from itertools import chain
 from pathlib import Path
 
-from memoket_kite.agent.memory import utf16_length
 from memoket_kite.governance import Policy
+from memoket_kite.governance._jstext import utf16_length
 from memoket_kite.handoff.crossing import Crossing, Masked, SecretMask
 from memoket_kite.handoff.server import CHANGED, HandoffError
 

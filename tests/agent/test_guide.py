@@ -9,15 +9,11 @@ from pathlib import Path
 
 import pytest
 
-from memoket_kite.agent.hosts.agents import AGENTS
+from memoket_kite.agent.hosts.catalog import AGENTS
 from memoket_kite.agent.mcp import SERVER_NAME
-from memoket_kite.agent.memory import (
-    MAX_QUERY,
-    PAYLOAD_LIMIT,
-    TOTALS_LIMIT,
-    NoteInput,
-)
-from memoket_kite.agent.storage.fingerprint import is_reference
+from memoket_kite.agent.notes import MAX_QUERY, NoteInput
+from memoket_kite.agent.operations.recall import PAYLOAD_LIMIT, TOTALS_LIMIT
+from memoket_kite.agent.storage.erasure.fingerprint import is_reference
 from memoket_kite.cli import main
 from memoket_kite.governance.conformance import generated_key
 
@@ -45,7 +41,7 @@ def test_the_guide_installs_and_removes_each_host(host, remove, variable, monkey
         "memoket_kite.agent.hosts.agents.kite_executable", lambda: Path("/path/to/kite")
     )
     # The guide shows the bare command, as for a host found on PATH.
-    monkeypatch.setattr("memoket_kite.agent.hosts.agents.host_command", lambda machine, name: None)
+    monkeypatch.setattr("memoket_kite.agent.hosts.catalog.host_command", lambda machine, name: None)
     monkeypatch.setattr(
         "subprocess.run", lambda *a, **kw: pytest.fail("--print ran a host command")
     )
@@ -215,3 +211,14 @@ def test_the_handoff_setup_installs_both_panes_and_enables_codex_hooks():
         assert command in commands
     prose = " ".join(section.lower().split())
     assert "restart codex" in prose and "trust" in prose and "hooks" in prose
+
+
+def test_api_reference_names_the_default_database(tmp_path, monkeypatch):
+    from memoket_kite.agent.storage.files import memory_location
+
+    monkeypatch.delenv("KITE_MEMORY", raising=False)
+    reference = (DOCS / "api.md").read_text("utf-8")
+    default = memory_location(home=tmp_path)
+    assert default == tmp_path / "memory" / "agents.sqlite3"
+    assert "location defaults to `$KITE_MEMORY` or\n`$KITE_HOME/memory/agents.sqlite3`" in reference
+    assert "$KITE_HOME/memory/agents.xml" not in reference

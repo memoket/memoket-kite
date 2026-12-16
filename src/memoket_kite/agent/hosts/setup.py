@@ -17,8 +17,9 @@ from pathlib import Path
 from typing import NamedTuple, Protocol, TextIO
 
 from memoket_kite import __version__
+from memoket_kite._durable import same_folder
 from memoket_kite.agent.mcp import SERVER_NAME
-from memoket_kite.agent.storage.store import memory_location
+from memoket_kite.agent.storage.files import memory_location
 from memoket_kite.errors import KiteError
 from memoket_kite.governance.policy import kite_home
 
@@ -315,13 +316,6 @@ def _reached_through_link(path: Path, home: Path) -> bool:
     return False
 
 
-def same_folder(one: Path, other: Path) -> bool:
-    try:
-        return os.path.realpath(one) == os.path.realpath(other) or os.path.samefile(one, other)
-    except OSError:
-        return False
-
-
 def _retire(
     legacy: Path | None,
     skill: Path,
@@ -341,7 +335,9 @@ def _retire(
     # CODEX_HOME at ~/.agents or at Claude Code's folder, in another letter case or through a
     # linked skills folder, makes the copy that skill. A hard link elsewhere is a second name
     # and may go.
-    if any(same_folder(legacy.parent, kept.parent) for kept in (skill, claude)):
+    if any(
+        same_folder(legacy.parent, kept.parent, resolve_missing=True) for kept in (skill, claude)
+    ):
         return
     try:
         text = _lf_text(legacy)

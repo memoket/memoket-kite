@@ -9,23 +9,21 @@ from dataclasses import dataclass, field
 from threading import Lock
 from typing import TYPE_CHECKING, Annotated, Literal, TypeVar
 
+from memoket_kite.agent.access.reader import AccessRequest, SessionScopes, approval_digest
 from memoket_kite.agent.access.secret_offers import CommittedError
-from memoket_kite.agent.memory import (
+from memoket_kite.agent.hosts.shell import command_line
+from memoket_kite.agent.memory import AgentMemory
+from memoket_kite.agent.notes import (
     DEFAULT_LIMIT,
     MAX_IDS,
     MAX_LIMIT,
     MAX_NOTES,
     MAX_REASON,
-    MAX_TOPIC,
-    MAX_TOPICS,
-    AccessRequest,
-    AgentMemory,
     NoteInput,
-    SessionScopes,
-    approval_digest,
-    as_json,
 )
-from memoket_kite.agent.storage.store import command_line, printable
+from memoket_kite.agent.operations.recall import as_json
+from memoket_kite.agent.storage.notes.codebook import printable
+from memoket_kite.agent.storage.notes.records import MAX_TOPIC, MAX_TOPICS
 from memoket_kite.errors import ConfigurationError, KiteError
 from memoket_kite.governance.recognize import NOTE_FIELD_LIMIT
 

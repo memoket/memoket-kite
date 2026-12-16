@@ -1,0 +1,300 @@
+"""Read and validate portable, governed KITE XML."""
+
+from __future__ import annotations
+
+import codecs
+import io
+import os
+import re
+import xml.etree.ElementTree as ET
+from collections import Counter
+from collections.abc import Callable, Iterator
+from pathlib import Path
+
+from memoket_kite._durable import open_regular
+from memoket_kite.agent.storage import DamagedMemory
+from memoket_kite.agent.storage import database as sql
+from memoket_kite.agent.storage.erasure.fingerprint import Fingerprint
+from memoket_kite.agent.storage.notes.records import Note, Snapshot, Tombstone, note_problem
+from memoket_kite.core.algebra import Store
+from memoket_kite.errors import StorageError
+from memoket_kite.storage import GOVERNED
+
+GOVERNED_BY = "kite-policy/0.1"
+FORMAT = 1
+ROOT_TOPIC = "notes"
+_PARTS = {
+    "codebook": ("vocab", "timeline", "forgotten"),
+    "vocab": ("topic",),
+    "topic": ("use",),
+    "timeline": ("session",),
+    "session": ("line", "fact"),
+    "forgotten": ("gone",),
+}
+
+
+_DECLARED = re.compile(rb"""\sencoding\s*=\s*(["'])(.*?)\1""", re.DOTALL)
+_DECLARATION_LIMIT = 256
+_PLAIN_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]{0,63}")
+
+
+def read_legacy(path: Path) -> bytes:
+    try:
+        sql.regular(path)
+        with os.fdopen(open_regular(path), "rb") as handle:
+            if os.fstat(handle.fileno()).st_nlink > 1:
+                raise StorageError(f"{path} has more than one hard link")
+            return handle.read()
+    except FileNotFoundError:
+        raise
+    except OSError as error:
+        raise StorageError(f"cannot read the memory file {path}: {error}") from error
+
+
+def to_bytes(root: ET.Element) -> bytes:
+    """The memory file's bytes for `root`, indented, at the current format."""
+    root.set("format", str(FORMAT))
+    ET.indent(root, space="  ")
+    return ET.tostring(root, encoding="utf-8", xml_declaration=True)
+
+
+def validated(data: bytes, label: object) -> ET.Element:
+    """Validate memory structure and note limits before indexing."""
+
+    def within_limits(root: ET.Element) -> None:
+        for note in xml_notes(root):
+            problem = note_problem(note)
+            if problem is not None:
+                raise DamagedMemory(f"{label} holds the note {note.id!r} with {problem}")
+
+    return loads(data, label, check=within_limits)
+
+
+def _load_store(data: bytes, label: object) -> None:
+    try:
+        Store.load([io.BytesIO(data)], allow_governed=True)  # type: ignore[list-item]
+    except (ET.ParseError, ValueError) as error:
+        raise DamagedMemory(f"{label} fails validation: {printable(error)}") from error
+
+
+def loads(
+    data: bytes, label: object, check: Callable[[ET.Element], object] | None = None
+) -> ET.Element:
+    """Validate a governed memory with the engine loader."""
+    root = parse_memory(data, Path(str(label)))
+    if check is not None:
+        check(root)
+    _load_store(data, label)
+    return root
+
+
+def check_tree(root: ET.Element, label: object) -> None:
+    """Check the generated tree and load its serialized form with the engine."""
+    path = Path(str(label))
+    check_root(root, path)
+    problem = _structure_problem(root)
+    if problem is not None:
+        raise DamagedMemory(f"the shared memory file {path} {problem}")
+    root.set("format", str(FORMAT))
+    data = ET.tostring(root, encoding="utf-8", xml_declaration=True)
+    problem = encoding_problem(data)
+    if problem is not None:
+        raise DamagedMemory(f"the memory file {path} {problem}")
+    _load_store(data, label)
+
+
+def empty_memory() -> ET.Element:
+    root = ET.Element("codebook", {"id": "agents", GOVERNED: GOVERNED_BY, "format": str(FORMAT)})
+    vocab = ET.SubElement(root, "vocab")
+    ET.SubElement(vocab, "topic", code=ROOT_TOPIC, status="canonical", parents="", born="")
+    ET.SubElement(root, "timeline")
+    ET.SubElement(root, "forgotten")
+    return root
+
+
+def ensure_child(root: ET.Element, tag: str) -> ET.Element:
+    found = root.find(tag)
+    return found if found is not None else ET.SubElement(root, tag)
+
+
+def parse_memory(data: bytes, path: Path) -> ET.Element:
+    """Parse and validate governed memory XML."""
+    problem = encoding_problem(data)
+    if problem is not None:
+        raise DamagedMemory(f"the memory file {path} {problem}")
+    try:
+        root = ET.fromstring(data)
+    except (ET.ParseError, LookupError, ValueError) as error:
+        raise DamagedMemory(
+            f"the memory file {path} is not valid XML: {printable(error)}"
+        ) from error
+    check_root(root, path)
+    problem = _structure_problem(root)
+    if problem is not None:
+        raise DamagedMemory(f"the shared memory file {path} {problem}")
+    return root
+
+
+def check_root(root: ET.Element, path: Path) -> None:
+    """Raise StorageError for unsupported versions and DamagedMemory for malformed headers."""
+    written = root.get("format", "1")
+    readable = written.isascii() and written.isdigit() and len(written) < 6
+    if readable and int(written) > FORMAT:
+        raise StorageError(
+            f"{path} was written by a newer version of KITE (format {written}); "
+            "upgrade KITE to use it"
+        )
+    marker = root.get(GOVERNED)
+    if marker != GOVERNED_BY and (marker or "").startswith("kite-policy/"):
+        raise StorageError(
+            f"{path} is governed by {marker}, which this version of KITE does not know; "
+            "upgrade KITE to use it"
+        )
+    if marker != GOVERNED_BY:
+        raise DamagedMemory(
+            f"{path} is not a shared agent memory written by this version of KITE "
+            f"(its root lacks {GOVERNED}={GOVERNED_BY!r})"
+        )
+    if not readable:
+        raise DamagedMemory(f"{path} has an unreadable format version")
+
+
+def encoding_problem(data: bytes) -> str | None:
+    """Return the first UTF-8 problem before XML parsing, or None."""
+    if b"\0" in data:
+        return "is not UTF-8 text"
+    decoder = codecs.getincrementaldecoder("utf-8")()
+    view = memoryview(data)
+    try:
+        for start in range(0, len(view), 1 << 20):
+            decoder.decode(view[start : start + (1 << 20)])
+        decoder.decode(b"", final=True)
+    except UnicodeDecodeError:
+        return "is not UTF-8 text"
+    body = data[len(codecs.BOM_UTF8) :] if data.startswith(codecs.BOM_UTF8) else data
+    if body.startswith(b"<?xml"):
+        end = body.find(b"?>", 0, _DECLARATION_LIMIT)
+        if end < 0:
+            return "has an XML declaration longer than KITE writes"
+        declared = _DECLARED.search(body[:end])
+        if declared is not None and declared[2].lower() not in (b"utf-8", b"utf8"):
+            name = printable(declared[2].decode("utf-8"))
+            return f"declares the encoding {name!r}, and KITE reads only UTF-8"
+    return None
+
+
+def _structure_problem(root: ET.Element) -> str | None:
+    """Report structure that the governed memory writer cannot preserve."""
+    if root.tag != "codebook":
+        return f"has the root {_tag(root.tag)}, not <codebook>"
+    parts = Counter(child.tag for child in root)
+    if parts["timeline"] == 0:
+        return "is missing its timeline"
+    if any(count > 1 for count in parts.values()):
+        return "holds a part more than once; it has one vocab, timeline and forgotten list"
+    for element in root.iter():
+        allowed = _PARTS.get(element.tag, ())
+        for child in element:
+            if child.tag not in allowed:
+                return f"holds {_tag(child.tag)} inside {_tag(element.tag)}"
+        if element.tag == "session" and not _own_lines(element):
+            return "holds a source line that is not the source of exactly one note there"
+    live = [fact.get("id") for fact in root.iter("fact")]
+    gone = [item.get("id") for item in root.iterfind("forgotten/gone")]
+    if len(live) != len(set(live)):
+        return "holds the same note id more than once"
+    if not all(gone) or len(gone) != len(set(gone)):
+        return "has a missing or duplicate forgotten note id"
+    if set(live).intersection(gone):
+        return "lists a note as forgotten that it still holds"
+    return None
+
+
+def _own_lines(session: ET.Element) -> bool:
+    """Whether each line of `session` is the source of exactly one of its notes, and each
+    of its notes cites at most one line, one of that session."""
+    lines = [child.get("id") for child in session if child.tag == "line"]
+    sources = [citations(child) for child in session if child.tag == "fact"]
+    if len(sources) == 1:  # the session KITE writes for each note
+        return len(sources[0]) <= 1 and sources[0] == lines
+    if None in lines or any(len(source) > 1 for source in sources):
+        return False
+    cites = sorted(source[0] for source in sources if source)
+    return len(set(cites)) == len(cites) and cites == sorted(str(line) for line in lines)
+
+
+def citations(fact: ET.Element) -> list[str]:
+    return (fact.get("src") or "").split()
+
+
+def _tag(name: str) -> str:
+    """An element name as an error shows it; a name from a crafted file is escaped."""
+    return f"<{name}>" if _PLAIN_NAME.fullmatch(name) else repr(name)
+
+
+def printable(text: object) -> str:
+    """`text` with every character a terminal would not show as itself escaped."""
+    return "".join(c if c.isprintable() else repr(c)[1:-1] for c in str(text))
+
+
+def xml_snapshot(root: ET.Element) -> Snapshot:
+    return Snapshot(tuple(xml_notes(root)), tuple(xml_tombstones(root)))
+
+
+def same_memory(first: ET.Element, second: ET.Element) -> bool:
+    """Compare stored notes and tombstones, ignoring derived vocabulary and metadata."""
+    return _content(first) == _content(second)
+
+
+def _content(root: ET.Element) -> tuple[list[tuple[object, ...]], list[dict[str, str]]]:
+    rows = list(iter_note_rows(root))
+    return rows, [dict(gone.attrib) for gone in root.iterfind("forgotten/gone")]
+
+
+def xml_notes(root: ET.Element) -> Iterator[Note]:
+    for note, *_ in iter_note_rows(root):
+        yield note
+
+
+def iter_note_rows(
+    root: ET.Element,
+) -> Iterator[tuple[Note, str, str | None, str | None, str | None]]:
+    """Missing provenance is treated as external, with an unknown speaker."""
+    for session in root.iterfind("timeline/session"):
+        lines = {line.get("id"): line.text or "" for line in session.findall("line")}
+        for fact in session.findall("fact"):
+            cited = citations(fact)
+            note = Note(
+                id=fact.get("id") or "",
+                kind=fact.get("note") or "fact",
+                text=fact.text or "",
+                topics=tuple((fact.get("topics") or "").split()),
+                source=lines.get(cited[0]) if cited else None,
+                scope="everywhere" if fact.get("scope") == "everywhere" else "project",
+                project=session.get("project") or None,
+                project_name=session.get("title") or None,
+                by=fact.get("by") or fact.get("who") or "",
+                at=fact.get("at") or session.get("date") or "",
+                origin=fact.get("origin") or "agent",
+                speaker=fact.get("speaker") or "other",
+                trust=fact.get("trust") or "external",
+            )
+            yield (
+                note,
+                fact.get("classes", ""),
+                session.get("id"),
+                session.get("date"),
+                cited[0] if cited else None,
+            )
+
+
+def xml_tombstones(root: ET.Element) -> Iterator[Tombstone]:
+    for gone in root.iterfind("forgotten/gone"):
+        yield Tombstone(
+            id=gone.get("id") or "",
+            fingerprints=tuple(
+                Fingerprint(digest, frozenset(gone.get(f"{prefix}prints", "").split()))
+                for prefix in ("", "source-")
+                if (digest := gone.get(f"{prefix}digest"))
+            ),
+        )

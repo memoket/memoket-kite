@@ -145,12 +145,19 @@ memory.recall("release day")
 ```
 
 `open_memory(caller, *, memory=None, home=None, project=None, project_env=None,
-no_project=False, interactive=False)` returns an `AgentMemory` for one caller. It selects the project
-folder from `project`, then the variable named by `project_env`, then the current
-working directory; an empty or unexpanded `${...}` value is skipped. With
-`no_project=True` nothing is bound, and only preferences saved for every project apply. The XML location defaults to `$KITE_MEMORY` or
-`$KITE_HOME/memory/agents.xml`. A relative `$KITE_HOME` raises `ConfigurationError`.
-Use `path` and `receipts_path` on the returned memory to find both files.
+no_project=False, interactive=False)` returns an `AgentMemory` for one caller.
+It selects the project folder from `project`, then the variable named by
+`project_env`, then the current working directory. KITE skips empty or
+unexpanded `${...}` values. With `no_project=True`, only preferences saved
+for every project apply.
+
+The database location defaults to `$KITE_MEMORY` or
+`$KITE_HOME/memory/agents.sqlite3`. A relative `$KITE_HOME` raises `ConfigurationError`.
+Use `path` and `receipts_path` on the returned memory to find the database
+and receipt log. An existing `.xml` path selects the corresponding SQLite
+database and [migrates the XML](agent-memory.md#migration-from-xml).
+Grants and the index of secret names stay in local database tables.
+Exports include placeholders and receipts but omit both tables.
 
 - `Caller.agent(name)` uses an agent identity. `PERSON` uses the identity of the terminal user.
   For `PERSON`, the CLI sets `interactive=True` when both input and output
@@ -173,7 +180,7 @@ Use `path` and `receipts_path` on the returned memory to find both files.
   `memoket_kite.agent.repair_memory(memory=None, home=None, *,
   drop_fingerprints=False)` runs `kite memory repair` and returns what it restored and
   tidied. See [Snapshots and repair](agent-memory.md#snapshots-and-repair).
-  The CLI uses three internal functions in `memoket_kite.agent.storage.recovery`
+  The CLI uses three internal functions in `memoket_kite.agent.storage.maintenance.recovery`
   for `kite memory export` and `kite memory import`. They are
   `export_memory(target, memory=None, home=None)`, `export_notes(target, memory=None,
   home=None)` and `import_memory(source, memory=None, home=None, *, replace=False,
@@ -184,7 +191,7 @@ Use `path` and `receipts_path` on the returned memory to find both files.
   `PolicyFileError` reports a policy that prevents recall or remember. Both derive from `KiteError`.
 
 
-`Memory.load` refuses the shared memory file with `StorageError`, because its
+`Memory.load` refuses governed XML with `StorageError` because its
 notes must pass through the policy on every read. Read them with this API,
 `kite recall` or the `kite_memory` MCP server. `Memory.governed` is therefore
 false for every loaded memory.

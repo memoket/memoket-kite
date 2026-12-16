@@ -9,9 +9,9 @@ import pytest
 
 from memoket_kite.agent.access import keychain, secret_names, secret_offers
 from memoket_kite.agent.mcp import create_server
-from memoket_kite.agent.memory import SECRET_NOTICE
-from memoket_kite.agent.storage import receipts
-from memoket_kite.agent.storage.store import Edit
+from memoket_kite.agent.operations.writes import SECRET_NOTICE
+from memoket_kite.agent.storage import receipt_log
+from memoket_kite.agent.storage.notes.edit import Edit
 from memoket_kite.errors import StorageError
 from memoket_kite.governance.conformance import generated_key
 
@@ -74,7 +74,7 @@ async def test_one_question_covers_secrets_in_text_source_and_topics(
     first, second, _ = [row["id"] for row in data["stored"]]
     entries = secret_names.load(home)
     assert len(entries) == len(backend.values) == 3
-    names = {value: name for name, value in backend.values.items()}
+    names = {value: name for name, value in backend.named.items()}
     for value, kind in ((PASSWORD, "password"), (PIN, "pin"), (KEY, "github")):
         assert re.fullmatch(f"codex-{kind}-[a-f0-9]{{4}}", names[value])
         assert_absent_from_files(home, value)
@@ -95,15 +95,15 @@ async def test_one_question_covers_secrets_in_text_source_and_topics(
     assert shown[second]["topics"] == ["release"]
 
     code, listed, _ = terminal("secret", "list")
-    assert code == 0 and set(listed.splitlines()) == set(backend.values)
+    assert code == 0 and set(listed.splitlines()) == set(backend.named)
     assert terminal("secret", "remove", names[PASSWORD])[0] == 0
-    assert names[PASSWORD] not in backend.values
+    assert names[PASSWORD] not in backend.named
     assert memory.forget([second])["forgot"] == [second]
     assert not any(n["id"] == first for n in memory.overview()["notes"])
     code, listed, _ = terminal("secret", "list")
     assert code == 0
     for value in (PIN, KEY):
-        assert backend.values[names[value]] == value
+        assert backend.named[names[value]] == value
         assert f"{names[value]} (placeholder missing)" in listed
 
 
@@ -113,7 +113,7 @@ async def test_repeated_spans_across_a_single_note_have_distinct_names(open_as, 
     assert len(questions) == 1 and len(data["stored"]) == 1
     assert list(backend.values.values()) == [KEY, KEY]
     (row,) = memory.overview()["notes"]
-    assert all(f"[secret {name} in the system keychain]" in row["text"] for name in backend.values)
+    assert all(f"[secret {name} in the system keychain]" in row["text"] for name in backend.named)
 
 
 @pytest.mark.parametrize("mode", ["legacy", "auto"])
@@ -133,7 +133,7 @@ async def test_each_approved_submission_creates_a_new_item_and_placeholder(
     entries = secret_names.load(home)
     assert len(ids) == len(entries) == len(backend.values) == 2
     assert {entry.note for entry in entries} == ids
-    assert backend.values == {entry.name: PIN for entry in entries}
+    assert backend.named == {entry.name: PIN for entry in entries}
 
 
 @pytest.mark.parametrize("mode", ["legacy", "auto"])
@@ -154,6 +154,8 @@ async def test_keep_round_trips_the_multiline_body_through_the_adapter(
             saved.append(data)
             return b""
         assert operation == "read"
+        if not saved:
+            raise keychain.ItemNotFound("absent")
         return saved[0]
 
     monkeypatch.setattr(adapter, "_run", run)
@@ -167,7 +169,7 @@ async def test_keep_round_trips_the_multiline_body_through_the_adapter(
     assert not data["refused"] and [row["index"] for row in data["stored"]] == [0, 1]
     (entry,) = secret_names.load(home)
     assert entry.note == data["stored"][0]["id"]
-    assert adapter.get(entry.name) == body
+    assert secret_names.show(memory._file, entry.name) == body
     rows = {row["id"]: row for row in memory.overview()["notes"]}
     assert rows[entry.note]["text"] == text.replace(
         body, f"[secret {entry.name} in the system keychain]"
@@ -177,10 +179,13 @@ async def test_keep_round_trips_the_multiline_body_through_the_adapter(
         assert_absent_from_files(home, line)
 
 
-async def test_mac_command_size_limit_does_not_report_a_keychain_outage(open_as, home, monkeypatch):
+async def test_mac_command_size_limit_does_not_report_a_keychain_outage(
+    open_as, home, monkeypatch, backend
+):
     memory = open_as()
     monkeypatch.setattr(keychain, "_SECURITY", "fake-security")
     adapter = keychain.Keychain(memory.path, "fake-security")
+    monkeypatch.setattr(adapter, "get", backend.get)
     monkeypatch.setattr(adapter, "_run", lambda *a, **kw: pytest.fail("ran a command"))
     monkeypatch.setattr(keychain, "backend", lambda memory: adapter)
     text = '{"api_key":"' + "雪" * 1100 + '"}'
@@ -241,7 +246,7 @@ async def test_keychain_failure_keeps_ordinary_notes_and_rolls_back_values(
     assert "unavailable" in data["refused"][0]["notice"]
     if failure == "second put":
         assert len(set(attempts)) == len(attempts) == 2
-        assert backend.put_count == 1 and deleted == [attempts[0]]
+        assert backend.put_count == 1 and deleted == attempts[:1]
     else:
         assert not attempts and not deleted
     assert not backend.values and not secret_names.load(home)
@@ -262,7 +267,7 @@ async def test_a_secret_in_a_new_source_is_not_lost_to_deduplication(open_as, ba
     note_id = data["stored"][0]["id"]
     assert note_id != first["stored"][0]["id"]
     (entry,) = secret_names.load(home)
-    assert entry.note == note_id and backend.values == {entry.name: KEY}
+    assert entry.note == note_id and backend.named == {entry.name: KEY}
     rows = {row["id"]: row for row in open_as().overview()["notes"]}
     assert rows[note_id]["source"] == f"[secret {entry.name} in the system keychain]"
 
@@ -271,8 +276,8 @@ async def test_login_placeholders_pass_secret_detection(open_as, backend):
     memory = open_as()
     _, result = await _offer(memory, [{"text": f"Login is sam / {PASSWORD}."}])
     assert not result["refused"]
-    (name,) = backend.values
-    assert backend.values[name] == PASSWORD
+    (name,) = backend.named
+    assert backend.named[name] == PASSWORD
     (row,) = memory.overview()["notes"]
     assert row["text"] == f"Login is sam / [secret {name} in the system keychain]."
 
@@ -356,7 +361,7 @@ async def test_an_imported_placeholder_reserves_its_name(open_as, backend, monke
         secret_offers, "secrets", SimpleNamespace(token_hex=lambda n: next(suffixes))
     )
     await _offer(open_as(), [{"text": f"Password: {PASSWORD}"}])
-    assert backend.values == {"codex-password-face": PASSWORD}
+    assert backend.named == {"codex-password-face": PASSWORD}
 
 
 @pytest.mark.parametrize("mode", ["auto", "legacy"])
@@ -368,7 +373,7 @@ async def test_failed_writes_keep_names_consistent_with_stored_placeholders(
     await _offer(memory, [{"text": KEY}])
     before = secret_names.load(home)
     saved = dict(backend.values)
-    commit, append = Edit.commit, receipts.append
+    commit, append = Edit.commit, receipt_log.append
 
     def fail_commit(edit):
         if failure == "after":
@@ -384,7 +389,7 @@ async def test_failed_writes_keep_names_consistent_with_stored_placeholders(
         raise StorageError("simulated delete failure")
 
     if failure == "receipt":
-        monkeypatch.setattr(receipts, "append", fail_receipt)
+        monkeypatch.setattr(receipt_log, "append", fail_receipt)
     else:
         monkeypatch.setattr(Edit, "commit", fail_commit)
     if failure == "delete":
@@ -404,7 +409,7 @@ async def test_failed_writes_keep_names_consistent_with_stored_placeholders(
         assert records[-1]["refused"] == 1
     else:
         (entry,) = entries[1:]
-        assert backend.values[entry.name] == PASSWORD
+        assert backend.named[entry.name] == PASSWORD
         if failure == "delete":
             assert entry.note not in rows
             assert entry.name in result.content[0].text and "secret list" in result.content[0].text
