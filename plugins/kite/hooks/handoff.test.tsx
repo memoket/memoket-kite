@@ -45,7 +45,7 @@ function world(on: On, options: { hasKite?: boolean; hasTranscript?: boolean; ho
   const held = new Map<string, FakeFile>()
   if (options.hasTranscript !== false) held.set(LIVE, { text: '{"type":"user","message":{"content":"Check my appointments"}}\n', mtimeMs: NOW })
   if (options.hasKite !== false) {
-    held.set(KITE_JSON, { text: JSON.stringify({ kite: KITE, version: '0.2.0' }), mtimeMs: NOW })
+    held.set(KITE_JSON, { text: JSON.stringify({ kite: KITE, version: '2.0.0' }), mtimeMs: NOW })
     held.set(KITE, { text: '#!/bin/sh\n', mtimeMs: NOW })
   }
   const runs: Run[] = []

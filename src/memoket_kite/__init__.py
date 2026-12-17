@@ -17,7 +17,7 @@ from memoket_kite.errors import (
 from memoket_kite.fact import Answer, Fact
 from memoket_kite.memory import Memory
 
-__version__ = "0.2.0"
+__version__ = "2.0.0"
 
 __all__ = [
     "Memory",

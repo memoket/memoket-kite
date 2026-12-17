@@ -11,7 +11,7 @@ test('KITE_HOME set to ~ is the home folder, as the CLI reads it: its policy and
   const kite = 'C:/Garden/bin/kite.exe'
   const fake = fakeDollar({
     [`${HOME}/policy.json`]: { text: '{"alerts":{"send":"high"}}', mtimeMs: NOW },
-    [`${HOME}/kite.json`]: { text: JSON.stringify({ kite, version: '0.2.0' }), mtimeMs: NOW },
+    [`${HOME}/kite.json`]: { text: JSON.stringify({ kite, version: '2.0.0' }), mtimeMs: NOW },
     [HOME + '/rules.json']: { text: JSON.stringify({ itemLexicons: { money: ['piggy bank'] } }), mtimeMs: NOW },
     [kite]: { text: '', mtimeMs: NOW },
   })

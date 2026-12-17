@@ -1,36 +1,42 @@
 # Changelog
 
-## Unreleased
-
-- `Memory.load`, the research `Codebook.load` and the internal codebook loader refuse a shared agent memory, a file whose root is marked governed by a KITE policy, on the same read that loads it. The error names `kite recall` and the `kite_memory` MCP server, which apply the policy. Conversation memory files load as before. [Python API](docs/api.md#load)
-- Query plans check their `grep` and `grep_all` patterns, and `SymbolicQuery.text_pattern`, before they run. A pattern whose matching time can grow exponentially, or as a high power, with the text, through repeats, lookaheads or alternatives that match alike, counted repeats of a part that matches nothing, counted repeats over groups that run more than 16 times at one place wherever they stand, lookarounds, anchors and repeats over groups tried at every place a variable-length part can end, repeats over groups nested in a repeat, alternatives tried each time a repeat runs, a backreference, a flag turned on or off inside the pattern, a group that switches between ASCII and Unicode matching, a pattern longer than 500 characters, or plan patterns totalling more than 2000 characters raise `InvalidQueryError`; the executor and the plan compiler treat such a pattern like one that does not compile. A chain of words such as `jolene.*plan.*teach` runs as an ordered search that matches the same texts as the regular expression in bounded time. A stage whose patterns would take the plan past 2000 characters once its references are filled in is skipped, and a pattern the retrieval pipeline adds to a query is checked the same way. A cached plan that fails the check raises `PlanCacheError` at every cache lookup, the retry after a refused answer included, and is kept rather than compiled again. [Research API](docs/research-api.md)
-- `Memory.remember` takes a lock in the sidecar folder beside each conversation file, reloads the file and stages a verified replacement. It preserves permissions and group access, rejects unsafe locks and cleans up interrupted writes. If another writer changed topics or entities, retry after `StorageError`. `Memory.load` resolves symbolic links once. Hard links are unsupported. [Python API](docs/api.md#experimental-remember)
-- Conversation codebooks carry a `format` version on the root. A file without one is format 1; a file with a newer format is refused on load and write, and appending a session records `format="1"`. [Codebook format](docs/codebook-format.md)
+## 2.0.0
 
 ### Shared agent memory
 
-- Local reads check a [10-second deadline](docs/agent-memory.md#read-time-limits). The standalone `kite-mcp` server waits up to 60 seconds for recall and answer by default. Set `--timeout` to change the wait.
-- `remember` can suggest earlier notes a short update may replace. Check `may_supersede` before linking a revision.
-- [Query with a plan](docs/agent-memory.md#query-with-a-plan) to filter, rank and count visible notes locally. Agents can list available values without reading held content.
-- [Attach existing memory](docs/agent-memory.md#attach-existing-memory) with `kite memory attach PATH`. Agents read its notes under the same policy and class grants as agent notes. Notes from attached memory are read-only. The standalone `kite-mcp` server refuses attached files and screens new messages and titles for secrets before calling the provider.
-- [Change a decision](docs/agent-memory.md#change-a-decision) with `kite remember --supersedes ID`. Recall and overview show the latest decision. `kite history ID` and MCP `history` apply the current read rules to each revision. Use `kite forget ID --chain` to remove linked notes you have permission to erase.
-- Set the last valid day in UTC with `--valid-until YYYY-MM-DD`. Recall and overview count expired notes separately. Use `kite memory check` to find them and `kite memory extend` to change the end date.
-- Agents can add sources to a shared note. KITE checks each source and the combined classes, so one sensitive source can hold the entire note. The prompt names all deciding classes. If any source requires approval for that revision, a class grant cannot release it. Agents can withdraw their own contributions. The person can remove all sources.
-- [Memory Policy 0.2](governance/README.md#evaluation-order) lets agents read their own notes in the same project. The defaults ignore the speaker. Overrides extending `kite-default@0.1` keep their rules.
-- [Recognition](governance/README.md#values-in-a-note) checks values, names and context to distinguish sensitive details from software terms. Python and TypeScript share the same lowercase table and support `context` in policy classes.
-- Agents can [request access](governance/README.md#access-to-held-notes) to cards marked `"requestable": true`. **Allow for this session** covers reads, same-source retries and similarity checks until disconnect. It cannot authorize merging, superseding, replacing or forgetting.
-- [Grants](docs/agent-memory.md#grant-access-to-sensitive-notes) last 182 days. One grant must cover every deciding class for the agent and project, including all contributions to a merged note. Receipts identify the grant used. Interrupted changes give no access.
-- Interactive terminal reads show held notes in full. Redirected reads use the `cli` rules without grants. `kite policy explain` compares reads by the writer and another agent without grants.
-- [Keychain storage](docs/agent-memory.md#keep-a-secret-in-the-system-keychain) keeps approved secret values on macOS, Linux and Windows. KITE screens a placeholder for each value and refuses the original text. Use `kite secret list` to find missing or unindexed placeholders.
-- Each new keychain item has its own account. `kite memory check` reports interrupted writes and removals. Repair verifies the account and exact value fingerprint before deleting an item.
-- [SQLite storage](docs/agent-memory.md#storage-and-access) keeps notes, history, projects, forgotten fingerprints, grants and secret names in `agents.sqlite3`. Readers see committed data during writes. Receipts have their own log and lock. [Code layout](docs/agent-memory.md#code-layout)
-- KITE [migrates](docs/agent-memory.md#migration-from-xml) XML, grants and each memory's keychain names, records migration receipts and keeps private backups. Damaged or conflicting indexes block writes and leave notes readable. `--memory` and `KITE_MEMORY` accept both XML and SQLite paths.
-- [Windows](docs/agent-memory.md#windows) uses owner-only file permissions for shared memory and exports. Setup finds `kite.exe`, supports Windows paths and quotes commands for PowerShell.
-- Writes check SQLite integrity, references, grants, secret names and whether the generated codebook will load. KITE keeps up to three private [snapshots](docs/agent-memory.md#snapshots-and-repair). Repair restores the newest valid snapshot, fixes permissions and recreates a missing current snapshot. If only access rows are damaged, repair keeps the live notes and restores the affected tables.
-- [Forget and replace](docs/agent-memory.md#forget-and-replace) clear old snapshots, the recorded XML backup, damaged copies and archives kept by imports. If a reader delays truncating the write-ahead log, the next write, import or repair retries.
-- [Exports](docs/agent-memory.md#back-up-and-move) include revisions, end dates, sources, salt, receipts and policy. Grants and the secret name index stay local. Import accepts KITE 0.2 archives and checks policy, scope, history links and forgotten text. An interrupted replacement can resume from the same archive or restore the saved copy.
-- Review flags unused notes only after a full interval of continuous receipts. Set `KITE_UNUSED_DAYS` to change the 90-day default.
-- Repair and [pruning](docs/agent-memory.md#prune-fingerprints) can retire close-rewrite fingerprints after 365 days when erasure is complete and managed copies are safe. KITE keeps exact digests and forgotten ids. To schedule checks, use `kite memory prune --every-days N`.
+- [Memory Policy 0.2](governance/README.md#evaluation-order) lets agents read their own notes in the same project. Python and TypeScript use the same recognition cases. Policy overrides extending `kite-default@0.1` keep their rules.
+- Agents can [ask for access](governance/README.md#access-to-held-notes) to held notes. A session approval expires on disconnect. [Grants](docs/agent-memory.md#grant-access-to-sensitive-notes) last 182 days and must cover every deciding class, including those of other contributors. Receipts identify the grant used.
+- Approved secret values stay in the [system keychain](docs/agent-memory.md#keep-a-secret-in-the-system-keychain). Notes contain placeholders. `kite memory check` reports interrupted changes and `kite secret list` identifies missing entries.
+- [SQLite storage](docs/agent-memory.md#storage-and-access) keeps notes, revisions, sources, projects, forgotten fingerprints, grants and secret names in `agents.sqlite3`. KITE [migrates existing memory](docs/agent-memory.md#migration-from-xml) with private backups and receipts. Windows setup and storage support owner-only access.
+- Writes check integrity and keep up to three [snapshots](docs/agent-memory.md#snapshots-and-repair). Repair can restore a snapshot or recover damaged access tables. [Exports](docs/agent-memory.md#back-up-and-move) keep history, sources, receipts and policy. Grants and keychain entries stay local. Interrupted imports can resume or roll back.
+- [Forget and replace](docs/agent-memory.md#forget-and-replace) clear managed copies. [Pruning](docs/agent-memory.md#prune-fingerprints) can retire close-rewrite fingerprints after 365 days while preserving exact digests and forgotten ids. Review flags unused notes only after a full interval of continuous receipts.
+- [Link a revision](docs/agent-memory.md#change-a-decision) with `kite remember --supersedes ID`. Short updates can suggest earlier notes to replace. `kite history ID` applies the current policy to each revision. Use `--valid-until` to set an end date or `kite memory extend` to change it.
+- [Attach existing memory](docs/agent-memory.md#attach-existing-memory) with `kite memory attach PATH`. Attached notes are read-only and follow the same policy and grants. Use [query plans](docs/agent-memory.md#query-with-a-plan) to filter, rank and count visible notes locally. Local reads have a [10-second deadline](docs/agent-memory.md#read-time-limits).
+
+### In the conversation
+
+- [Claude Code](plugins/kite/README.md) shows returned notes under the tool call. Held notes show a mask and class. Hover to see the writer or attachment name. When the plugin can identify an access question, it can show the reason, the classes still awaiting approval and previously disclosed writers. The terminal uses one line.
+- [Codex](plugins/kite-codex/README.md) can show a one-line notice for local memory calls with trusted hooks. It gives high-risk titles priority and counts held notes by class, even without hook storage. Long lists show how many classes were omitted.
+- Type `/kite codex` in Claude Code to [continue in Codex](docs/handoff.md). Use `/kite continue THREAD` to bring a conversation back. KITE waits for recent reads, asks about flagged items and stops if the check is incomplete. Codex imports the original transcript, including any key values.
+
+### Conversation memory
+
+- Conversation loaders refuse governed files and point to policy-checked reads. `Memory.remember` locks the file, checks for conflicting changes and stages a verified replacement. Codebooks record their format and refuse newer versions. [Python API](docs/api.md#load)
+- [Query plans](docs/research-api.md) check regular expressions and size limits before execution, including cached plans. The standalone `kite-mcp` server screens new messages and titles for secrets, refuses attached memory and defaults to a 60-second wait for recall and answer.
+
+### Upgrading plugin word lists
+
+Copy `~/.local/share/kite/console/rules.json` to `$KITE_HOME/rules.json` (default `~/.local/share/kite/rules.json`). If the destination exists, merge `itemLexicons` and `itemLexiconExceptions` by class. Restart Claude Code.
+
+To check a custom Health word, run this from the repository root with Node.js 20 or later. Replace `orchidspring` with your word. Look for `Health:` in the notice.
+
+```sh
+PLUGIN_DATA= node plugins/kite-codex/dist/hook.mjs <<'JSON'
+{"hook_event_name":"PostToolUse","session_id":"check","cwd":".","tool_use_id":"check",
+ "tool_name":"mcp__kite_memory__recall","tool_input":{},
+ "tool_response":{"notes":[{"text":"orchidspring next week"}]}}
+JSON
+```
 
 ## 0.2.0
 
@@ -42,18 +48,16 @@
 - `kite receipts` shows completed calls, note ids and deciding rules without storing note text. Use `--project` to filter by project or `--json` for JSON lines. Forget removes a note and blocks exact and close agent rewrites using salted fingerprints. Replacing a note allows a correction to reuse its wording.
 - The shared memory XML is plaintext. The legacy `kite-mcp` server and `Memory.remember` refuse governed files. Python applications can use `memoket_kite.agent` for policy-checked reads and writes and `memoket_kite.governance` for policy evaluation. [Python API](docs/api.md#shared-agent-memory)
 
-### Memory Console
+### Plugin alerts
 
-- Both Consoles apply the same policy profile and support custom classes, trusted hosts and send-alert levels. Trusted and model-provider destinations remain visible on the route map. An invalid policy file leaves the default profile and existing Console word lists in effect. Claude Code reports errors in `/kite status`, and Codex reports them in the pane.
-- Both Consoles show notes from the local `kite_memory` server under **Shared memory**. Held notes show metadata and the deciding rule. Only newly stored notes appear as sends to Shared memory. Held reads and local memory writes raise no alerts.
+- The Claude Code and Codex plugins support custom classes, trusted hosts and send-alert levels. Held reads and local memory writes raise no alerts.
 
 ### Continue across agents
 
 - `kite handoff to-codex --transcript PATH` continues a Claude Code session in Codex with Codex's own importer. `kite handoff codex-threads` lists this folder's Codex threads, and `kite handoff from-codex THREAD` prints one as a text packet for Claude Code. Before a conversation goes to the other provider, KITE shows its keys and the policy classes it touches, and you can stop. [Handoff guide](docs/handoff.md)
 - The packet masks every secret, keeps each tool call as one line, leaves tool output out and keeps the newest turns within 40,000 characters. Each handoff appends ids, counts and an outcome, never text, to `$KITE_HOME/handoffs.jsonl`; `kite handoff receipts` prints them.
 - `--check` on `to-codex` and `from-codex` prints only what would cross and keeps nothing. The provider for `to-codex` comes from your Codex config. `kite handoff open THREAD` opens a Codex thread again.
-- `kite setup claude` and `kite setup codex` record the `kite` path in `$KITE_HOME/kite.json` so the plugins can run it. Running setup again with the same registration refreshes the skill and `kite.json`.
-- The Claude Code Console adds `Continue in Codex` (pane header, transcript menu, `/kite codex`) and an `In Codex` list with `Continue here`. Each press checks the whole conversation first, what you typed included. A card lists what would cross only after a press, and only when the conversation carries a key or a high or private memory, other people's words included. Policy words such as health are listed on the card but never bring it up by themselves.
+- `kite setup claude` and `kite setup codex` record the `kite` path in `$KITE_HOME/kite.json` so Claude Code can run it. Running setup again with the same registration refreshes the skill and `kite.json`.
 - You can cancel a handoff before import. If you continue, Codex imports the original transcript in full.
 
 ### Conversation memory and benchmarks
