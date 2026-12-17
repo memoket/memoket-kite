@@ -330,6 +330,19 @@ def test_note_subject_and_cited_speaker_are_distinct(owner, book, open_as):
     assert card["classes"] == ["health"] and "source" not in card
 
 
+def test_attached_metadata_keeps_only_query_fields(owner, book, open_as):
+    attach(owner, book)
+    reader = open_as()
+    (note,) = reader.recall("morning")["notes"]
+    assert vars(reader._attached.metadata(note["id"])) == {
+        "session": "team-call",
+        "session_date": "2026-02-01",
+        "event_time": "2026-03",
+        "who": "bo",
+        "entity_codes": ("london",),
+    }
+
+
 def test_attached_topics_count_once_per_note(owner, book, open_as):
     write_book(
         book,

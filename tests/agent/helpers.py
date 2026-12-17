@@ -257,10 +257,10 @@ def receipt_lines(*records) -> bytes:
     return b"".join(json.dumps(r, separators=(",", ":")).encode() + b"\n" for r in records)
 
 
-def write_book(path, facts, vocab="", session="team-call"):
+def write_book(path, facts, vocab="", session="team-call", session_date="2026-02-01"):
     path.write_text(
         f"<codebook><vocab>{vocab}</vocab><timeline>"
-        f'<session id="{session}" date="2026-02-01">{facts}</session>'
+        f'<session id="{session}" date="{session_date}">{facts}</session>'
         "</timeline></codebook>",
         encoding="utf-8",
     )

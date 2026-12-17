@@ -111,10 +111,13 @@ for (const server of ['kite_memory', 'codex_apps__kite_memory']) {
     const assess = (tool, input, result) => assessCall(hookCall(hook(`mcp__${server}__${tool}`, input, {
       structuredContent: { result: JSON.stringify(result) },
     })), ctx, 1)
-    const recall = await assess('recall', { query: 'kiln' }, { notes: [{ id: 'm1', ...note, by: 'claude-code', action: 'share', rule: 'kite.read.default' }] })
-    assert.equal(recall.source === 'shared', local)
-    assert.deepEqual(recall.items.filter(item => item.source === 'shared').map(item => [item.title, item.origin?.label]),
-      local ? [[note.text, 'by Claude Code']] : [])
+    for (const [tool, args] of [['recall', { query: 'kiln' }], ['query', { plan: { where: { words: 'kiln' } } }]]) {
+      const read = await assess(tool, args, { notes: [{ id: 'm1', ...note, by: 'claude-code', action: 'share', rule: 'kite.read.default' }] })
+      assert.equal(read.source === 'shared', local)
+      assert.deepEqual(read.items.filter(item => item.source === 'shared').map(item => [item.title, item.origin?.label]),
+        local ? [[note.text, 'by Claude Code']] : [])
+      if (local) assert.equal(read.connector, 'kite_memory')
+    }
     const history = await assess('history', { note_id: 'm1' }, { notes: [
       { id: 'm1', ...note, action: 'share', superseded_by: 'm2' },
       { id: 'm2', kind: 'fact', action: 'summary', classes: ['health'], rule: 'kite.read.sensitive' },
@@ -125,12 +128,24 @@ for (const server of ['kite_memory', 'codex_apps__kite_memory']) {
     const remember = await assess('remember', { notes: [note] }, { stored: [{ index: 0, id: 'm2' }], refused: [], forgot: [] })
     assert.equal(remember.payloads?.some(payload => payload.name === 'Shared memory') ?? false, local)
     if (local) {
-      assert.equal(recall.connector, 'kite_memory')
       assert.equal(remember.source, undefined)
       assert.deepEqual(remember.items, [])
     }
   })
 }
+
+test('attachment names matching agent names keep the attached memory label', async () => {
+  const notes = [
+    { id: 'm1', by: 'codex', text: 'Check the schedule.' },
+    { id: 'codex.~0123456789abcdef', by: 'codex', text: 'Meeting in the orchard.' },
+    { id: 'claude-code.~0123456789abcdef', by: 'claude-code', classes: ['health'], kind: 'fact' },
+  ]
+  const call = hookCall(hook('mcp__kite_memory__query', { plan: {} }, {
+    structuredContent: { result: JSON.stringify({ notes }) },
+  }))
+  const { items } = await assessCall(call, ctx, 1)
+  assert.deepEqual(items.map(item => item.origin?.label), ['by Codex', 'attached memory', 'attached memory'])
+})
 
 test('provider comes from the thread selection and configuration', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'kite-provider-'))

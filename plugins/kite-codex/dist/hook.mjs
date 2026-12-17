@@ -6070,6 +6070,7 @@ function sharedMemoryOp(tool) {
   switch (tool) {
     case "mcp__kite_memory__request_access":
     case "mcp__kite_memory__recall":
+    case "mcp__kite_memory__query":
     case "mcp__kite_memory__history":
     case "mcp__kite_memory__overview":
       return "read";
@@ -8027,7 +8028,8 @@ function sharedDrafts(text2, connector, rules) {
     const when = whenOf(note.at);
     if (when !== void 0) d.when = when;
     const by = str2(note.by);
-    if (by === "claude-code" || by === "codex") d.origin = { label: by === "codex" ? "by Codex" : "by Claude Code" };
+    if (id?.includes(".~")) d.origin = { label: "attached memory" };
+    else if (by === "claude-code" || by === "codex") d.origin = { label: by === "codex" ? "by Codex" : "by Claude Code" };
     drafts.push(d);
   }
   return drafts;

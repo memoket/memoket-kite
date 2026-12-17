@@ -133,9 +133,9 @@ registers, except Claude Code, which setup registers as `claude-code`.
 Run `claude mcp get kite_memory` or `codex mcp get kite_memory`, then open
 `/mcp` in that host. Other agents list MCP servers in their settings or with
 their own `mcp list` command. Look for `kite_memory` (`kite-memory` in Gemini
-CLI) with `overview`, `recall`, `history`, `request_access`, `remember` and
+CLI) with `overview`, `recall`, `query`, `history`, `request_access`, `remember` and
 `forget`. The host may prefix names, as in `mcp__kite_memory__recall`.
-Add `--read-only` to the server command to offer only `overview`, `recall`,
+Add `--read-only` to the server command to offer only `overview`, `recall`, `query`,
 `history` and `request_access`. This limits approvals to the current session.
 
 From your project folder, try the same memory from the terminal:
@@ -198,8 +198,9 @@ keeping `everywhere` preferences, add this read rule to `$KITE_HOME/policy.json`
 
 | Tool | Input | Result |
 | --- | --- | --- |
-| `overview` | none | Up to eight visible notes, stored notes first, then read-only notes from attached memory in reverse source order. Includes totals and policy status. When notes are due for review, `review` gives the total due and up to five examples that fit the byte budget. |
+| `overview` | none | Up to eight visible notes, stored notes first, then read-only notes from attached memory in reverse source order. For date order use `query` with `"sort": "newest"`. Includes totals and policy status. When notes are due for review, `review` gives the total due and up to five examples that fit the byte budget. |
 | `recall` | Nonempty `query` (up to 2,000 UTF-16 units), optional `all_projects` and `limit` (1 to 50, default 8). | The best matching visible notes. |
+| `query` | A local [filter plan](#query-with-a-plan). | Matching notes, counts or a list of values. |
 | `history` | One `note_id` and optional `all_projects`. | Visible revisions of the note, with each decision before its successor. |
 | `request_access` | 1 to 100 `ids` and a nonblank `reason` up to 300 characters. | Approved notes or `"granted": false`. |
 | `remember` | `notes`, a batch of 1 to 20. | Per-note results, similar earlier notes and the ids of any superseded or removed notes. |
@@ -292,6 +293,54 @@ closes the file before releasing the lock. Use the same `KITE_HOME` for both ser
 In your own Python code, `Memory.remember` sends the dialogue to the model
 provider as given, without screening. The library reads the underlying
 file directly without checking attachments or enforcing agent read rules.
+
+### Query with a plan
+
+Use `query` on the `kite_memory` server to filter visible notes locally
+without a model. For example, this finds health cards from attached memory
+`team` even when shared notes fill the first page of keyword results.
+
+```json
+{"plan":{"where":{"part":["team"],"classes":["health"]},"sort":"newest","limit":8}}
+```
+
+All plan fields are optional. Combine conditions in `where` with AND.
+A list accepts any listed value except for `grep_all` and the time range.
+Unknown codes that meet the field limits match nothing. Topic codes are
+exact. KITE rejects invalid dates and accepts only `decision`, `todo`,
+`preference`, `fact` or `lesson` for `kind`. Filters use visible fields only.
+
+| Filter | Meaning |
+| --- | --- |
+| `part` | A list of sources. Use `notes` for agent notes and the attachment name for read-only notes. |
+| `by` | A list of writers. Matches the writer for stored notes and the attachment name for read-only notes. |
+| `kind`, `classes` | Lists of note kinds and card or released classes. |
+| `time` | One period or two inclusive endpoints in YYYY, YYYY-MM or YYYY-MM-DD form with ASCII digits. Uses the event time for a shared note when present and the visible date otherwise. |
+| `topics`, `entities`, `who`, `units` | Shared rows only. Up to four topic codes, 20 entity codes, three subjects or 20 session ids. |
+| `grep`, `grep_all` | One case-insensitive pattern or up to four required patterns over shared text or source. Each passes the regex safety check. Maximum 500 characters each and 2,000 combined. |
+| `words` | Up to 2,000 UTF-16 units of keywords. Uses recall ranking on the filtered rows, including visible card labels. |
+
+For a merged note, `by` matches the first writer. `grep` and `grep_all`
+search the shared text and the first source. `words` also searches all
+visible contributors' names and sources.
+
+`select` defaults to `notes`, with `matched` before the row limit (1 to 50,
+default 8). Sort by `relevance` (default), `newest` or `oldest`. Without
+keywords, relevance gives newest first. Set `all_projects` only when the
+person asks to search across projects.
+
+Use `select: "count"` for total (`count`), shared (`shared`) and held
+(`summarized`) note counts. Select `topics`, `entities`, `who`, `units` or
+`classes` for up to 200 values ordered by count, then value.
+Each session id appears once, with the combined count across matching
+attachments. Units include the session `date` or a sorted list of `dates`
+when the same id spans several days.
+Use `part` to narrow the search to one attachment. Only shared rows supply
+content labels. Class lists also include card labels. The `omitted` count
+includes values too long to filter (200 characters for units, 32 for
+classes and 64 for other lists) and any cut by the value or byte limit.
+Count and list receipts record only the rule tally and call details.
+Only note results record disclosed ids.
 
 ### Writing notes
 
@@ -425,8 +474,9 @@ can extend a note. A superseded decision stays in history.
 
 ### Reading notes
 
-A read returns compact JSON with the bound project, notes and guidance to treat
-notes as evidence. Each returned note gives its id, action and deciding rule.
+When a read returns notes, its compact JSON includes the bound project,
+the notes and guidance to treat them as evidence. Each returned note gives
+its id, action and deciding rule.
 
 | Action | What you see |
 | --- | --- |
@@ -477,10 +527,15 @@ a match. After approval you can still search by a class shown on the card,
 such as `health`. Overview counts notes by kind and shows the 20 most frequent
 topics of shared notes and the 20 most frequent classes of held notes.
 When a limit hides ask cards, `recall` reports their total number among
-all matches in `held_matches`. Each `overview`, `recall`, `history` or
-successful `request_access` reply fits in 16,384
-bytes of UTF-8, including totals. A row that would exceed the budget is
-skipped and counted under `omitted`.
+all matches in `held_matches`.
+
+For `overview`, `recall`, `query`, `history` and successful `request_access`
+replies, KITE measures the compact JSON against a budget of 16,384 bytes
+of UTF-8, including totals. For `query` with `select: "notes"`, `matched`
+counts all visible matches before the row limit. Only rows within that
+limit skipped for lack of space are counted under `omitted`. Vocabulary
+lists have a separate cap of 200 values. Their `omitted` count includes
+values excluded by the length, count or byte limits.
 
 ## Check or change the policy
 
@@ -534,7 +589,7 @@ read another agent's note from another project: summary (kite.read.sensitive)
 `kite policy explain` shows how the rules apply when the agent reads its own
 note or another agent's note. It ignores grants. Both `kite policy explain -`
 and `kite remember -` accept standard input.
-An unreadable or invalid policy stops `recall`, `history`, `request_access` and
+An unreadable or invalid policy stops `recall`, `query`, `history`, `request_access` and
 `remember`. Run `kite policy check`, fix the file and retry. The server checks
 the policy on every operation.
 Overview still reports the error count and forget still works. Rule order,
@@ -749,7 +804,7 @@ A note is due for review when it is:
 | --- | --- |
 | `similar` | The older of two near-identical notes in the same project and scope. Only notes the reader may see in full are compared, each with at most 2,000 notes that share its wording. |
 | `old-todo` | A todo older than 30 days. |
-| `unused` | Older than the review interval with no recall or history result in that interval. The default is 90 days. |
+| `unused` | Older than the review interval with no recall, query or history result in that interval. The default is 90 days. |
 
 `overview` adds a `review` object with the count and up to five due notes.
 The skill asks agents to mention it and to forget a note only when you agree
@@ -813,7 +868,8 @@ Receipts record ids, actions, rules and counts, including requests that
 release no text. A `remember` receipt lists the ids it superseded or merged.
 A `forget` receipt distinguishes source withdrawals from full erasures.
 Attach and detach receipts identify the memory by name in `attached`.
-A read under `kite.read.granted` identifies the grant.
+Each individual disclosure under `kite.read.granted` identifies the grant.
+Receipts for count and vocabulary queries list rule totals without grant ids.
 Grant and revocation receipts include the agent, classes, project id,
 decision method and grant id when applicable. The `how` field distinguishes
 session approval (`once`), a saved grant from a prompt (`ask`) and a terminal
@@ -1251,7 +1307,7 @@ Use [the shared memory Python API](api.md#shared-agent-memory) for the same poli
 refuse a governed XML file, checking the `governed` marker in the same read that
 loads it. Its notes reach a reader only through paths that apply the policy:
 `kite recall`, `kite overview`, `kite history` and `kite memory review`, the `kite_memory` MCP
-server, and the `recall`, `overview`, `history` and `review` methods of the shared memory
+server, and the `recall`, `query`, `overview`, `history` and `review` methods of the shared memory
 Python API.
 
 ## Remove it

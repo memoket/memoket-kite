@@ -301,6 +301,15 @@ def _candidate(
     return row
 
 
+@dataclass(frozen=True)
+class AttachedMetadata:
+    session: str
+    session_date: str
+    event_time: str
+    who: str
+    entity_codes: tuple[str, ...]
+
+
 def _windows(value: str) -> Iterator[str]:
     if utf16_length(value) <= NOTE_FIELD_LIMIT:
         yield value
@@ -371,6 +380,7 @@ class _Book:
     detail: str = ""
     digest: bytes = b""
     notes: dict[str, AttachedNote] = field(default_factory=dict)
+    metadata: dict[str, AttachedMetadata] = field(default_factory=dict)
 
     def summary(self) -> dict:
         return {"name": self.row["name"], "notes": len(self.notes), "status": self.status}
@@ -402,6 +412,13 @@ class _Book:
                 speakers=tuple(dict.fromkeys(store.lines[line].who for line in fact.src)),
                 entity_labels=tuple(dict.fromkeys(_labels(fact, vocab))),
                 who=fact.who,
+            )
+            self.metadata[note_id] = AttachedMetadata(
+                session=fact.unit,
+                session_date=fact.unit_date,
+                event_time=fact.t,
+                who=fact.who,
+                entity_codes=fact.entities,
             )
 
 
@@ -525,6 +542,10 @@ class AttachedSources:
     def note(self, note_id: str) -> AttachedNote | None:
         book = self._books.get(note_id.partition(".")[0])
         return book.notes.get(note_id) if book else None
+
+    def metadata(self, note_id: str) -> AttachedMetadata | None:
+        book = self._books.get(note_id.partition(".")[0])
+        return book.metadata.get(note_id) if book else None
 
     def changed_ids(self) -> set[str]:
         changed, self._changed = self._changed, set()

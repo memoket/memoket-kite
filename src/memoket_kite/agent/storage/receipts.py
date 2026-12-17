@@ -25,6 +25,7 @@ UNUSED_DAYS = 90
 OPS = (
     "remember",
     "recall",
+    "query",
     "overview",
     "review",
     "forget",
@@ -93,6 +94,7 @@ class Receipt:
     grant: str | None = None
     attached: str | None = None
     run: str | None = None
+    rules_only: bool = False
     _grants: dict[str, str] = field(default_factory=dict, init=False, repr=False)
 
     def authorized(self, note_id: str, grant_id: str) -> None:
@@ -123,6 +125,9 @@ class Receipt:
             record["run"] = self.run
         if self.crossing:
             record["crossing"] = True
+        rules = dict(sorted(self.rules.items()))
+        if self.rules_only:
+            return record | {"notes": [], "rules": rules}
         for key in ("moved", "superseded", "merged", "withdrawn", "extended", "expired"):
             if value := getattr(self, key):
                 record[key] = value
@@ -135,8 +140,19 @@ class Receipt:
             "forgot": self.forgot,
             "withheld": self.withheld,
             "refused": self.refused,
-            "rules": dict(sorted(self.rules.items())),
+            "rules": rules,
         }
+
+
+def is_aggregate_query(record: dict) -> bool:
+    """Successful vocabulary and count queries contain only decision totals."""
+    return (
+        record.get("op") == "query"
+        and record.get("notes") == []
+        and "rules" in record
+        and "withheld" not in record
+        and "stopped" not in record
+    )
 
 
 def encode_record(record: dict) -> bytes:
@@ -301,7 +317,7 @@ def coverage(records: Iterable[object], *, used: dict[str, str] | None = None) -
             oldest = None
             continue
         at = record["at"]
-        if record["op"] in ("recall", "history"):
+        if record["op"] in ("recall", "history", "query"):
             # An anonymous disclosure counts in the CLI totals but cannot prove inactivity.
             anonymous = False
             for row in record.get("notes", ()):

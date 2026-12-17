@@ -13,6 +13,7 @@ from memoket_kite.agent.hosts.project import Project
 from memoket_kite.agent.mcp import create_server
 
 from .helpers import anyio_backend as anyio_backend
+from .helpers import write_book
 
 sdk = pytest.importorskip("mcp")
 Client, types = sdk.Client, sdk.types
@@ -103,7 +104,10 @@ class Session:
         return payload
 
     async def task(self, label, ids, query, reason, answer):
-        read = await self.call("recall", query=query)
+        if isinstance(query, dict):
+            read = await self.call("query", plan=query)
+        else:
+            read = await self.call("recall", query=query)
         rows = [row for row in read["notes"] if row["id"] in ids]
         assert {row["id"] for row in rows} == set(ids)
         prior = self.decisions.get(label)
@@ -123,7 +127,8 @@ class Session:
 
 
 @pytest.mark.parametrize("mode", ["auto", "legacy"])
-async def test_only_tasks_that_need_held_notes_prompt_for_access(open_as, mode):
+@pytest.mark.parametrize("attached", [False, True])
+async def test_only_tasks_that_need_held_notes_prompt_for_access(open_as, mode, attached, tmp_path):
     private = {}
     codex, claude = [Session(open_as(agent), mode, private) for agent in AGENTS]
     async with codex.client, claude.client:
@@ -149,6 +154,22 @@ async def test_only_tasks_that_need_held_notes_prompt_for_access(open_as, mode):
         _save(owner, private, "My salary review with Mira is on Tuesday.", "with Mira")
         _save(owner, private, "I have school pickup on Thursday.", "school pickup")
 
+        if attached:
+            owner.interactive = True
+            book = write_book(
+                tmp_path / "team.xml",
+                '<line id="a">My son has a field trip.</line>'
+                '<fact id="family" src="a">Reserve seat number twelve.</fact>'
+                '<fact id="health">My dentist is at the waterfront.</fact>',
+            )
+            owner.attach(book, "team", lambda _: None)
+            for note in owner.recall("team")["notes"]:
+                if note["by"] == "team":
+                    private[note["id"]] = (
+                        NoteInput(note["text"], source=note["source"]),
+                        (note["text"],),
+                    )
+
         for session in (codex, claude):
             overview = await session.call("overview")
             assert overview["totals"]["shared"] == 54
@@ -170,6 +191,15 @@ async def test_only_tasks_that_need_held_notes_prompt_for_access(open_as, mode):
         assert codex.questions == {"money": 1} and claude.questions == {"health": 1}
         assert codex.calls["recall"] == claude.calls["recall"] == 20
         assert codex.calls["request_access"] == 1 and claude.calls["request_access"] == 2
+        if attached:
+            for session in (codex, claude):
+                for label in ("health", "family"):
+                    plan = {"where": {"part": ["team"], "classes": [label]}}
+                    (card,) = (await session.call("query", plan=plan))["notes"]
+                    for _ in range(2):
+                        await session.task(label, [card["id"]], plan, "Plan the trip.", "no")
+            assert codex.questions == {"money": 1, "health": 1, "family": 1}
+            assert claude.questions == {"health": 1, "family": 1}
 
 
 COSTS = ("cloud", "money")

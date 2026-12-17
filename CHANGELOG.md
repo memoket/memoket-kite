@@ -9,6 +9,7 @@
 
 ### Shared agent memory
 
+- [Query with a plan](docs/agent-memory.md#query-with-a-plan) to filter, rank and count visible notes locally. Agents can list available values without reading held content.
 - [Attach existing memory](docs/agent-memory.md#attach-existing-memory) with `kite memory attach PATH`. Agents read its notes under the same policy and class grants as agent notes. Notes from attached memory are read-only. The standalone `kite-mcp` server refuses attached files and screens new messages and titles for secrets before calling the provider.
 - [Change a decision](docs/agent-memory.md#change-a-decision) with `kite remember --supersedes ID`. Recall and overview show the latest decision. `kite history ID` and MCP `history` apply the current read rules to each revision. Use `kite forget ID --chain` to remove linked notes you have permission to erase.
 - Set the last valid day in UTC with `--valid-until YYYY-MM-DD`. Recall and overview count expired notes separately. Use `kite memory check` to find them and `kite memory extend` to change the end date.

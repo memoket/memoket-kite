@@ -267,5 +267,36 @@ def test_overview_guide_distinguishes_source_order_from_dates(open_as, owner, tm
     reader = open_as()
     dates = [row["at"][:10] for row in reader.overview()["notes"]]
     assert dates == [f"2026-01-{day:02d}" for day in range(1, 9)]
+    assert reader.query({"sort": "newest"})["notes"][0]["at"].startswith("2026-01-09")
     description = next(line for line in GUIDE.splitlines() if line.startswith("| `overview`"))
     assert "stored notes first" in description and "reverse source order" in description
+    assert '`"sort": "newest"`' in description
+
+
+def test_query_guide_distinguishes_unknown_topics_and_invalid_kinds(open_as):
+    from memoket_kite.agent import NoteError
+    from memoket_kite.agent.notes import NOTE_KINDS
+
+    reader = open_as()
+    assert reader.query({"where": {"topics": ["plan"]}})["matched"] == 0
+    with pytest.raises(NoteError, match="kind"):
+        reader.query({"where": {"kind": ["plan"]}})
+    section = GUIDE.split("### Query with a plan", 1)[1].split("###", 1)[0]
+    assert "Unknown codes that meet the field limits match nothing" in " ".join(section.split())
+    assert all(f"`{kind}`" in section for kind in NOTE_KINDS)
+
+
+def test_query_guide_explains_merged_note_filters(open_as):
+    note = "Plan the winter meetup."
+    reader = open_as()
+    first = reader.remember([NoteInput(note, source="file:first.md")])["stored"][0]
+    second = open_as("cursor").remember([NoteInput(note, source="file:marigold.md")])["stored"][0]
+    assert first["id"] == second["id"]
+    for word in ("marigold", "cursor"):
+        assert reader.query({"where": {"words": word}})["matched"] == 1
+    for where in ({"by": ["cursor"]}, {"grep": "marigold"}, {"grep_all": ["marigold"]}):
+        assert reader.query({"where": where})["matched"] == 0
+    section = " ".join(GUIDE.split("### Query with a plan", 1)[1].split("###", 1)[0].split())
+    assert "`by` matches the first writer" in section
+    assert "`grep` and `grep_all` search the shared text and the first source" in section
+    assert "`words` also searches all visible contributors" in section

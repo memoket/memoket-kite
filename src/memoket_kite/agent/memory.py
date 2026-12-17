@@ -34,6 +34,7 @@ from memoket_kite.agent.notes import (
     NoteError,
     NoteInput,
 )
+from memoket_kite.agent.operations import plan as plans
 from memoket_kite.agent.operations import recall, writes
 from memoket_kite.agent.operations.recall import GUIDANCE, REVIEW_SHOWN
 from memoket_kite.agent.operations.screening import (
@@ -335,6 +336,39 @@ class AgentMemory:
     def _lookup(self, key: str) -> Note | None:
         return self._attached.note(key) if is_attached_id(key) else self._live.get(key)
 
+    def _visible_rows(self, policy: Policy, receipt: Receipt, once: SessionScopes | None):
+        reader = self._reader(policy, receipt, once)
+        decided = reader.current(self._view(receipt.crossing))
+        views = reader.visible(decided)
+        # A class search must still find a released note whose text omits that label.
+        labels = {
+            note.id: sorted(classes) for note, _, classes in decided if note.id in reader.covered
+        }
+
+        def bag(row: dict[str, Any]) -> Counter[str]:
+            if row["id"] in labels:
+                row = row | {"classes": labels[row["id"]]}
+            return self._bag(row)
+
+        return views, labels, bag
+
+    def query(self, plan: dict, *, once: SessionScopes | None = None) -> dict[str, object]:
+        """Run a local plan over the same visible rows as recall."""
+        parsed = plans.validate(plan)
+        receipt = Receipt(
+            "query",
+            self.caller.name,
+            self._project_id,
+            crossing=parsed.all_projects,
+            rules_only=parsed.select != "notes",
+        )
+        views, labels, bag = self._visible_rows(self._policy(), receipt, once)
+        return self._publish(
+            plans.execute(
+                parsed, self.project, receipt, views, labels, bag, self._attached.metadata
+            )
+        )
+
     def recall(
         self,
         query: str,
@@ -353,19 +387,7 @@ class AgentMemory:
             raise NoteError(f"limit must be a whole number from 1 to {MAX_LIMIT}")
         policy = self._policy()
         receipt = Receipt("recall", self.caller.name, self._project_id, crossing=all_projects)
-        reader = self._reader(policy, receipt, once)
-        decided = reader.current(self._view(receipt.crossing))
-        views = reader.visible(decided)
-        # A class search must still find a released note whose text omits that label.
-        labels = {
-            note.id: sorted(classes) for note, _, classes in decided if note.id in reader.covered
-        }
-
-        def bag(row: dict[str, Any]) -> Counter[str]:
-            if row["id"] in labels:
-                row = row | {"classes": labels[row["id"]]}
-            return self._bag(row)
-
+        views, _, bag = self._visible_rows(policy, receipt, once)
         extra = {"expired": receipt.expired} if receipt.expired else {}
         ranked = recall.ranked(views, terms, bag)
         held = sum(row.get("held") == "ask" for row in ranked)

@@ -784,7 +784,7 @@ def _memory_repair(args: argparse.Namespace) -> int:
 WHY = {
     "old-todo": "todo older than 30 days",
     "similar": "nearly repeats {like}",
-    "unused": "no recent recall or history read",
+    "unused": "no recent recall, history or query returned this note",
 }
 
 
@@ -873,6 +873,8 @@ def _receipt_row(record: dict) -> tuple[str, str, str, str, str]:
     for key in ("forgot", "moved", "superseded", "merged", "withdrawn", "extended"):
         if record.get(key):
             done.append(f"{len(record[key])} {'forgotten' if key == 'forgot' else key}")
+    if receipts.is_aggregate_query(record):
+        done.append("aggregate query")
     if record.get("attached"):
         done.append(record["attached"])
     if record.get("grant"):

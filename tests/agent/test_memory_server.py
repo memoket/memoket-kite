@@ -43,7 +43,7 @@ def _json(result) -> dict:
 
 async def test_read_only_servers_offer_access_requests_but_no_writes(open_as, client):
     tools = {tool.name: tool for tool in (await client.list_tools()).tools}
-    reads = {"overview", "recall", "history", "request_access"}
+    reads = {"overview", "recall", "query", "history", "request_access"}
     assert set(tools) == reads | {"remember", "forget"}
     assert tools["recall"].annotations.read_only_hint is True
     assert tools["history"].annotations.read_only_hint is True
@@ -61,7 +61,9 @@ async def test_tool_schemas_advertise_limits_and_leave_identity_to_the_host(clie
     note = tools["remember"].input_schema["$defs"]["Note"]["properties"]
     args = {k for tool in tools.values() for k in tool.input_schema.get("properties", {})}
     assert (set(note) | args).isdisjoint({"project", "agent", "by", "origin", "user_asked"})
+    where = tools["query"].input_schema["$defs"]["Where"]["properties"]
     assert tuple(note["kind"]["enum"]) == NOTE_KINDS
+    assert tuple(where["kind"]["items"]["enum"]) == NOTE_KINDS
     assert (tuple(note["speaker"]["enum"]), note["speaker"]["default"]) == (NOTE_SPEAKERS, "self")
     assert note["text"]["maxLength"] == 2000 and note["topics"]["maxItems"] == 8
     assert note["supersedes"]["maxItems"] == 100 and "valid_until" in note
@@ -299,6 +301,7 @@ async def test_every_tool_refuses_a_damaged_file_and_names_the_repair(client, me
     calls = {
         "overview": {},
         "recall": {"query": "beacon"},
+        "query": {"plan": {}},
         "history": {"note_id": stored["stored"][0]["id"]},
         "remember": {"notes": [{"text": "Beacon caches for a minute."}]},
         "forget": {"ids": [stored["stored"][0]["id"]]},
@@ -388,6 +391,7 @@ async def test_kite_mcp_binds_its_launch_project_over_stdio(home, demo, other, b
         if binding == "project":
             assert {tool.name for tool in (await client.list_tools()).tools} == {
                 "recall",
+                "query",
                 "overview",
                 "history",
                 "request_access",
@@ -414,3 +418,11 @@ async def test_malformed_note_values_stay_out_of_errors_logs_and_storage(
             assert "notes.0" in result.content[0].text
     assert marker not in caplog.text and marker not in str(capsys.readouterr())
     assert_absent_from_files(home, marker)
+
+
+async def test_query_description_distinguishes_subjects_and_valid_filters(client):
+    tools = {tool.name: tool for tool in (await client.list_tools()).tools}
+    description = tools["query"].description
+    assert "subject" in description
+    assert "Unknown codes within the field limits match nothing" in description
+    assert all(kind in description for kind in NOTE_KINDS)

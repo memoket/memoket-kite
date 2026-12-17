@@ -676,7 +676,7 @@ KITE appends receipts to `<memory>.kite/receipts.jsonl` under the log's lock and
 
 Receipts record the time, agent, operation, project id, `crossing: true` for all-project reads, disclosed ids with actions and rule ids, forgotten ids and counts by decision and rule. They omit text, queries, access reasons, sources, topics, project names, hosts and paths. `kite receipts` skips and reports an incomplete final line.
 
-Grant and revocation receipts identify the grantee (`agent`), project id (`project`), class names (`classes`), grant id (`grant`) and decision source (`how`). Terminal changes use `cli`. A disclosure under `kite.read.granted` records the grant id. Importing a receipt never grants access. Prompt decisions use `ask` for six months and `once` for **Allow for this session**. Only lasting grants appear in the SQLite grants table.
+Grant and revocation receipts identify the grantee (`agent`), project id (`project`), class names (`classes`), grant id (`grant`) and decision source (`how`). Terminal changes use `cli`. An individual disclosure under `kite.read.granted` records the grant id. Count and vocabulary queries record rule totals without grant ids. Importing a receipt never grants access. Prompt decisions use `ask` for six months and `once` for **Allow for this session**. Only lasting grants appear in the SQLite grants table.
 
 ## Forget
 
