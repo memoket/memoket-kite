@@ -299,13 +299,25 @@ def create_server(memory: AgentMemory, *, read_only: bool = False) -> "MCPServer
         return "no"
 
     async def ask(
-        ctx: Context, question: Question, message: str, choices: dict[str, str]
+        ctx: Context,
+        question: Question,
+        message: str,
+        choices: dict[str, str],
+        *,
+        reason: str | None = None,
     ) -> str | InputRequiredResult | None:
         options = [{"const": value, "title": title} for value, title in choices.items()]
 
+        metadata: dict[str, object] = {"oneOf": options}
+        if memory.caller.name == "claude-code" and reason is not None and question.request:
+            metadata["x-kite-access"] = {
+                "reason": reason,
+                "notes": dict(question.request.card_classes),
+            }
+
         class Choice(BaseModel):
             model_config = ConfigDict(extra="forbid")
-            answer: str = Field(json_schema_extra={"oneOf": options})
+            answer: str = Field(json_schema_extra=metadata)
 
         try:
             result = await ctx.elicit(message, Choice)
@@ -560,7 +572,7 @@ def create_server(memory: AgentMemory, *, read_only: bool = False) -> "MCPServer
         agent = memory.caller.name
         message, choices = _access_prompt(agent, project.name, request, reason, read_only)
         if can_ask(ctx):
-            answer = await ask(ctx, question, message, choices)
+            answer = await ask(ctx, question, message, choices, reason=reason)
             if answer is not None:
                 return answer
         how = (

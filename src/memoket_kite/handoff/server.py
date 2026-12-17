@@ -20,8 +20,8 @@ from memoket_kite.errors import KiteError
 APP_CODEX = Path("/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex")
 REQUEST_TIMEOUT = 30.0
 
-# Both plugins show a failure only when it equals one of these lines, so they list them verbatim.
-CHANGED = "This conversation changed; press again"
+# The Claude Code plugin displays only recognized handoff errors.
+CHANGED = "This conversation changed. Try again."
 NO_ANSWER = "Codex did not answer. Try again."
 TIMEOUT = "Codex timed out. Try again."
 NOT_FOUND = "Codex did not find this session. Check the conversation and try again."
@@ -31,7 +31,7 @@ GONE = (
     "Restore it in Codex, or start a new Claude Code session."
 )
 NOT_INSTALLED = "Codex is not installed. Install the Codex app or CLI and try again."
-INCOMPLETE = "The handoff check was incomplete. Press again."
+INCOMPLETE = "The handoff check was incomplete. Try again."
 CODEX_NOT_OPENED = "Codex did not open. Open the conversation in Codex."
 CLAUDE_NOT_OPENED = "Claude Code did not open. Install Claude Code and try again."
 KITE_FOLDER = "KITE could not use its folder. Check KITE_HOME and the folder's permissions."

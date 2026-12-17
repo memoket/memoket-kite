@@ -4,13 +4,12 @@ import { dirname, isAbsolute, join, sep } from 'node:path'
 
 const DAY_MS = 86_400_000
 /** How long a thread's bookkeeping outlives the newest file a hook wrote there. */
-export const RETENTION_MS = 60 * DAY_MS
+const RETENTION_MS = 60 * DAY_MS
 const threadName = /^thread-[a-f0-9]{64}$/
 const dailyClaim = /^retention-(\d+)$/
 const startMarker = /^start-[0-9a-f]{32}$/
-// Detached hooks arrive in either order, so a pre hook that lands after its own post hook leaves a start
-// marker no hook reads. An hour outlasts Codex's ten-minute default hook timeout and an ordinary tool call;
-// a call still running after that is judged from its end, as when its pre hook comes late.
+// A late pre hook can leave a start marker after its post hook. After an hour,
+// a call still running is judged from its end, just as when its pre hook comes late.
 const START_MARKER_MS = 3_600_000
 
 /** The folder name for one thread's bookkeeping. It does not reveal the thread id. */

@@ -1,12 +1,12 @@
 {
   "name": "memoket",
   "owner": { "name": "Memoket Inc.", "url": "https://github.com/memoket" },
-  "metadata": { "description": "KITE Memory Console shows which memories Claude Code used, their sensitivity and their observed destinations." },
+  "metadata": { "description": "See memory reads and held notes in the conversation, get alerts for sensitive reads and sends, and continue in Codex." },
   "plugins": [
     {
       "name": "kite",
       "source": "./plugins/kite",
-      "description": "See which of your memories your agent took, how sensitive each one is, and where it went."
+      "description": "See memory reads and held notes in the conversation, get alerts for sensitive reads and sends, and continue in Codex."
     }
   ]
 }

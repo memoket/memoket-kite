@@ -24,9 +24,9 @@ function endpoint(base: unknown): string | undefined {
   }
 }
 
-export function providerName(config: Fields = {}, providerId?: string, ossBase?: string): string {
+export function providerName(config: Fields = {}, ossBase?: string): string {
   const profile = table(table(config.profiles)[String(config.profile ?? '')])
-  const id = providerId || profile.model_provider || config.model_provider || 'openai'
+  const id = profile.model_provider || config.model_provider || 'openai'
   const provider = table(table(config.model_providers)[String(id)])
   const override = endpoint(provider.base_url)
   if (override) return override
@@ -42,12 +42,12 @@ export function providerName(config: Fields = {}, providerId?: string, ossBase?:
   return 'Model provider'
 }
 
-export async function readProvider(codexHome: string, providerId?: string): Promise<string> {
+export async function readProvider(codexHome: string): Promise<string> {
   try {
     const config = parse(await readFile(join(codexHome, 'config.toml'), 'utf8'))
-    return providerName(config, providerId, process.env.CODEX_OSS_BASE_URL)
+    return providerName(config, process.env.CODEX_OSS_BASE_URL)
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT' || providerId) return providerName({}, providerId, process.env.CODEX_OSS_BASE_URL)
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return providerName()
     return 'Model provider'
   }
 }

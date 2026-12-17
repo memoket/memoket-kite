@@ -340,7 +340,7 @@
     "origin": { "enum": ["user", "agent"] },
     "trust": { "enum": ["user", "external"] },
     "sendLevel": {
-      "description": "The least emphasis a memory carried to another place needs to raise a send alert in the Console.",
+      "description": "The least emphasis a memory carried to another place needs to raise a send alert in the plugins.",
       "enum": ["any", "private", "high"]
     },
     "className": {

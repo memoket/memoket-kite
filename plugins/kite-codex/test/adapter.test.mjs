@@ -14,7 +14,6 @@ const ctx = { cwd: '/work', home, salt: 'fixture-salt', repoOf: () => undefined 
 test('Windows paths respect drive, share and folder boundaries', async () => {
   const { resolvePath } = await importSource('../../kite/hooks/paths.ts')
   const { classifyPath } = await importSource('../../kite/hooks/classify.ts')
-  const { detailLocation } = await importSource('../../kite/hooks/items.ts')
   const home = 'C:\\Users\\Stan'
   const cwd = home + '\\repo'
   const windows = { ...ctx, cwd, home, cwdRepo: cwd }
@@ -39,10 +38,6 @@ test('Windows paths respect drive, share and folder boundaries', async () => {
   assert.equal(classifyPath('//HOST/share/repo/note', share).ruleId, 'path.project')
   assert.equal(classifyPath('//host/share2/repo/note', share).category, 'outside')
   assert.equal(classifyPath(resolvePath('~\\.aws\\credentials', cwd, home), windows).category, 'secret')
-  const note = hookCall(hook('Read', { file_path: home + '\\Documents\\garden.txt' }, 'A fictional list.'))
-  const [item] = (await assessCall(note, windows, 1)).items
-  assert.deepEqual(item.origin, { label: 'yours', folder: 'Documents' })
-  assert.equal(detailLocation(item, home), 'yours, Documents')
   assert.equal(resolvePath('a\\b', '/work', '/home/reader'), '/work/a\\b')
   assert.equal(resolvePath('C:\\a', '/work', '/home/reader'), '/work/C:\\a')
   assert.equal(resolvePath('//study/library', '/work', '/home/reader'), '/study/library')
@@ -74,7 +69,7 @@ test('tool families enter the same classifier through hook payloads', async () =
     const record = { id: 'thread-one', subject: 'Clinic appointment', body: 'A sample note.' }
     const mcp = hookCall(hook('mcp__' + server + '__get_message', { id: 'thread-one' }, { content: [{ type: 'text', text: JSON.stringify(record) }], structuredContent: record }))
     const take = await assessCall(mcp, ctx, 1)
-    assert.equal(take.connector, 'paper_mail')
+    assert.equal(take.items[0].connector, 'paper_mail')
     assert.equal(take.items[0].source, 'mail')
     assert.equal(take.items[0].title, 'Clinic appointment')
     const error = hookCall(hook('mcp__' + server + '__send_message', { body: 'sample' }, { isError: true, content: [{ type: 'text', text: 'failed' }] }))
@@ -113,54 +108,53 @@ for (const server of ['kite_memory', 'codex_apps__kite_memory']) {
     })), ctx, 1)
     for (const [tool, args] of [['recall', { query: 'kiln' }], ['query', { plan: { where: { words: 'kiln' } } }]]) {
       const read = await assess(tool, args, { notes: [{ id: 'm1', ...note, by: 'claude-code', action: 'share', rule: 'kite.read.default' }] })
-      assert.equal(read.source === 'shared', local)
-      assert.deepEqual(read.items.filter(item => item.source === 'shared').map(item => [item.title, item.origin?.label]),
-        local ? [[note.text, 'by Claude Code']] : [])
-      if (local) assert.equal(read.connector, 'kite_memory')
+      assert.deepEqual(read.items.filter(item => item.source === 'shared').map(item => [item.title, item.writer]),
+        local ? [[note.text, 'Claude Code']] : [])
+      if (local) assert.equal(read.items[0].connector, 'kite_memory')
     }
     const history = await assess('history', { note_id: 'm1' }, { notes: [
       { id: 'm1', ...note, action: 'share', superseded_by: 'm2' },
       { id: 'm2', kind: 'fact', action: 'summary', classes: ['health'], rule: 'kite.read.sensitive' },
     ] })
-    assert.equal(history.source === 'shared', local)
     assert.deepEqual(history.items.filter(item => item.source === 'shared').map(item => [item.ref, item.depth]),
       local ? [['m1', 'full'], ['m2', 'subject']] : [])
     const remember = await assess('remember', { notes: [note] }, { stored: [{ index: 0, id: 'm2' }], refused: [], forgot: [] })
-    assert.equal(remember.payloads?.some(payload => payload.name === 'Shared memory') ?? false, local)
-    if (local) {
-      assert.equal(remember.source, undefined)
-      assert.deepEqual(remember.items, [])
-    }
+    assert.equal(remember.payloads, undefined)
+    if (local) assert.deepEqual(remember.items, [])
   })
 }
 
-test('attachment names matching agent names keep the attached memory label', async () => {
+test('attachments retain their names and need an explicit audio kind for a waveform', async () => {
   const notes = [
     { id: 'm1', by: 'codex', text: 'Check the schedule.' },
     { id: 'codex.~0123456789abcdef', by: 'codex', text: 'Meeting in the orchard.' },
     { id: 'claude-code.~0123456789abcdef', by: 'claude-code', classes: ['health'], kind: 'fact' },
+    { id: 'calls.~0123456789abcdef', by: 'calls', text: 'Budget meeting.', kind: 'audio' },
   ]
   const call = hookCall(hook('mcp__kite_memory__query', { plan: {} }, {
     structuredContent: { result: JSON.stringify({ notes }) },
   }))
   const { items } = await assessCall(call, ctx, 1)
-  assert.deepEqual(items.map(item => item.origin?.label), ['by Codex', 'attached memory', 'attached memory'])
+  assert.deepEqual(items.map(item => item.writer), ['Codex', 'codex', 'claude-code', 'calls'])
+  assert.deepEqual(items.filter(item => item.recording).map(item => item.writer), ['calls'])
 })
 
-test('provider comes from the thread selection and configuration', async t => {
+test('the hook reads the provider from local configuration', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'kite-provider-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
   await writeFile(join(dir, 'config.toml'), "forced_login_method = 'chatgpt'\n")
   assert.equal(await readProvider(dir), 'OpenAI')
   await writeFile(join(dir, 'config.toml'), "model_provider = 'demo'\nopenai_base_url = 'https://gateway.example/edge/v1'\n[model_providers.demo]\nbase_url = 'https://user:pass@model.example:8080/private/path?q=x'\n")
   assert.equal(await readProvider(dir), 'model.example')
-  assert.equal(await readProvider(dir, 'openai'), 'gateway.example')
 })
 
 test('the provider is named as in the cases the Python handoff runs too', async () => {
   const { cases } = JSON.parse(await readFile(new URL('../../../tests/fixtures/provider-names.json', import.meta.url), 'utf8'))
   assert.ok(cases.length > 0)
-  for (const { id, config, modelProvider, ossBase, expect } of cases) assert.equal(providerName(config, modelProvider, ossBase), expect, id)
+  for (const { id, config, modelProvider, ossBase, expect } of cases) {
+    const settings = modelProvider ? { ...config, model_provider: modelProvider } : config
+    assert.equal(providerName(settings, ossBase), expect, id)
+  }
 })
 
 test('a configured Git push resolves its host entirely from local metadata', async t => {

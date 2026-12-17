@@ -1,4 +1,4 @@
-// Finds key material by format, masks it for previews, fingerprints it.
+// Finds key material by format, masks it for display, fingerprints it.
 // Pure: no I/O, no `$`. Matches live only in memory; only fingerprints leave this file.
 
 import { isSecretName, RULES } from './rules'
@@ -867,57 +867,6 @@ export function labelMasker(fields: readonly string[], rules: Rules = RULES, val
     }
     for (const value of byLength) masked = masked.split(value).join(values.get(value)!)
     return maskSecrets(masked, rules)
-  }
-}
-
-// ------------------------------------------------------------ key files, whole
-
-/** A line's lead a value may sit behind: `path:12:`, `12:` (grep), `+` or `-` (a diff), `  12→` or `12<tab>` (Read). */
-const LINE_LEAD = /^(\s*(?:[^\s:]+:\d+[:-]|\d+[:-]|\d+[\t→]|[+-](?![+-]))?\s*(?:export\s+)?)/
-/** A name, then `=`, `:` or a run of spaces, then the value: the rest of the line. */
-const LINE_VALUE = /^("(?:[^"\\\n]|\\.){1,200}"|'[^'\n]{1,200}'|[A-Za-z_][A-Za-z0-9_.\-\[\]]{0,120})(\s*[=:]\s*|\s+)(\S.*)$/
-/** A JSON string that is not a key: a value, masked when 16 characters or more. */
-const JSON_VALUE = /"((?:[^"\\\n]|\\.){16,})"(?!\s*:)/g
-
-function maskLine(line: string): string {
-  const lead = LINE_LEAD.exec(line)?.[1] ?? ''
-  const rest = line.slice(lead.length)
-  const m = LINE_VALUE.exec(rest)
-  if (m) {
-    const value = m[3] as string
-    // A JSON or YAML object opening (`"auths": {`) holds no value of its own.
-    if (/^[\[{]\s*$/.test(value)) return line
-    // Keep a trailing comma of a JSON or YAML list item readable.
-    const tail = /,\s*$/.test(value) ? ',' : ''
-    return `${lead}${m[1]}${m[2]}${MASK}${tail}`
-  }
-  // JSON on one line (docker's config.json): its string values, never cut at an `=` inside one.
-  if (/^[\[{]/.test(rest.trimStart())) return lead + rest.replace(JSON_VALUE, `"${MASK}"`)
-  // A token alone on its line (a token file, a base64 line): the whole word.
-  if (/^[^\s\[\]{}"'=]{12,}={0,2}$/.test(rest.trim())) return `${lead}${MASK}`
-  // No name at the start (`//registry/:_authToken=...`, a JSON object on one line).
-  const eq = rest.indexOf('=')
-  if (eq !== -1 && eq < rest.length - 1) return `${lead}${rest.slice(0, eq + 1)}${MASK}`
-  return lead + rest.replace(JSON_VALUE, `"${MASK}"`)
-}
-
-/**
- * A key file's text safe to preview: on every line, whatever follows a name and its
- * `=`, `:` or spaces is MASK (behind a grep or diff prefix too), so `.netrc`'s
- * `password`, `.pgpass`'s fields, an `.npmrc` token and values under names no list
- * knows are hidden; JSON string values of 16 characters or more are MASK as well.
- * Section headers, comments and blank lines stay; keys found by format are masked
- * first. For rows whose category is `secret`.
- */
-export function maskKeyFile(text: string, rules: Rules = RULES): string {
-  if (typeof text !== 'string' || text.length === 0) return typeof text === 'string' ? text : ''
-  try {
-    return maskSecrets(text, rules)
-      .split('\n')
-      .map(line => (line.trimStart().startsWith('#') || line.includes('PRIVATE KEY-----') ? line : maskLine(line)))
-      .join('\n')
-  } catch {
-    return MASK
   }
 }
 

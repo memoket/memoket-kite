@@ -932,3 +932,18 @@ async def test_class_question_covers_attached_notes(open_as, owner, tmp_path, ch
         assert "factcanary" not in question.model_dump_json()
     (row,) = open_as().history(read_only)["notes"]
     assert (row["action"] == "share") == (choice == "always")
+
+
+@pytest.mark.parametrize("mode", ["legacy", "auto"])
+async def test_question_card_names_only_the_holds_still_needing_consent(open_as, mode):
+    visit, scan, pay = _ids(open_as("cursor"), VISIT, "My MRI is on Wednesday.", PAY)
+    questions = []
+    async with _client(open_as("claude-code"), questions, "once", mode=mode) as client:
+        await _request(client, [visit])
+        await _request(client, [scan, pay])
+    assert len(questions) == 2
+    assert questions[1].requested_schema["properties"]["answer"]["x-kite-access"] == {
+        "reason": REASON,
+        "notes": {pay: ["salary"]},
+    }
+    assert PAY not in questions[1].model_dump_json()

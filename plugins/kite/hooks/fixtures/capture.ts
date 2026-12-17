@@ -1,5 +1,5 @@
 import type { On } from 'claude-code'
-import type { Access, Health, TaskMeta } from '../../types'
+import type { Chip, Health, TaskMeta } from '../../types'
 
 export type StateWrite = { plugin: string; key: string; id?: string; value: unknown }
 type Clock = { settle(): Promise<void> }
@@ -40,9 +40,7 @@ export function watchCapture(
 ) {
   const task = observation<TaskMeta>(clock)
   const health = observation<Health>(clock)
-  const turn = observation<string>(clock)
-  const finished = observation<Access[]>(clock)
-  let rows: Access[] = []
+  const chips = observation<{ id: string; chip: Chip }>(clock)
 
   on('state.set', async (_, e, next) => {
     const write = e as unknown as StateWrite
@@ -50,25 +48,21 @@ export function watchCapture(
     const result = await next(e)
     if ('value' in result && result.value?.isSet) {
       const { value } = write.value as { value: unknown }
-      if (write.key === 'rows') rows = value as Access[]
+      if (write.key === 'chip' && write.id) chips.publish({ id: write.id, chip: value as Chip })
       if (write.key === 'health') health.publish(value as Health)
       if (write.key === 'task') task.publish(value as TaskMeta)
-      if (write.key === 'liveStarted') turn.publish(value as string)
     }
     return result
   })
 
-  // The drain asks for context after committing the task and raising alerts.
   on('session.usage', (_, e, next) => {
     const breakdown = (e as { breakdown?: string } | undefined)?.breakdown
-    if (breakdown === undefined) finished.publish(rows)
     return usage ? { value: usage(breakdown) } as never : next(e)
   })
 
   return {
-    call: (id: string) => finished.waitFor(batch => batch.some(row => row.id === id)),
+    chip: async (id: string) => (await chips.waitFor(row => row.id === id)).chip,
     task: task.waitFor,
     health: health.waitFor,
-    turn: (id: string) => turn.waitFor(session => session === id),
   }
 }

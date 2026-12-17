@@ -112,7 +112,7 @@ test('each hook process reads the policy: a trusted host and a send level keep a
   assert.match(await run(send('at-level', 'outpost.example')), /^KITE: Mail sent to outpost\.example$/)
 })
 
-test('a trusted host is quiet over ssh too, though the place shows by its label', async t => {
+test('a trusted host is quiet over ssh too', async t => {
   const { run, event, mail, env } = await fixture(t)
   await mkdir(env.KITE_HOME)
   await writeFile(join(env.KITE_HOME, 'policy.json'), JSON.stringify({ places: { trusted: ['vault.example.net'] } }))

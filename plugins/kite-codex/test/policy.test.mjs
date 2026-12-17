@@ -5,7 +5,7 @@ import { join, normalize } from 'node:path'
 import test from 'node:test'
 import { importSource } from './source.mjs'
 
-const { legacyRulesPath, policyNote, policyPath, readPolicy } = await importSource('../src/policy.ts')
+const { policyPath, readPolicy } = await importSource('../src/policy.ts')
 const legacyWords = { itemLexicons: { health: ['kelpwort'] } }
 
 async function files(t) {
@@ -14,33 +14,37 @@ async function files(t) {
   return { dir, path: join(dir, 'policy.json'), legacy: join(dir, 'rules.json') }
 }
 
-test('an absolute KITE_HOME selects the policy file and legacy words stay under the user home', () => {
+test('an absolute KITE_HOME selects the policy file', () => {
   const home = '/home/reader'
   for (const [value, path] of [
     ['/srv/kite', '/srv/kite/policy.json'], ['~/kite-data', '/home/reader/kite-data/policy.json'],
     [undefined, '/home/reader/.local/share/kite/policy.json'], ['', '/home/reader/.local/share/kite/policy.json'],
     ['relative/kite', undefined], ['~', '/home/reader/policy.json'], ['~reader/kite', undefined], ['~/', '/home/reader/policy.json'],
   ]) assert.equal(policyPath({ KITE_HOME: value }, home), path && normalize(path), value)
-  assert.equal(legacyRulesPath(home), normalize('/home/reader/.local/share/kite/console/rules.json'))
+})
+
+test('the host home determines which drive and relative paths the CLI accepts', () => {
+  const windows = 'C:/Users/Reader'
+  const posix = '/home/reader'
+  for (const [home, value, path] of [
+    [posix, 'C:/config'], [posix, 'D:\\config'], [posix, '~\\config'], [posix, 'config'],
+    [windows, 'D:/config', 'D:/config'], [windows, '~', windows], [windows, '~/config', windows + '/config'],
+    [windows, 'D:config'], [windows, '/config'], [windows, '~\\config'], [windows, 'config'],
+  ]) assert.equal(policyPath({ KITE_HOME: value }, home), path && join(path, 'policy.json'), value)
 })
 
 for (const relative of [false, true]) {
-  test(`the pane explains the fallback for ${relative ? 'a relative KITE_HOME' : 'a broken policy file'}`, async t => {
-    const { dir, legacy } = await files(t)
-    const home = join(dir, '.local', 'share', 'kite')
-    await mkdir(home, { recursive: true })
+  test(`hooks fall back for ${relative ? 'a relative KITE_HOME' : 'a broken policy file'}`, async t => {
+    const { dir: home, legacy } = await files(t)
     await writeFile(join(home, 'policy.json'), JSON.stringify({ alerts: { send: 'loud' }, places: { trusted: ['https://files.example'] } }))
-    const path = policyPath({ KITE_HOME: relative ? 'kite' : home }, dir)
+    const path = policyPath({ KITE_HOME: relative ? 'kite' : home }, home)
     const errors = relative ? ['$KITE_HOME'] : ['$.alerts.send', '$.places.trusted[0]']
-    const message = relative ? 'Set KITE_HOME to an absolute path to load policy.json.' : 'Policy file ignored (2 errors). Run kite policy check.'
     for (const withLegacy of [false, true]) {
       if (withLegacy) await writeFile(legacy, JSON.stringify(legacyWords))
-      const loaded = await readPolicy(path, legacy)
+      const loaded = await readPolicy(path)
       assert.deepEqual(loaded.errors.sort(), errors)
       assert.equal(loaded.rules.policy.alerts.send, 'any')
-      assert.equal(loaded.rules.policy.classes.health.words.includes('kelpwort'), withLegacy)
-      const fallback = withLegacy ? 'Using the default profile and words from rules.json.' : 'Using the default profile.'
-      assert.equal(policyNote(loaded), message + ' ' + fallback)
+      assert.equal(loaded.rules.policy.classes.health.words.includes('kelpwort'), withLegacy && !relative)
     }
   })
 }
@@ -49,7 +53,6 @@ test('a change in either policy timestamp or size takes effect on the next read'
   const { path } = await files(t)
   const missing = await readPolicy(path)
   assert.equal(missing.policy.profile, 'kite-default')
-  assert.equal(policyNote(missing), undefined)
   for (const [json, time, send, errors] of [
     ['{"alerts":{"send":"high"}}', 100, 'high', []],
     ['{"alerts":{"send":"any" }}', 101, 'any', []],
@@ -65,7 +68,7 @@ test('a change in either policy timestamp or size takes effect on the next read'
 
 test('policy.json can remove a word from legacy rules and malformed legacy rules are ignored', async t => {
   const { path, legacy } = await files(t)
-  const hasWord = async () => (await readPolicy(path, legacy)).rules.policy.classes.health.words.includes('kelpwort')
+  const hasWord = async () => (await readPolicy(path)).rules.policy.classes.health.words.includes('kelpwort')
   assert.equal(await hasWord(), false)
   await writeFile(legacy, JSON.stringify(legacyWords))
   assert.equal(await hasWord(), true)
@@ -74,24 +77,24 @@ test('policy.json can remove a word from legacy rules and malformed legacy rules
   await rm(path)
   await writeFile(legacy, '{ not json')
   assert.equal(await hasWord(), false)
-  assert.deepEqual((await readPolicy(path, legacy)).errors, [])
+  assert.deepEqual((await readPolicy(path)).errors, [])
 })
 
 test('the word limit includes legacy words after all edits are applied', async t => {
   const { path, legacy } = await files(t)
   await writeFile(legacy, JSON.stringify(legacyWords))
-  const original = (await readPolicy(path, legacy)).policy.classes.health.words
+  const original = (await readPolicy(path)).policy.classes.health.words
   const added = Array.from({ length: 1000 - original.length }, (_, i) => `word${i}`)
   const words = [...original, ...added, 'extra', '!extra']
   const override = { extends: 'kite-default@0.1', classes: { health: { words } }, alerts: { send: 'high' } }
   await writeFile(path, JSON.stringify(override))
-  const valid = await readPolicy(path, legacy)
+  const valid = await readPolicy(path)
   assert.deepEqual(valid.errors, [])
   assert.equal(valid.policy.classes.health.words.length, 1000)
   assert.equal(valid.policy.alerts.send, 'high')
   words.pop()
   await writeFile(path, JSON.stringify(override))
-  const invalid = await readPolicy(path, legacy)
+  const invalid = await readPolicy(path)
   assert.deepEqual(invalid.errors, ['$.classes.health.words'])
   assert.deepEqual(invalid.policy.classes.health.words, original)
   assert.equal(invalid.policy.alerts.send, 'any')
@@ -150,7 +153,6 @@ test('a dangling policy link is an error and a link to a policy follows its targ
   await symlink(target, path)
   const dangling = await readPolicy(path)
   assert.deepEqual(dangling.errors, ['$'])
-  assert.equal(policyNote(dangling), 'Policy file ignored (1 error). Run kite policy check. Using the default profile.')
   await writeFile(target, '{"alerts":{"send":"high"}}')
   assert.equal((await readPolicy(path)).rules.policy.alerts.send, 'high')
   await rm(target)

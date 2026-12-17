@@ -189,7 +189,7 @@ def _connect_host(result: Result, m: Machine, kite: Path, force: bool, runner: R
     if host == "codex" and m.platform == "win32" and not m.runs("node"):
         result.notes.append(
             "Codex starts the KITE plugin with node, which is not on PATH; install Node.js "
-            "so its hooks and pane can run"
+            "so its hooks can run"
         )
 
 

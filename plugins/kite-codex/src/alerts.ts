@@ -6,19 +6,19 @@ import { fileURLToPath } from 'node:url'
 import { carriesPrints, carryTitle, fileOfRef, hasTitle, placeOf, raisesSendAlert } from '../../kite/hooks/carry'
 import type { CarryPayload } from '../../kite/hooks/carry'
 import type { Call, Ctx, ItemLevel, ItemSource, MemoryItem } from '../../kite/hooks/model'
-import { SOURCE_NAMES } from '../../kite/hooks/items'
+import { oneLine, SOURCE_NAMES } from '../../kite/hooks/items'
 import { RULES, type Rules } from '../../kite/hooks/rules'
-import { assignedSecrets, knownSlowFingerprint, maskSecrets, slowFingerprint } from '../../kite/hooks/secrets'
+import { assignedSecrets, knownSlowFingerprint, slowFingerprint } from '../../kite/hooks/secrets'
 import { memoryKey, reasonWord } from '../../kite/hooks/view'
 import { assessCall, hookCall } from './adapter'
-import { legacyRulesPath, policyPath, readPolicy } from './policy'
+import { policyPath, readPolicy } from './policy'
 import { readProvider } from './provider'
+import type { Fields } from './record'
 import { threadFolder } from './retention'
 
 type Word = { prefix: string; length: number; print: string }
 // A row written without `level` alerts as high.
 type Row = { id: string; source: ItemSource; level?: ItemLevel; isKey: boolean; nameOnly: boolean; file?: string; title?: Word; hashes: string[]; prints: string[]; weak: Word[] }
-type Event = Record<string, unknown>
 type Env = { pluginData?: string; pluginRoot: string; codexHome: string; home: string; policyFile: string | undefined }
 
 /** The events KITE's hooks subscribe to. */
@@ -54,17 +54,8 @@ async function saltOf(dir: string): Promise<string> {
   return await publish(path, value) ? value : readFile(path, 'utf8')
 }
 
-export async function hooksSeen(pluginData: string | undefined, threadId: string): Promise<boolean> {
-  if (!pluginData || !isAbsolute(pluginData) || !threadId) return false
-  try { return (await lstat(sessionDir(pluginData, threadId))).isDirectory() } catch { return false }
-}
-
 function word(salt: string, text: string, print = digest(salt, 'title', text)): Word {
   return { prefix: digest(salt, 'prefix', text.slice(0, 8)), length: text.length, print }
-}
-
-function oneLine(text: string): string {
-  return maskSecrets(text).replace(/[\u0000-\u001f\u007f\u0085\u2028\u2029]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 160)
 }
 
 function evidenceRow(item: MemoryItem, owner: MemoryItem, salt: string, hashes?: Set<number>, prints?: readonly string[]): Row {
@@ -142,7 +133,7 @@ async function waitForEarlierReads(dir: string, start: number) {
     const at = Number(match[1])
     if (at <= start && at >= start - 30_000) pending.push(join(dir, name))
   }
-  // Only the detached observer waits. An abandoned claim cannot keep this hook alive.
+  // An abandoned claim cannot keep the hook waiting indefinitely.
   const deadline = Date.now() + 3000
   while (pending.length && Date.now() < deadline) {
     for (let i = pending.length - 1; i >= 0; i--) {
@@ -178,8 +169,7 @@ async function previousRows(dir: string, start: number, own: string): Promise<Ro
       const take = JSON.parse(await readFile(join(dir, file), 'utf8'))
       if (take.at <= start && Array.isArray(take.rows)) rows.push(...take.rows)
     } catch {
-      // Evidence from other reads still belongs to the thread.
-      await countFailure(dir, 'observe', file.slice('take-'.length))
+      // An unreadable receipt does not invalidate evidence from other reads.
     }
   }
   return rows
@@ -189,12 +179,6 @@ async function marker(dir: string, name: string): Promise<boolean> {
   try { await writeFile(join(dir, name), '', { mode: 0o600, flag: 'wx' }); return true } catch (error) {
     if (!existsError(error)) throw error
     return false
-  }
-}
-
-async function countFailure(dir: string, stage: 'start' | 'observe', id = randomBytes(16).toString('hex')) {
-  try { await marker(dir, 'error-' + stage + '-' + id) } catch {
-    // If this directory can no longer be written, the hook has no other permitted sink.
   }
 }
 
@@ -226,50 +210,46 @@ async function dataDirectory(base: string, pluginRoot: string, session: string):
   return (await lstat(dir)).isDirectory() ? dir : undefined
 }
 
-export async function observe(event: Event, env: Env): Promise<string | undefined> {
-  if (!env.pluginData || typeof event.session_id !== 'string' || !event.session_id) return
+export async function observe(event: Fields, env: Env): Promise<string | undefined> {
+  if (typeof event.session_id !== 'string' || !event.session_id) return
   const label = event.hook_event_name
   if (!HOOK_EVENTS.includes(String(label))) return
   const at = Date.now()
-  const dir = await dataDirectory(env.pluginData, env.pluginRoot, event.session_id)
-  if (!dir) return
+  const dir = env.pluginData ? await dataDirectory(env.pluginData, env.pluginRoot, event.session_id).catch(() => undefined) : undefined
   if (label !== 'PreToolUse' && label !== 'PostToolUse') {
-    await keepActive(dir, at).catch(() => countFailure(dir, 'observe'))
+    if (dir) await keepActive(dir, at)
     return
   }
-  let callId: string | undefined
+  const call = hookCall(event)
+  if (!call?.id || typeof event.cwd !== 'string') return
+  const ctx = { cwd: event.cwd, home: env.home, repoOf: () => undefined }
+  if (!dir) return
   try {
-    const call = hookCall(event)
-    if (!call?.id || typeof event.cwd !== 'string') return
     const salt = await saltOf(dir)
-    callId = digest(salt, 'call', call.id)
+    const callId = digest(salt, 'call', call.id)
     const startFile = join(dir, 'start-' + callId)
     if (label === 'PreToolUse') {
       await publish(startFile, String(at))
       return
     }
     // A post hook can arrive before its detached pre hook has published the start time.
-    const start = Number(await readFile(startFile, 'utf8').catch(async (error: NodeJS.ErrnoException) => {
-      if (error.code !== 'ENOENT') await countFailure(dir, 'start', callId)
-      return String(at)
-    }))
+    const start = Number(await readFile(startFile, 'utf8').catch(() => at))
     // A repeated post hook stops at the judged marker before it needs the start time, so it is read once.
     await unlink(startFile).catch(() => {})
     if (call.isError) return
-    const ctx = { cwd: event.cwd, home: env.home, salt, repoOf: () => undefined }
-    return await observeResult(dir, callId, call, ctx, at, start, env)
+    return await observeResult(dir, callId, call, { ...ctx, salt }, at, start, env)
   } catch {
-    await countFailure(dir, label === 'PreToolUse' ? 'start' : 'observe', callId)
+    return
   }
 }
 
 async function observeResult(dir: string, callId: string, call: Call, ctx: Ctx, at: number, start: number, env: Env) {
   const { salt } = ctx
-  const [provider, { policy, rules }] = await Promise.all([readProvider(env.codexHome), readPolicy(env.policyFile, legacyRulesPath(env.home))])
+  const [provider, { policy, rules }] = await Promise.all([readProvider(env.codexHome), readPolicy(env.policyFile)])
   const take = await indexCall(dir, callId, call, ctx, at, rules)
-  const reads: string[] = []
   if (!take.items.some(item => item.level === 'high') && !take.payloads?.length) return
   if (!await marker(dir, 'judged-' + callId)) return
+  const reads: string[] = []
   for (const item of take.items) {
     if (item.level !== 'high' || !await marker(dir, 'read-' + digest(salt, 'memory', memoryKey(item)))) continue
     const reason = reasonWord(item)

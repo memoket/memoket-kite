@@ -53,7 +53,7 @@ remain local under `artifacts/`; do not commit or upload them.
 
 The KITE Memory Policy lives in [`governance/`](governance/README.md): the
 default profile, its schema and the conformance cases. The Python package and
-the Memory Console ship generated copies of them. Edit only the files in
+the plugins ship generated copies of them. Edit only the files in
 `governance/`, then run `node governance/sync.mjs` and `kite policy test`. CI
 checks the generated files with `node governance/sync.mjs --check`. Rebuild the Codex
 bundle and run both host suites using the [plugin contributor guide](plugins/README.md). The

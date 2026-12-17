@@ -1,4 +1,4 @@
-"""Recognize the same classes as the Console using label, content and note boundaries."""
+"""Recognize the same classes as the plugin using label, content and note boundaries."""
 
 from __future__ import annotations
 

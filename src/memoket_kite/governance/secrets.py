@@ -1,4 +1,4 @@
-"""Recognize key formats and assignments with the same UTF-16 rules as the Console."""
+"""Recognize key formats and assignments with the same UTF-16 rules as the plugin."""
 
 from __future__ import annotations
 
@@ -322,7 +322,7 @@ def _has_strong_part(snake: str) -> bool:
 
 
 def _assignments(view: str) -> Iterator[re.Match[str]]:
-    """Each name and the value `view` gives it, in every assignment shape the Console reads."""
+    """Each name and the value `view` gives it, in every assignment shape the plugin reads."""
     for pattern in _ASSIGNMENTS:
         yield from pattern.finditer(view)
     for match in _BARE_ASSIGNMENT.finditer(view):
@@ -361,7 +361,7 @@ def _assignment_spans(view: str, *, note: bool) -> Iterator[tuple[int, int, str,
 
 
 def assigned_values(text: str, *, note: bool) -> Iterator[tuple[str, str]]:
-    """Yield each credential name and its full value using the Console's assignment rules."""
+    """Yield each credential name and its full value using the plugin's assignment rules."""
     view = utf16_view(text)
     for start, end, name, quoted_json in _assignment_spans(view, note=note):
         value = from_utf16_view(view[start:end])
@@ -374,7 +374,7 @@ def assigned_values(text: str, *, note: bool) -> Iterator[tuple[str, str]]:
 
 
 def has_assigned_value(text: str) -> bool:
-    """Check assignments, authorization headers and URL credentials with Console rules."""
+    """Check assignments, authorization headers and URL credentials with plugin rules."""
     return any(assigned_values(text, note=False))
 
 

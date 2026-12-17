@@ -469,6 +469,9 @@ class AgentMemory:
         broad = {name for hold in eligible.values() if not hold.specific for name in hold.classes}
         return AccessRequest(
             eligible=tuple(eligible),
+            card_classes=tuple(
+                (key, tuple(sorted(hold.classes))) for key, hold in eligible.items()
+            ),
             excluded=tuple(key for key in wanted if key not in reader.holds),
             classes=tuple(sorted(classes)),
             specific_digests=tuple(hold.digest for hold in eligible.values() if hold.specific),

@@ -1,5 +1,5 @@
 // The alert band shows the latest high-risk read or send that the policy flags.
-// The capture drain raises alerts; the band clears on the next message or View.
+// The capture drain raises alerts; the band clears on the next message.
 //
 // Module memory only: an alert's name, place and the keys that keep each
 // one from being raised twice live here and in the drawn tree, never in
@@ -10,13 +10,12 @@ import type { EngineInterface } from 'claude-code'
 
 import { placeOf, raisesSendAlert, type CarryPayload } from './carry'
 import type { MemoryItem } from './model'
-import { GAP } from './live'
 import type { Policy } from './policy'
 import { DEFAULT_POLICY } from './policy-data'
 import { countError } from './store'
 import { memoryKey, reasonWord } from './view'
-import type { ChipLook } from './ui/draw'
-import { nounOf } from './ui/draw'
+
+export const GAP = 150
 
 type Dollar = EngineInterface
 
@@ -27,20 +26,11 @@ export type Raised =
 /** One alert as the band draws it. */
 export type Alert = {
   type: 'read' | 'sent'
-  /** The memory it is about, as the task view keys it (memoryKey): what `View` opens. */
-  key: string
-  /** The item's id when it was raised, should the task no longer know the key. */
-  id: string
-  /** Its list line's name. */
   name: string
-  /** Its list line's chip. */
-  chip: ChipLook
   /** A read: the provider it went into. A send: the place it was carried to. */
   place: string
   /** A read: the red reason word. */
   word?: string
-  /** Raised order, across sessions: a newer alert has a larger one. */
-  seq: number
 }
 
 /** What the band shows: the newest alert (a send over a read), and how many more of its kind this turn raised. */
@@ -56,26 +46,12 @@ const readKeys = new Set<string>()
 const sentKeys = new Set<string>()
 /** Keys remembered at most per kind; past it the oldest are let go. */
 const KEYS_HELD = 4096
-let seq = 0
 
 function remember(keys: Set<string>, key: string): boolean {
   if (keys.has(key)) return false
   keys.add(key)
   if (keys.size > KEYS_HELD) keys.delete(keys.values().next().value as string)
   return true
-}
-
-/** An item's list name: its title, or a stack's count and noun. */
-function nameOf(item: MemoryItem): string {
-  if (item.isStack === true) {
-    const count = Math.max(1, item.count ?? 1)
-    return `${count} ${nounOf(item.kind, item.source)}`
-  }
-  return item.title !== '' ? item.title : item.kind
-}
-
-function chipOf(item: MemoryItem): ChipLook {
-  return { kind: item.kind, level: item.level, depth: item.depth === 'unknown' ? 'subject' : item.depth, layers: item.isStack === true ? 2 : 1 }
 }
 
 /** Show each read and each (memory, destination) send once per session. */
@@ -102,7 +78,8 @@ function raise(sessionId: string, raised: readonly Raised[], provider: string, p
     const key = memoryKey(one.item)
     if (one.type === 'read' ? !remember(readKeys, key) : !remember(sentKeys, `${key}\n${place}`)) continue
     if (band === undefined || band.sessionId !== sessionId) band = { sessionId, reads: 0, sends: 0 }
-    const alert: Alert = { type: one.type, key, id: one.item.id, name: nameOf(one.item), chip: chipOf(one.item), place, seq: ++seq }
+    const name = one.item.isStack ? `${one.item.count ?? 1} items` : one.item.title || one.item.kind
+    const alert: Alert = { type: one.type, name, place }
     if (one.type === 'read') {
       const word = reasonWord(one.item)
       if (word !== undefined) alert.word = word
@@ -128,7 +105,7 @@ export function shownAlert(sessionId: string): Shown | undefined {
   return band.read === undefined ? undefined : { alert: band.read, more: Math.max(0, band.reads - 1) }
 }
 
-/** The band clears: the person's next message, or their `View`. True when there was one. */
+/** The band clears: the person's next message. True when there was one. */
 export function clearBand(): boolean {
   const had = band?.read !== undefined || band?.sent !== undefined
   band = undefined
@@ -145,7 +122,7 @@ let redrawDue: { at: number; timer: { cancel: () => void } } | undefined
 
 /**
  * Draws the band again (`$.ui.invalidate('ui.render')`), never twice within
- * GAP (150 ms), as the live line paces itself: an ask that comes sooner is
+ * GAP (150 ms): an ask that comes sooner is
  * drawn once at the end of the gap. A refusal is counted. Never throws.
  */
 export async function redrawBand($: Dollar): Promise<void> {

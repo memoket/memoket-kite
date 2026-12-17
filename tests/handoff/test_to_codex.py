@@ -323,7 +323,7 @@ def test_a_missing_transcript_is_named_before_anything_else(
     assert codex.methods() == [] and not kite_home.exists()
 
 
-def test_the_pane_is_asked_to_press_again_when_its_session_file_is_gone(
+def test_prepare_reports_a_change_when_the_session_file_is_gone(
     codex, kite_home, project, capsys, monkeypatch
 ):
     monkeypatch.setattr("sys.stdin", io.StringIO("[]"))
@@ -429,7 +429,7 @@ def test_a_receipt_that_cannot_be_written_is_not_blamed_on_codex(
     assert "externalAgentConfig/import" not in codex.methods()
 
 
-def test_the_pane_learns_of_a_kite_folder_that_cannot_keep_a_receipt_before_codex_imports(
+def test_execute_reports_an_unwritable_receipt_folder_before_codex_imports(
     codex, tmp_path, transcript, capsys, monkeypatch
 ):
     codex.serve(sessions=found(transcript), target=THREAD)

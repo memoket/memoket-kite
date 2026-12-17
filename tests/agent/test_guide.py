@@ -211,7 +211,7 @@ def test_the_api_reference_and_guide_name_exported_python_types():
         assert set(names) <= exports
 
 
-def test_handoff_guide_shows_joint_setup_and_codex_hook_trust():
+def test_handoff_guide_shows_setup_and_conversation_commands():
     section = (
         (DOCS / "handoff.md").read_text("utf-8").split("## Setup\n", 1)[1].split("\n## ", 1)[0]
     )
@@ -220,12 +220,11 @@ def test_handoff_guide_shows_joint_setup_and_codex_hook_trust():
         "kite setup claude",
         "/plugin marketplace add memoket/memoket-kite",
         "/plugin install kite@memoket",
-        "codex plugin marketplace add memoket/memoket-kite",
-        "codex plugin add kite@memoket",
     ):
         assert command in commands
-    prose = " ".join(section.lower().split())
-    assert "restart codex" in prose and "trust" in prose and "hooks" in prose
+    guide = (DOCS / "handoff.md").read_text("utf-8")
+    for command in ("/kite codex", "kite handoff codex-threads", "/kite continue THREAD"):
+        assert f"`{command}`" in guide
 
 
 def test_api_reference_names_the_default_database(tmp_path, monkeypatch):
@@ -269,7 +268,10 @@ def test_overview_guide_distinguishes_source_order_from_dates(open_as, owner, tm
     assert dates == [f"2026-01-{day:02d}" for day in range(1, 9)]
     assert reader.query({"sort": "newest"})["notes"][0]["at"].startswith("2026-01-09")
     description = next(line for line in GUIDE.splitlines() if line.startswith("| `overview`"))
-    assert "stored notes first" in description and "reverse source order" in description
+    assert (
+        "stored notes followed by read-only notes" in description
+        and "reverse source order" in description
+    )
     assert '`"sort": "newest"`' in description
 
 
@@ -297,6 +299,6 @@ def test_query_guide_explains_merged_note_filters(open_as):
     for where in ({"by": ["cursor"]}, {"grep": "marigold"}, {"grep_all": ["marigold"]}):
         assert reader.query({"where": where})["matched"] == 0
     section = " ".join(GUIDE.split("### Query with a plan", 1)[1].split("###", 1)[0].split())
-    assert "`by` matches the first writer" in section
-    assert "`grep` and `grep_all` search the shared text and the first source" in section
+    assert "`by` matches the original writer" in section
+    assert "`grep` and `grep_all` search the shared text and the original source" in section
     assert "`words` also searches all visible contributors" in section

@@ -1,6 +1,6 @@
 # KITE Memory Policy 0.2
 
-A policy says what KITE's shared agent memory accepts, what it hands out, and what the Memory Console points out. It is data: one JSON profile that ships with KITE, plus an optional file of your own changes. The Python memory server and the TypeScript Console use the same profile, recognition cases and policy validation cases.
+A policy sets the rules for saving and reading shared agent memory and for raising alerts. The Python memory server and TypeScript plugins use the same default JSON profile, recognition cases and policy validation cases. You can supply a file of your own changes.
 
 | File | What it is |
 | --- | --- |
@@ -15,7 +15,7 @@ How agents use the shared memory is described in [Shared agent memory](../docs/a
 
 ## What it governs
 
-The memory server and CLI enforce the write and read rules. The Memory Console observes tool calls and uses classes, places and alerts to describe them. It cannot block a call or prompt.
+The memory server and CLI enforce the write and read rules. The plugins observe tool calls and use the same classes to raise alerts.
 
 The rules guard against accidental disclosure through KITE. Any process running as you can read the SQLite database and attached memory files directly. Copies in transcripts, model context and backups remain accessible there.
 
@@ -45,7 +45,7 @@ Only visible fields affect search, ranking, limits and counts. Classes shown on 
 
 ## Classes
 
-| Class | Tier | `alert` | Console emphasis | Found by |
+| Class | Tier | `alert` | Plugin emphasis | Found by |
 | --- | --- | --- | --- | --- |
 | `secret` | `never` | true | High | key formats, assignments and [credentials in notes](#value-secrets) |
 | `identity` | `ask` | true | High | words, labeled identity numbers and [Chinese resident IDs](#values-in-a-note) |
@@ -59,17 +59,17 @@ Only visible fields affect search, ranking, limits and counts. Classes shown on 
 | Field | Meaning |
 | --- | --- |
 | `tier` | the class's tier |
-| `alert` | the Console shows the class as High and raises an alert when such an item is read into the model |
+| `alert` | the plugin treats the class as High and raises an alert when such an item is read into the model |
 | `talkOnly` | the class counts only in the lines of a 1:1, direct messages and read-only notes from attached memory |
 | `words` | words and phrases in English, Chinese and Japanese in the default profile |
 | `context` | entries in `words` subject to [context checks](#context-words-in-a-note) in notes. A class at `never` ignores this list. |
 | `except` | phrases that hold a word of the class but are not it (`bank holiday`, `passport.js`), blanked out before matching |
 
-Console emphasis: High when `alert` is true, else Private when the tier is `never` or `ask`, else Ordinary. A key the Console finds takes the emphasis of `secret`: High by default, Private with `"secret": {"alert": false}`. In talk, words of `personal`, `family` or `health` in the other person's own lines mark the item High as a colleague's private words.
+Plugin emphasis: High when `alert` is true, else Private when the tier is `never` or `ask`, else Ordinary. A key the plugin finds takes the emphasis of `secret`: High by default, Private with `"secret": {"alert": false}`. In talk, words of `personal`, `family` or `health` in the other person's own lines mark the item High as a colleague's private words.
 
 ### Why some everyday words are missing
 
-The Console reads work all day: titles, transcripts, files and notes about code. A bare word that work says too would mark ordinary work, so the default lists leave it out or list it only in a qualified form:
+The plugin reads work all day: titles, transcripts, files and notes about code. A bare word that work says too would mark ordinary work, so the default lists leave it out or list it only in a qualified form:
 
 | Left out | Listed instead |
 | --- | --- |
@@ -91,7 +91,7 @@ A rule has an `id`, optional `if` conditions and a `then` action. All conditions
 
 ### Evaluation order
 
-The first matching rule decides and supplies the rule id. Invariants run first, then your rules in file order, then the remaining profile rules.
+Evaluation stops at the earliest match and returns that rule's decision and id. KITE checks invariants, then your rules in file order, then the remaining profile rules.
 
 | Stage | Rule id | Condition | Action |
 | --- | --- | --- | --- |
@@ -208,7 +208,7 @@ To exclude other projects even when searching all projects, add this entry to `r
 | `places.trusted` | Appended. An exact host, or `*.` and a domain of two labels or more. No scheme, port or path. |
 | `alerts.send` | Replaces. |
 
-The Console merges in this order: the default profile, then the `itemLexicons` and `itemLexiconExceptions` lists of its older `console/rules.json` (with the same append and `!` removal), then `policy.json`.
+The plugins start with the default profile, apply `itemLexicons` and `itemLexiconExceptions` from `$KITE_HOME/rules.json` with the same append and `!` removal rules, then apply `policy.json`.
 
 ### Errors
 
@@ -230,11 +230,11 @@ Every error carries a JSON path. A file is applied whole or not at all.
 | Reader | When `policy.json` has errors |
 | --- | --- |
 | Memory server | Fails closed: every recall and remember is refused with `policy file has errors; run kite policy check`. `overview` still answers and reports the number of errors with that notice; `kite policy check` lists them. `forget` still works, because removing a note neither discloses nor stores anything. |
-| Console | Ignores the file and shows the current error count in `/kite status` (Claude Code) or the pane (Codex). It only observes, so the defaults are safe there. |
+| Plugins | Use the defaults when the file is invalid. In Claude Code, `/kite status` shows the policy error count. |
 
-Only a path with nothing at all there, not even a link, means the default profile. A file that is there but cannot be opened or read (a link whose target is gone included), is not a regular file, is not UTF-8, or is not JSON (a leading byte order mark counts as not JSON) is one error at `$`. The memory server opens the file on every operation and reuses its earlier reading only when the file it opened has the same device, inode, size, modification time and change time, so a file that became unreadable is an error at once; it never keeps a failed read. The Claude Console reads the file on each check and reuses the parsed policy when the bytes match. The Codex Console checks file metadata for changes. `kite policy show` prints the merged policy, `kite policy check` lists the errors, and `kite policy explain` shows how a text is recognized and decided.
+Only a path with nothing at all there, not even a link, means the default profile. A file that is there but cannot be opened or read (a link whose target is gone included), is not a regular file, is not UTF-8, or is not JSON (a leading byte order mark counts as not JSON) is one error at `$`. The memory server opens the file on every operation and reuses its earlier reading only when the file it opened has the same device, inode, size, modification time and change time, so a file that became unreadable is an error at once; it never keeps a failed read. The Claude Code plugin reads the file on each check and reuses the parsed policy when the bytes match. The Codex plugin reads the file for each check. `kite policy show` prints the merged policy, `kite policy check` lists the errors, and `kite policy explain` shows how a text is recognized and decided.
 
-A relative `KITE_HOME` is refused: the `kite` command, `kite setup` and the memory server stop with a message, and the Console reads no `policy.json` and counts one error, so the two never follow different files.
+With a relative `KITE_HOME`, the `kite` command, `kite setup` and the memory server stop with a message. Neither plugin reads `policy.json` from a relative path.
 
 ## Recognition
 
@@ -251,7 +251,7 @@ In Python, `recognize(text, policy, mode, talk)` returns the classes a text touc
 | A space in a phrase matches | one or more white space or `-` characters | one or more white space characters | as content |
 | Code | read as written | read as written | [ignore](#code-in-a-note) cues and context words inside code unless the word labels a value |
 | Needed to mark a class | one hit | one hit up to 600 units, otherwise two distinct strings or three hits | one applicable [word](#context-words-in-a-note), [title](#the-health-title-pattern) or [value](#values-in-a-note) |
-| `secret` | the Console predicate | the Console predicate | the note predicate |
+| `secret` | the plugin predicate | the plugin predicate | the note predicate |
 
 All lengths count UTF-16 code units, so a character outside the Basic Multilingual Plane counts as two. White space is the JavaScript `\s` set: tab, line feed, vertical tab, form feed, carriage return, space, U+00A0, U+1680, U+2000 to U+200A, U+2028, U+2029, U+202F, U+205F, U+3000 and U+FEFF. `secret` is looked for in the whole text in every mode, not only in the length read for words. The two `secret` predicates are described under [Secret detection](#secret-detection).
 
@@ -346,8 +346,8 @@ The matched string identifies the label or type of value. It never includes the 
 | US routing number passing its checksum in a sentence about an account | `money` | `routing number` |
 | UK sort code and eight-digit account number in a sentence about an account | `money` | `sort code` |
 | Labeled UPI ID | `money` | `upi id` |
-| 支付宝 or 微信 account given as an email address or WeChat ID | `money` | first four characters of the label |
-| Four trailing digits after a marker such as 尾号 or 下4桁 in a clause mentioning a card | `money` | first two characters of the marker |
+| 支付宝 or 微信 account given as an email address or WeChat ID | `money` | four leading characters of the label |
+| Four trailing digits after a marker such as 尾号 or 下4桁 in a clause mentioning a card | `money` | two leading characters of the marker |
 | Chinese resident ID with a recognized region, valid date and check digit | `identity` | `resident id` |
 
 The value must follow the label in the same clause. Pay amounts can occur later in the same sentence. A header can label values in the next 20 table rows or in the values of an SQL insert.
@@ -507,7 +507,7 @@ Two predicates read these findings:
 
 | Predicate | Used for | A secret is |
 | --- | --- | --- |
-| Console | label and content mode | any of the three findings; a short value counts (`DB_PASSWORD=hunter2`) |
+| Plugin | label and content mode | any of the three findings; a short value counts (`DB_PASSWORD=hunter2`) |
 | Note | every field of a shared memory note | a key, an authorization header or URL containing a credential, a qualifying assignment, a [password in prose](#a-password-said-in-prose) or a [value secret](#value-secrets) |
 
 A note is prose an agent wrote, and some secret-like parts of a name also name ordinary things there: a primary or sort key, a DSN field, a test pass. The parts of a name are the matches of `secretNamePattern`, looked for wherever one can start. A part is weak when it is `key` or `dsn`, or when it is `pass` and the whole name is `pass`; every other part is strong (`api_key`, `private_key`, `password`, `token`, `secret`, `database_url`, and `pass` inside a longer name such as `DB_PASS` or `SMTP_PASS`). In a note, a value assigned to a secret-like name counts when:
@@ -521,13 +521,13 @@ Either way, three kinds of value never count:
 - a type, boolean, variable or mask, as above;
 - a reference to an environment variable: `process.env.X`, `os.environ[...]`, `env.X`, `${X}` or `$X`.
 
-So `Primary key: user_id`, `sort_key: created_at`, `sort_key: orders-by-customer`, `cache_key=user:42` and `OPENAI_API_KEY=your-api-key` are secrets to the Console and not in a note; `password: hunter2` and `DB_PASS=hunter2` are secrets to both, and so is `cache_key=` followed by a random-looking mix of letters and digits.
+So `Primary key: user_id`, `sort_key: created_at`, `sort_key: orders-by-customer`, `cache_key=user:42` and `OPENAI_API_KEY=your-api-key` are secrets to the plugin and not in a note; `password: hunter2` and `DB_PASS=hunter2` are secrets to both, and so is `cache_key=` followed by a random-looking mix of letters and digits.
 
-The reference is [`plugins/kite/hooks/secrets.ts`](../plugins/kite/hooks/secrets.ts): `findSecrets` and `hasAssignedValue` for the Console predicate, `holdsNoteSecret` for the note predicate. The Python implementation is a port of it (`holds_secret`, `holds_note_secret`). The Console also knows key files by path and commands that print keys; those are Console rules, not part of the policy.
+The reference is [`plugins/kite/hooks/secrets.ts`](../plugins/kite/hooks/secrets.ts): `findSecrets` and `hasAssignedValue` for the plugin predicate, `holdsNoteSecret` for the note predicate. The Python implementation is a port of it (`holds_secret`, `holds_note_secret`). The plugin also knows key files by path and commands that print keys; those are plugin rules, not part of the policy.
 
 ### A password said in prose
 
-A note also counts a password said in a sentence, such as `the wifi password is` followed by the value. Only the note predicate reads this shape; the Console predicate does not. The shape is:
+A note also counts a password said in a sentence, such as `the wifi password is` followed by the value. Only the note predicate reads this shape; the plugin predicate does not. The shape is:
 
 1. A password word bounded by characters other than ASCII letters or digits. `password`, `passwd`, `passcode` and `passphrase` match in any case. `PIN` must be uppercase here because lowercase `pin` often refers to a version. [Numeric PINs](#value-secrets) match in any case.
 2. Optionally, `for` and one to four words (`password for the staging box`). A word here is a run of characters other than white space, `:` and `=`.
@@ -554,7 +554,7 @@ In note mode, KITE checks the whole field for credentials, including values insi
 | Type | Examples |
 | --- | --- |
 | Passwords, PINs and codes | `pin: 4831`, `CVV 123`, `OTP: 482 913`, 支付密码 123456, パスワードは Hunter2024 |
-| Login pairs and security answers | `login is sam / Tr0ub4dor&3`, `security question: first pet? answer: Fluffy` |
+| Login pairs and security answers | `login is sam / Tr0ub4dor&3`, `security question: favorite pet? answer: Fluffy` |
 | Structured fields | `{"cardPin":"4831"}`, a `pin` column over `4831`, `INSERT INTO users (pin) VALUES ('4831')` |
 | Passwords in connection settings | `PGPASSWORD=Xk9mP2q`, `redis://:Xk9mP2q@cache:6379`, `mysql -pXk9mP2q` |
 | Authentication and recovery | TOTP seeds, `otpauth://` URLs with a secret, backup and recovery codes |
@@ -661,14 +661,14 @@ In note mode, KITE checks the whole field for credentials, including values insi
 
 ## Places and alerts
 
-These fields only affect the Console. The memory server ignores them.
+These fields only affect the plugin. The memory server ignores them.
 
 | Field | Values | Effect |
 | --- | --- | --- |
-| `places.trusted` | host names | A memory carried to one of these hosts, or to the model provider's own API host, still shows where it went but raises no send alert. `api.example.com` is an exact host, compared case-insensitively. `*.example.com` covers every host that ends in `.example.com`, not `example.com` itself. |
+| `places.trusted` | host names | A memory carried to one of these hosts, or to the model provider's own API host, raises no send alert. `api.example.com` is an exact host, compared case-insensitively. `*.example.com` covers every host that ends in `.example.com`, not `example.com` itself. |
 | `alerts.send` | `any`, `private`, `high` | The least emphasis a memory carried to another place needs to raise a send alert. `any` (the default) alerts on every carried memory. |
 
-A High item read into the model raises a read alert; the class's `alert` decides which items are High. Two things from the shared memory stay quiet. A held note from `recall` or `overview` appears as an ordinary row tagged **Held**. Its kind and classes supply the title. Its text stays private, so the row raises no alert. A memory carried into the shared memory shows that place on the route map but raises no send alert, because it is a store on this machine that this policy governs.
+A read raises an alert when a High item enters the model context. A held note discloses only metadata and raises no read alert. Saving a note to local shared memory raises no send alert.
 
 ## Receipts
 
@@ -715,6 +715,6 @@ node governance/sync.mjs --check  # exit 1 and list the copies that drifted
 | Copy | Used by |
 | --- | --- |
 | `src/memoket_kite/governance/data/` | the Python package: the profile, the schema, `values.json` and the cases, byte for byte |
-| `plugins/kite/hooks/policy-data.ts` | the Console: `DEFAULT_POLICY` and its TypeScript types |
-| `plugins/kite/hooks/value-data.ts` | the Console: the BIP39 list, the test card numbers, the example IBANs and the given names of `values.json` |
-| `plugins/kite/hooks/fixtures/conformance.ts` | the Console's tests: every case file, under its base name |
+| `plugins/kite/hooks/policy-data.ts` | the plugin: `DEFAULT_POLICY` and its TypeScript types |
+| `plugins/kite/hooks/value-data.ts` | the plugin: the BIP39 list, the test card numbers, the example IBANs and the given names of `values.json` |
+| `plugins/kite/hooks/fixtures/conformance.ts` | the plugin's tests: every case file, under its base name |

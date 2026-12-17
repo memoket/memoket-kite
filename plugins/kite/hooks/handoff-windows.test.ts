@@ -14,9 +14,10 @@ test('Windows handoff preserves path arguments and verifies the source', async (
   const host: EngineInterface = fakeDollar({
     [home + '/.local/share/kite/kite.json']: { text: JSON.stringify({ kite }) + '\r\n', mtimeMs: NOW },
     [kite]: { text: '', mtimeMs: NOW },
+    [transcriptPath]: { text: '{"type":"user","message":{"content":"Review"}}\n', mtimeMs: NOW },
   }).$
   host.session.id = async () => session
-  host.session.info = async () => ({ platform: 'win32', transcriptPath, isHosted: false })
+  host.session.info = async () => ({ platform: 'windows', transcriptPath, isHosted: false })
   host.env.get = async name => name === 'USERPROFILE' ? home : undefined
   host.clock.after = () => ({ cancel: () => {} })
   const prepared = {
@@ -33,7 +34,7 @@ test('Windows handoff preserves path arguments and verifies the source', async (
       return { exitCode: 0, stdout: JSON.stringify(answer) + '\r\n' }
     },
   } as never
-  expect(await continueInCodex(host)).toBe('Continued in Codex')
+  expect(await continueInCodex(host)).toBe('Continued in Codex.')
   expect(runs).toEqual([
     [kite, 'handoff', 'to-codex', '--transcript', source, '--prepare', '--json'],
     [kite, 'handoff', 'execute', '--json'],
@@ -41,6 +42,6 @@ test('Windows handoff preserves path arguments and verifies the source', async (
   expect(executed).toEqual(prepared)
 
   prepared.source = source.replace('C:', 'D:')
-  expect(await continueInCodex(host)).toBe('The handoff check was incomplete. Press again.')
+  expect(await continueInCodex(host)).toBe('The handoff check was incomplete. Try again.')
   expect(runs.filter(argv => argv[2] === 'execute')).toHaveLength(1)
 })

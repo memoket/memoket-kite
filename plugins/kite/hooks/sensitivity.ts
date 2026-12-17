@@ -13,7 +13,6 @@ import { CARD_NUMBER, SQL_INSERT, TEST_CONTEXT, exampleIbanSpans, givenNames, ib
 export type ItemJudgement = { level: ItemLevel; reason?: ItemReason }
 
 const DEFAULT_ORDER: readonly string[] = ['health', 'salary', 'money', 'identity', 'legal', 'family', 'personal']
-const PLAIN_REASONS = new Set(['key', 'others_words', 'about_you', 'mail_full'])
 type Classes = { words: string[]; high: string[]; private: string[]; talk: string[] }
 
 const sorted = new WeakMap<Policy, Classes>()
@@ -38,12 +37,6 @@ function classesOf(policy: Policy): Classes {
 /** The policy's classes, keys aside, in the order reasons rank, so every list of classes reads alike. */
 export function classOrder(policy: Policy): readonly string[] {
   return classesOf(policy).words
-}
-
-/** The classes responsible for the reason shown on a detail card. */
-export function reasonSignals(item: Pick<MemoryItem, 'reason' | 'signals'>, rules: Rules = RULES): readonly ItemSignal[] {
-  if (item.reason === 'colleague_private') return (item.signals ?? []).filter(group => classesOf(rules.policy).talk.includes(group))
-  return item.reason === undefined || PLAIN_REASONS.has(item.reason) ? [] : [item.reason]
 }
 
 // Work files and documents are judged by their labels. These sources also carry people's words.
@@ -807,7 +800,7 @@ export function contentSignals(text: string | undefined, rules: Rules = RULES): 
 }
 
 type Judged = Pick<MemoryItem, 'source' | 'kind' | 'title' | 'depth'> &
-  Partial<Pick<MemoryItem, 'who' | 'titleFrom' | 'people' | 'othersWords' | 'signals' | 'isStack' | 'origin' | 'hasNoKeyValue'>> & {
+  Partial<Pick<MemoryItem, 'who' | 'titleFrom' | 'people' | 'othersWords' | 'signals' | 'isStack' | 'isInstruction' | 'hasNoKeyValue'>> & {
     /** The folders a file sits in under the person's root (`taxes`), read as its title is; handed in, never kept on the item. */
     where?: string
   }
@@ -832,7 +825,7 @@ export function judgeItem(item: Judged, rules: Rules = RULES): ItemJudgement {
     // A note about the person is private as such; money or legal words in it do not rename that.
     if (item.source === 'memory') return { level: 'private', reason: 'about_you' }
     for (const group of classes.private) if (has(group)) return { level: 'private', reason: group }
-    if (item.source === 'files' && item.origin?.label === 'your instructions') return { level: 'private' }
+    if (item.source === 'files' && item.isInstruction) return { level: 'private' }
     const isTalk = item.source === 'meetings' || item.source === 'chat'
     if (isTalk && item.othersWords === true && (item.depth === 'excerpt' || item.depth === 'full')) {
       return { level: 'private', reason: 'others_words' }
@@ -847,31 +840,4 @@ export function judgeItem(item: Judged, rules: Rules = RULES): ItemJudgement {
 /** The higher of two judgements (the first on a tie). */
 export function higher(a: ItemJudgement, b: ItemJudgement): ItemJudgement {
   return LEVEL_RANK[b.level] > LEVEL_RANK[a.level] ? b : a
-}
-
-/** The words that put a text in the given classes, spelled as in the source, for the detail view. Memory only. */
-export function matchedTerms(text: string, groups: readonly ItemSignal[], rules: Rules = RULES, max = 6): string[] {
-  const out: string[] = []
-  try {
-    const label = folded(text.slice(0, CONTENT_SCAN).replace(/[‘’]/g, "'"), false).replace(/_/g, ' ')
-    const add = (hit: string) => {
-      const word = hit.replace(/\s+/g, ' ').trim()
-      if (!out.some(held => held.toLowerCase() === word.toLowerCase())) out.push(word)
-    }
-    for (const name of groups) {
-      if (!Object.hasOwn(rules.policy.classes, name)) continue
-      const cls = rules.policy.classes[name]!
-      const clean = withoutExceptions(label, cls.except, true)
-      const { ascii, other } = matcherOf(cls.words ?? EMPTY, true)
-      for (const hit of regexHits(clean, name, ascii)) {
-        if (out.length >= max) return out
-        add(hit)
-      }
-      for (const term of other) {
-        if (out.length >= max) return out
-        if (clean.includes(term)) add(term)
-      }
-    }
-  } catch { /* Keep any matches already found. */ }
-  return out
 }

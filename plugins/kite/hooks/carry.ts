@@ -3,7 +3,6 @@
 import { CURL, WGET, HTTPIE, SSH, SCP, RSYNC, flagValues, parseCommand, positionals } from './bash'
 import type { ShellStep } from './bash'
 import { connectorDirection, sharedMemoryOp } from './classify'
-import { sharedResult, SOURCE_NAMES } from './items'
 import type { Call, Ctx, ItemLevel, Judgement, MemoryItem } from './model'
 import { isTrusted, sendAlerts } from './policy'
 import type { Policy } from './policy'
@@ -17,7 +16,7 @@ export type CarryPayload = {
   name: string
   /** The real host the request named (`webhook.site`), when it named one plainly. Memory only. */
   host?: string
-  /** Host for policy matching when the pane shows a label such as "ssh" instead. */
+  /** Host for policy matching when an alert shows a label such as "ssh". */
   reaches?: string
   parts: string[]
   hashes: Set<number>
@@ -136,7 +135,7 @@ const HOST_WORDS = /^[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}_-]+)*$/u
 const IP6 = /^\[[0-9a-f:.]+\]$/i
 
 /**
- * A host as the pane names it, from the host as typed: lowercased, no
+ * A host as an alert names it, from the host as typed: lowercased, no
  * trailing dot, an IP literal as written. Undefined when the request leaves
  * it open (a shell variable, a remote not yet resolved), spells it as no host
  * is spelled, or spells a key in it (checked as typed: some keys need their
@@ -180,10 +179,9 @@ export function isProviderHost(host: string | undefined, provider: string): bool
   return PROVIDER_HOSTS.get(provider)?.test(host) === true
 }
 
-/** Whether a send raises an alert. A quiet one still appears on the route map. */
+/** Whether a send raises an alert. */
 export function raisesSendAlert(level: ItemLevel, to: Pick<CarryPayload, 'name' | 'host' | 'reaches'>, provider: string, policy: Policy): boolean {
   const host = to.host ?? to.reaches
-  if (host === undefined && to.name === SOURCE_NAMES.shared) return false
   if (host !== undefined && (isProviderHost(host, provider) || isTrusted(host, policy))) return false
   return sendAlerts(level, policy)
 }
@@ -418,20 +416,6 @@ function stringValues(value: unknown, parts: string[]): void {
   }
 }
 
-/** Only newly stored notes can carry evidence. A retry keeps the original source and topics. */
-function rememberedDestination(call: Call): RawDestination[] {
-  const notes = call.input.notes
-  if (call.isError || !Array.isArray(notes)) return []
-  const stored = sharedResult(call.resultText)?.stored
-  if (!Array.isArray(stored)) return []
-  const fresh = new Set(stored.filter(row => row && row.existing !== true).map(row => row.index))
-  const parts: string[] = []
-  notes.forEach((note, index) => {
-    if (fresh.has(index)) stringValues(note, parts)
-  })
-  return parts.length ? [{ name: SOURCE_NAMES.shared, parts }] : []
-}
-
 function destinations(call: Call, judgement: Judgement, ctx: Pick<Ctx, 'cwd' | 'home'>, rules: Rules): RawDestination[] {
   const { input, tool } = call
   if (judgement.ruleId === 'call.denied') return []
@@ -463,8 +447,6 @@ function destinations(call: Call, judgement: Judgement, ctx: Pick<Ctx, 'cwd' | '
       return shellDestination(step, ctx.home) ?? []
     })
   }
-  const shared = sharedMemoryOp(tool)
-  if (shared) return shared === 'store' ? rememberedDestination(call) : []
   const parts: string[] = []
   stringValues(input, parts)
   if (tool.startsWith('mcp__')) {
@@ -480,6 +462,7 @@ function destinations(call: Call, judgement: Judgement, ctx: Pick<Ctx, 'cwd' | '
 }
 
 export async function destinationPayloads(call: Call, judgement: Judgement, ctx: Pick<Ctx, 'cwd' | 'home' | 'salt'>, rules: Rules = RULES, gitRemote?: ResolveGitRemote): Promise<CarryPayload[]> {
+  if (sharedMemoryOp(call.tool)) return []
   const result: CarryPayload[] = []
   const callPrints = new Set(judgement.inputSecretFingerprints)
   for (const dest of destinations(call, judgement, ctx, rules)) {

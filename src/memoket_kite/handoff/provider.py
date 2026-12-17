@@ -1,8 +1,4 @@
-"""Where Codex sends a conversation: the provider its own configuration selects.
-
-The rules are the Codex plugin's (`plugins/kite-codex/src/provider.ts`), so the crossing card
-and the Codex pane name the same place. Both run the cases in `tests/fixtures/provider-names.json`.
-"""
+"""Name the provider selected by the Codex configuration."""
 
 from __future__ import annotations
 
@@ -91,11 +87,7 @@ def _endpoint(base: object) -> str | None:
 
 
 def _host(base: str) -> str | None:
-    """The host of an http or https URL as a WHATWG URL parser serializes it, else None.
-
-    Codex and the plugin both parse endpoints that way, so a shorthand address, a stray
-    backslash or an invalid port names the same place here as in the Codex pane.
-    """
+    """Return the serialized WHATWG host of an HTTP or HTTPS URL, or None."""
     text = re.sub(r"[\t\n\r]", "", base.strip(_C0_OR_SPACE)).replace("\\", "/")
     found = re.match(r"https?:/*([^/?#]*)", text, re.IGNORECASE)
     if not found:

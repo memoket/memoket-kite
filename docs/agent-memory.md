@@ -88,7 +88,7 @@ For a manual setup, make the printed changes and copy
 path. Skip adding the marketplace only when `claude plugin marketplace list`
 or `codex plugin marketplace list` shows a `memoket` marketplace that comes
 from `memoket/memoket-kite`. A `memoket` marketplace from anywhere else would
-serve another publisher's plugin under KITE's name, so remove it first. The
+serve another publisher's plugin under KITE's name, so remove it before installing KITE. The
 preview uses your installation's absolute `kite` path and includes `--home` or
 `--memory` when you set `KITE_HOME` or `KITE_MEMORY`. When it cannot plan an
 agent, such as when it cannot read that agent's settings file, it says why in
@@ -198,7 +198,7 @@ keeping `everywhere` preferences, add this read rule to `$KITE_HOME/policy.json`
 
 | Tool | Input | Result |
 | --- | --- | --- |
-| `overview` | none | Up to eight visible notes, stored notes first, then read-only notes from attached memory in reverse source order. For date order use `query` with `"sort": "newest"`. Includes totals and policy status. When notes are due for review, `review` gives the total due and up to five examples that fit the byte budget. |
+| `overview` | none | Up to eight visible notes, stored notes followed by read-only notes from attached memory in reverse source order. For date order use `query` with `"sort": "newest"`. Includes totals and policy status. When notes are due for review, `review` gives the total due and up to five examples that fit the byte budget. |
 | `recall` | Nonempty `query` (up to 2,000 UTF-16 units), optional `all_projects` and `limit` (1 to 50, default 8). | The best matching visible notes. |
 | `query` | A local [filter plan](#query-with-a-plan). | Matching notes, counts or a list of values. |
 | `history` | One `note_id` and optional `all_projects`. | Visible revisions of the note, with each decision before its successor. |
@@ -298,7 +298,7 @@ file directly without checking attachments or enforcing agent read rules.
 
 Use `query` on the `kite_memory` server to filter visible notes locally
 without a model. For example, this finds health cards from attached memory
-`team` even when shared notes fill the first page of keyword results.
+`team` even when shared notes fill the opening page of keyword results.
 
 ```json
 {"plan":{"where":{"part":["team"],"classes":["health"]},"sort":"newest","limit":8}}
@@ -320,13 +320,13 @@ exact. KITE rejects invalid dates and accepts only `decision`, `todo`,
 | `grep`, `grep_all` | One case-insensitive pattern or up to four required patterns over shared text or source. Each passes the regex safety check. Maximum 500 characters each and 2,000 combined. |
 | `words` | Up to 2,000 UTF-16 units of keywords. Uses recall ranking on the filtered rows, including visible card labels. |
 
-For a merged note, `by` matches the first writer. `grep` and `grep_all`
-search the shared text and the first source. `words` also searches all
+For a merged note, `by` matches the original writer. `grep` and `grep_all`
+search the shared text and the original source. `words` also searches all
 visible contributors' names and sources.
 
 `select` defaults to `notes`, with `matched` before the row limit (1 to 50,
 default 8). Sort by `relevance` (default), `newest` or `oldest`. Without
-keywords, relevance gives newest first. Set `all_projects` only when the
+keywords, relevance sorts from newest to oldest. Set `all_projects` only when the
 person asks to search across projects.
 
 Use `select: "count"` for total (`count`), shared (`shared`) and held
@@ -420,7 +420,7 @@ Terminal writes and separately approved [keychain offers](#keep-a-secret-in-the-
 each create their own notes.
 
 A newly stored note lists up to three `similar` notes the writer may read in
-full, newest first, when their text is nearly the same (the close-rewrite rule
+full, from newest to oldest, when their text is nearly the same (the close-rewrite rule
 below), including notes stored earlier in the same call. The note is still
 stored. Use `supersedes` when a decision changes. Both `replaces` and
 `forget` reach the bound project and `everywhere` notes, within the limits
@@ -435,7 +435,7 @@ shared by at most three current, readable agent notes in the same project
 and scope. A match can be a word stem, a pair of adjacent Han characters
 or a run of at least two digits. The limit is 12 words or 40 CJK characters.
 KITE excludes read-only notes and notes readable only with session approval.
-Check the suggestion first. To link an earlier note while the update is current,
+Check the suggestion. To link an earlier note while the update is current,
 resend the same draft with the earlier id in `supersedes`.
 
 The writer must be able to remove every replacement target. An id retried
@@ -523,18 +523,18 @@ redirected, KITE applies the read rules for an agent named `cli` without
 using grants. These rules apply to JSON output too.
 
 A merged note appears once. When the policy shares it, `sources` lists every
-contributor's `by`, `at` and optional `source`. The first contribution also
+contributor's `by`, `at` and optional `source`. The original contribution also
 supplies the usual top-level fields. KITE checks each writer's original
 wording, source and topics under the current policy. It also applies the
 policy to the union of their classes. The most restrictive result governs
 the entire note, including which words can match a search. A held note
-shows no sources. Even the first writer can see a card if another
+shows no sources. Even the original writer can see a card if another
 contributor adds sensitive information. To release the note, one grant or
 session approval must cover every class that caused a hold across all
 contributions. Separate permissions do not combine.
 
 Recall ranks visible fields by keyword relevance, with double weight for
-labels and the last committed note first on ties. Hidden words cannot produce
+labels and ties favoring the last committed note. Hidden words cannot produce
 a match. After approval you can still search by a class shown on the card,
 such as `health`. Overview counts notes by kind and shows the 20 most frequent
 topics of shared notes and the 20 most frequent classes of held notes.
@@ -740,7 +740,7 @@ removing one deletes the note and leaves the other keychain items in place.
 The database records the name, memory id, placeholder id and creation time.
 Remove a name before reusing it.
 
-KITE first confirms that each new account is unused. It records the account
+KITE confirms that each new account is unused. It records the account
 identifiers and salted fingerprints of the exact values before writing the
 batch. These private records stay beside the receipt log, outside portable
 exports. Keep this folder with the database.
@@ -772,7 +772,7 @@ An agent can forget or replace a note it wrote or may read in full
 without session approval. For another writer's held note, it needs a saved
 grant. On a merged note it can remove only its own contribution. If others
 remain, the note keeps its id and the result lists it under `withdrawn`.
-If the first writer leaves, the next writer's wording and source become
+If the original writer leaves, the next writer's wording and source become
 the main entry. The last contributor removes the note.
 
 An agent must start a chain forget at a note it can erase or withdraw from.
@@ -878,7 +878,7 @@ of tombstones it pruned or deferred. Use `--json` for the result, including
 whether KITE skipped the run. If receipt delivery is interrupted after
 pruning, the next pruning run or repair uses that id to finish delivery once.
 
-## Receipts and the Memory Console
+## Receipts and conversation notices
 
 `kite receipts` shows the last 20 calls. Use `--last N` to change the count,
 `--project DIR` to filter by project, or `--json` for the stored JSON lines.
@@ -913,10 +913,13 @@ The receipts command skips an incomplete final line and reports it.
 KITE accepts only regular, single-link receipt logs. The same check applies
 to reads, appends, rotation, merges and exports.
 
-The [Claude Code Console](../plugins/kite/README.md) and [Codex Console](../plugins/kite-codex/README.md)
-show recall and overview results under **Shared memory**. A held note is tagged **Held**,
-with its rule in the detail view and no read alert. Newly stored notes show
-Shared memory as their destination without a send alert.
+The [Claude Code plugin](../plugins/kite/README.md) shows the notes a call
+read under its tool row. Held notes have a mask and a class label. When
+the plugin can match an access question, it can show the agent's reason,
+the classes still awaiting approval and previously disclosed writers.
+The note text stays hidden.
+The [Codex plugin](../plugins/kite-codex/README.md) reports sensitive reads
+and observed sends through hooks.
 
 ## Files, backups and limits
 
@@ -927,6 +930,7 @@ starting with `~/`. The memory commands and `kite mcp` accept `--home DIR`,
 | Default path under `$KITE_HOME` | Contents |
 | --- | --- |
 | `policy.json` | Optional policy changes. |
+| `rules.json` | Optional plugin word lists and recognition settings. |
 | `attached.json` | Attachment names, paths, projects and keys for note ids. |
 | `attached.json.lock` | Readers and writers need write access to the KITE home to lock an existing registry or pending change. |
 | `attached.pending.json` | Local operation id, attachment details and receipt log path needed to finish an interrupted change. |
@@ -937,7 +941,7 @@ starting with `~/`. The memory commands and `kite mcp` accept `--home DIR`,
 | `memory/agents.sqlite3` | Notes, revision history, sources, topics, projects, tombstones, memory metadata, access grants and the index of secret names. Secret values stay in the system keychain. |
 | `memory/agents.sqlite3-wal` and `memory/agents.sqlite3-shm` | SQLite's write-ahead log and shared memory index while in use. |
 | `memory/agents.xml.kite/` | Writer lock, fingerprint salt, `receipts.jsonl` with up to three rotated logs and their lock file, `snapshots/`, any damaged file kept by a repair, any memory replaced by an import and, while an import is cut short, its record `import.json`. |
-| `kite.json` | The path of the `kite` command, written by `kite setup` for the Console plugins. |
+| `kite.json` | The path of the `kite` command, written by `kite setup` for handoff in Claude Code. |
 | `kite-memory.zip` | The skill packed for upload in Claude Desktop, written by `kite setup claude-desktop`. |
 | `handoffs.jsonl` | [Handoff](handoff.md) receipts, rotated the same way, beside `handoffs.1.jsonl` to `handoffs.3.jsonl` and `handoffs.jsonl.lock`. |
 
@@ -962,7 +966,7 @@ These checks follow the filesystem's case rules.
 
 ### Migration from XML
 
-When KITE finds `agents.xml` and no database, the first process to open the
+When KITE finds `agents.xml` and no database, the process that opens the
 memory takes the writer lock, validates the XML and imports it in one
 transaction. Other processes wait for that migration. KITE records a
 `migrate` receipt and keeps the original as a private backup beside the
@@ -1021,7 +1025,7 @@ by another account. It checks the path, file format and any neighboring XML
 memory before creating the sidecar folder or changing permissions.
 
 KITE uses schema version 3. It upgrades a version 1 or 2 database in one
-transaction when an agent first reads or writes it. A memory check reads
+transaction on the next read or write by an agent. A memory check reads
 the existing schema without upgrading it. Existing notes start with one writer each and
 no end date or successor. KITE can restore snapshots from either version.
 Upgrade KITE if it reports a newer schema.
@@ -1167,7 +1171,7 @@ before indexing it.
 as JSON lines instead: one object per note with `id`, `kind`, `text`, `topics`,
 `source`, `scope`, `project`, `project_name`, `by`, `at`, `origin`, `speaker`,
 `trust`, `valid_until`, `superseded_by`, `superseded_at`,
-`superseded_by_agent` and `sources`. Here the main fields describe the first
+`superseded_by_agent` and `sources`. Here the main fields describe the original
 contribution and `sources` holds any additional ones. This is your view of
 the file, so read rules do not apply and held notes are included. The
 export has no limit on the number of notes.
@@ -1194,7 +1198,7 @@ check.
 KITE installs the notes and tombstones in one database transaction. It
 records the archive's SHA-256 in the sidecar's `import.json` until the
 import finishes. If the memory contains notes or tombstones, add `--replace`.
-KITE first saves the current memory as `replaced-TIME.tar.gz` in the
+KITE saves the current memory as `replaced-TIME.tar.gz` in the
 sidecar folder, saves its salt as `replaced-TIME.salt` when present, flushes
 the files and reads back the archive to verify it. After recording the
 import, KITE removes old snapshots, damaged copies and older kept exports.
@@ -1215,8 +1219,8 @@ Once the import finishes, KITE checks that kept copy like any other archive.
 It refuses to restore a note or source that the current memory records as
 forgotten. Ordinary writes leave the kept export in place. It holds the
 old memory's full text, so the next forget, source withdrawal or
-permanent replacement deletes it like every snapshot. Copy it elsewhere
-first to keep it longer.
+permanent replacement deletes it like every snapshot. To keep it longer, copy it elsewhere
+before replacing the memory.
 
 An interrupted import blocks writes and exports. Run the same import again
 to finish it, or import the kept copy with `--replace` to go back. KITE
@@ -1277,7 +1281,7 @@ If a project lives at another path on the new computer, run
 `kite memory projects` and `kite memory move ID` from its folder.
 
 For a backup while agents are running, use `kite memory export`. To make
-a file-level backup, first stop all processes using the memory and copy the
+a file-level backup, stop all processes using the memory and copy the
 whole memory folder, including the database, any SQLite auxiliary files and
 the sidecar folder. A committed change may still be in the write-ahead log.
 A file-level backup includes the grants and secret name index. Keep the

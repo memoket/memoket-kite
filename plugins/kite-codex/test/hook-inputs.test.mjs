@@ -77,10 +77,10 @@ test('a connector can return a text resource alongside binary media', () => {
 test('a registered custom provider without an endpoint uses the standard OpenAI backend', () => {
   const config = { model_provider: 'quilt', model_providers: { quilt: { name: 'Quilt' } } }
   for (const forced_login_method of ['chatgpt', 'api']) assert.equal(providerName({ ...config, forced_login_method }), 'OpenAI')
-  assert.equal(providerName(config, 'unknown'), 'Model provider')
+  assert.equal(providerName({ ...config, model_provider: 'unknown' }), 'Model provider')
 })
 
-test('a detached hook drains oversized envelopes and ignores invalid UTF-8 before recording a read', async t => {
+test('the hook drains oversized envelopes and ignores invalid UTF-8 before recording a read', async t => {
   const { run, root } = await fixture(t)
   const body = Buffer.from(JSON.stringify(read))
   body[body.indexOf(Buffer.from('quilt-model'))] = 0xff
@@ -97,7 +97,7 @@ test('missing plugin data leaves the working directory, config home and plugin u
   assert.deepEqual(await readdir(root, { recursive: true }), ['empty-home'])
 })
 
-test('unreadable evidence is counted once and other reads still generate send alerts', async t => {
+test('unreadable evidence does not prevent send alerts from other reads', async t => {
   const { run, data } = await fixture(t)
   assert.match(run(read), /QUILT_BILLING_KEY read/)
   const take = (await readdir(data, { recursive: true })).find(path => /take-[0-9a-f]{32}$/.test(path))
@@ -106,13 +106,9 @@ test('unreadable evidence is counted once and other reads still generate send al
   assert.equal(run(send), '')
   assert.equal(run({ ...read, tool_use_id: 'quilt-repeat-read' }), '')
   assert.match(run({ ...send, tool_use_id: 'quilt-next-upload' }), /Key sent to api\.example\.com/)
-  const errors = (await readdir(data, { recursive: true })).filter(path => path.includes('error-'))
-  assert.equal(errors.length, 1)
-  assert.match(errors[0], /error-observe-[0-9a-f]{32}$/)
-  assert.equal(await readFile(join(data, errors[0]), 'utf8'), '')
 })
 
-test('a detached hook exits successfully when the host has closed the alert pipe', async t => {
+test('the hook exits successfully when the host has closed the alert pipe', async t => {
   const { data, home } = await fixture(t)
   const hook = spawn(process.execPath, [entry], {
     env: { ...process.env, HOME: '/home/quilt-reader', KITE_HOME: '/home/quilt-reader/kite', PLUGIN_ROOT: plugin, CODEX_HOME: home, PLUGIN_DATA: data },

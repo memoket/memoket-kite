@@ -29,6 +29,7 @@ class AccessRequest:
 
     eligible: tuple[str, ...]
     excluded: tuple[str, ...]
+    card_classes: tuple[tuple[str, tuple[str, ...]], ...] = ()
     classes: tuple[str, ...] = ()
     specific_digests: tuple[bytes, ...] = ()
     class_scope: tuple[str, ...] = ()

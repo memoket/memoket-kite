@@ -1,6 +1,6 @@
 export type Fields = Record<string, unknown>
 
-export function isRecord(value: unknown): value is Fields {
+function isRecord(value: unknown): value is Fields {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 

@@ -9,13 +9,13 @@ import type { Call, Ctx, ItemDepth, ItemKind, ItemLevel, ItemReason, ItemSource,
 import { parseCommand } from './bash'
 import type { ParsedCommand } from './bash'
 import { classifyPath, sharedMemoryOp } from './classify'
-import { displayPath, isAbsolutePath, isUnder, isWindowsPath, resolvePath } from './paths'
+import { isAbsolutePath, isUnder, isWindowsPath, resolvePath } from './paths'
 import { RULES, globBase, hasGlob, isSecretName, matchGlob, secretFileRule, splitMcp } from './rules'
 import type { ConnectorKind, Rules } from './rules'
-import { findSecrets, hasAssignedValue, labelMasker, maskSecrets, MASK, secretKinds } from './secrets'
-import { contentSignals, CONTENT_SCAN, judgeItem, matchedTerms, reasonSignals } from './sensitivity'
-import { LEVEL_RANK, isHeldNote } from './model'
-import { RULE_ID } from './policy'
+import { findSecrets, hasAssignedValue, labelMasker, maskSecrets, secretKinds } from './secrets'
+import { contentSignals, judgeItem } from './sensitivity'
+import { LEVEL_RANK } from './model'
+import { CLASS_NAME } from './policy'
 
 /**
  * Ctx plus what the capture layer resolves: the tools each MCP server offers
@@ -72,8 +72,8 @@ function str(v: unknown): string | undefined {
   return undefined
 }
 
-function oneLine(text: string, max = 160): string {
-  const one = maskSecrets(text).replace(/\s+/g, ' ').trim()
+export function oneLine(text: string, max = 160): string {
+  const one = maskSecrets(text).replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, ' ').replace(/\s+/g, ' ').trim()
   return one.length > max ? `${one.slice(0, max - 1)}…` : one
 }
 
@@ -120,7 +120,10 @@ function whenOf(v: unknown): number | undefined {
   const t = v.trim()
   if (/^\d{9,13}(\.\d+)?$/.test(t)) return whenOf(Number(t))
   // A date without a time denotes the local civil day, not midnight UTC.
-  if (/^\d{4}-\d\d-\d\d$/.test(t)) return civilDate(t).getTime()
+  if (/^\d{4}-\d\d-\d\d$/.test(t)) {
+    const [year, month, day] = t.split('-').map(Number)
+    return new Date(year!, month! - 1, day!).getTime()
+  }
   const at = Date.parse(t)
   return Number.isFinite(at) ? at : undefined
 }
@@ -572,12 +575,6 @@ function unknownDraft(source: ItemSource, connector?: string): Draft {
   return draft(source, { title: '', titleFrom: 'none', depth: 'unknown', ...(connector ? { connector } : {}) })
 }
 
-/** A meeting's length in minutes, from fields that name their unit (`duration_seconds`, `duration_ms`). */
-function minutesOf(o: Obj): number | undefined {
-  const seconds = typeof o.duration_seconds === 'number' ? o.duration_seconds : typeof o.duration_ms === 'number' ? o.duration_ms / 1000 : undefined
-  return seconds !== undefined && Number.isFinite(seconds) && seconds > 0 ? Math.max(1, Math.round(seconds / 60)) : undefined
-}
-
 // Meetings: Memoket (`list_conversations`, `search_recordings`, `get_summaries`,
 // `get_transcripts`, `get_brief`), recorder apps (`list_files`, `get_note`,
 // `get_transcript`), Granola-like notes. One item per conversation.
@@ -605,11 +602,9 @@ function meetingDrafts(root: unknown, name: string, input: Obj, rules: Rules): A
     let hasLines = false
     let isWhole = true
     let hasContent = false
-    let minutes: number | undefined
     for (const { o } of group.recs) {
       title ??= titleOf(o, ['title', 'name', 'topic', 'meeting_title'])
       when ??= firstWhen(o)
-      minutes ??= minutesOf(o)
       const plist = Array.isArray(o.participants) ? o.participants : Array.isArray(o.participant_details) ? o.participant_details : Array.isArray(o.attendees) ? o.attendees : undefined
       if (plist !== undefined) {
         participants = Math.max(participants ?? 0, plist.length)
@@ -653,7 +648,6 @@ function meetingDrafts(root: unknown, name: string, input: Obj, rules: Rules): A
     })
     if (group.recs.length > 1) d.otherPointers = group.recs.slice(1).map(r => r.pointer)
     if (when !== undefined) d.when = when
-    if (minutes !== undefined) d.minutes = minutes
     if (who.length > 0) d.who = who
     if (people !== undefined && people > 0) d.people = people
     if (hasContent) {
@@ -900,7 +894,7 @@ function contactDrafts(root: unknown): Adapted {
 }
 
 /** The MCP SDK can wrap shared memory's JSON text in a single result field. */
-export function sharedResult(text: string | undefined): Obj | undefined {
+function sharedResult(text: string | undefined): Obj | undefined {
   const root = parseLoose(text)
   if (!isObj(root)) return undefined
   if (Object.keys(root).length === 1 && typeof root.result === 'string') {
@@ -914,11 +908,8 @@ function stringsOf(value: unknown): string[] {
   return Array.isArray(value) ? value.map(str).filter(s => s !== undefined) : []
 }
 
-function heldNoteTitle(note: Obj): string {
-  const classes = stringsOf(note.classes).slice(0, 8)
-  const label = classes.length > 1 ? `${classes.slice(0, -1).join(', ')} and ${classes.at(-1)}` : classes[0]
-  const title = [label, str(note.kind) ?? 'note'].filter(Boolean).join(' ')
-  return title.charAt(0).toUpperCase() + title.slice(1)
+function heldClasses(note: Obj): string[] {
+  return [...new Set(stringsOf(note.classes).filter(name => CLASS_NAME.test(name)))]
 }
 
 /** The note rows a shared memory answer returned, each with its pointer into the answer. */
@@ -945,12 +936,17 @@ function sharedRows(result: Obj | undefined): { note: Obj; pointer: string }[] {
   return rows
 }
 
+export function sharedNotes(items: readonly MemoryItem[]): MemoryItem[] {
+  return items.flatMap(item => item.members ?? [item]).filter(item => item.source === 'shared')
+}
+
 function sharedDrafts(text: string, connector: string, rules: Rules): Draft[] {
   const drafts: Draft[] = []
   for (const { note, pointer } of sharedRows(sharedResult(text))) {
-    const body = str(note.text)
+    const body = note.held || (note.action !== undefined && note.action !== 'share') ? undefined : str(note.text)
+    if (body === undefined && !note.held && !Array.isArray(note.classes) && note.action !== 'summary') continue
     const d = body === undefined
-      ? draft('shared', { title: heldNoteTitle(note), titleFrom: 'none', depth: 'subject', pointer, connector })
+      ? draft('shared', { title: '', titleFrom: 'none', depth: 'subject', pointer, connector })
       : draft('shared', { title: excerptTitle(body), titleFrom: 'excerpt', depth: 'full', pointer, connector })
     if (body !== undefined) {
       const signals = contentSignals([body, str(note.source), ...stringsOf(note.topics)].join('\n'), rules)
@@ -961,8 +957,17 @@ function sharedDrafts(text: string, connector: string, rules: Rules): Draft[] {
     const when = whenOf(note.at)
     if (when !== undefined) d.when = when
     const by = str(note.by)
-    if (id?.includes('.~')) d.origin = { label: 'attached memory' }
-    else if (by === 'claude-code' || by === 'codex') d.origin = { label: by === 'codex' ? 'by Codex' : 'by Claude Code' }
+    const attached = id?.includes('.~')
+    if (by) {
+      if (!attached && by === 'claude-code') d.writer = 'Claude Code'
+      else if (!attached && by === 'codex') d.writer = 'Codex'
+      else d.writer = oneLine(by)
+    }
+    if (note.kind === 'recording' || note.kind === 'audio') d.recording = true
+    if (body === undefined) {
+      d.classes = heldClasses(note)
+      d.requestable = note.requestable === true
+    }
     drafts.push(d)
   }
   return drafts
@@ -1023,7 +1028,7 @@ function mcpDrafts(call: Call, judgement: Judgement, ctx: ItemCtx, rules: Rules)
   const { server, name } = split
   const input = call.input
   const screen = call.isError === true ? undefined : screenDraft(server, name, input, call.resultText ?? '')
-  if (screen !== undefined) return [{ ...screen, origin: { label: detailSource(screen) } }]
+  if (screen !== undefined) return [screen]
   if (judgement.flags.isOutbound || judgement.action === 'write' || judgement.action === 'send' || judgement.action === 'agent') return []
   if ((rules.itemSkipTools ?? RULES.itemSkipTools).includes(name)) return []
   const text = call.resultText ?? ''
@@ -1055,11 +1060,10 @@ function mcpDrafts(call: Call, judgement: Judgement, ctx: ItemCtx, rules: Rules)
     default:
       adapted = genericDrafts(root, name, source, rules)
   }
-  const origin = { label: connectorOrigin(server, name, serverTools) }
-  if (adapted.isRecognized) return adapted.drafts.map(d => ({ ...d, connector: server, origin }))
+  if (adapted.isRecognized) return adapted.drafts.map(d => ({ ...d, connector: server }))
   // Something came back that did not parse: one item for the store, depth unknown.
   if (text.trim() === '' || (root !== undefined && isEmptyResult(root))) return []
-  return [{ ...unknownDraft(source, server), origin }]
+  return [unknownDraft(source, server)]
 }
 
 // ------------------------------------------------------------ files on this machine
@@ -1674,17 +1678,8 @@ export function keyNamesIn(text: string, rules: Rules = RULES): string[] {
   return out
 }
 
-type KeyClass = 'env file' | 'config' | 'command output'
-
-function keyFileClass(path: string, home: string, rules: Rules): KeyClass {
-  const rule = secretFileRule(path, home, rules)
-  if (rule?.id === 'secret.file.dotenv') return 'env file'
-  if (rule || /(?:^|\/)(?:config|settings|credentials)(?:\.(?:json|ini|toml|ya?ml|cfg|conf))?$/i.test(path)) return 'config'
-  return 'command output'
-}
-
-function keyDraft(title: string, ref: string, connector: string, fileClass: KeyClass, hasNoKeyValue = false): Draft {
-  const d = draft('keys', { kind: 'key', title, depth: 'full', ref, connector, origin: { label: fileClass } })
+function keyDraft(title: string, ref: string, connector: string, hasNoKeyValue = false): Draft {
+  const d = draft('keys', { kind: 'key', title, depth: 'full', ref, connector })
   if (hasNoKeyValue) d.hasNoKeyValue = true
   return d
 }
@@ -1781,12 +1776,10 @@ function keyDrafts(call: Call, judgement: Judgement, ctx: Ctx, rules: Rules): Dr
     const names = keyNamesIn(text, rules)
     const file = (SHELLS.has(call.tool) ? files.find(path => secretFileRule(path, ctx.home, rules)) : files[0]) ?? where
     const shown = baseName(file)
-    let fileClass: KeyClass = judgement.ruleId === 'secret.file.dotenv' ? 'env file' : 'config'
-    if (files.length > 1 && files.some(path => keyFileClass(path, ctx.home, rules) !== fileClass)) fileClass = 'command output'
     // A Read, a whole reader, a grep's hits or a script's output: a key only when a key value came back in it.
     const hasNoKeyValue = !keyMaterialIn(call.resultText, judgement.ruleId, rules)
-    if (names.length === 0) out.push(keyDraft(shown, file, shown, fileClass, hasNoKeyValue))
-    else for (const name of names) out.push(keyDraft(name, `${file}#${name}`, shown, fileClass, hasNoKeyValue))
+    if (names.length === 0) out.push(keyDraft(shown, file, shown, hasNoKeyValue))
+    else for (const name of names) out.push(keyDraft(name, `${file}#${name}`, shown, hasNoKeyValue))
     return out
   }
   if (judgement.ruleId.startsWith('secret.command.')) {
@@ -1798,8 +1791,8 @@ function keyDrafts(call: Call, judgement: Judgement, ctx: Ctx, rules: Rules): Dr
     const sought = names.length === 0 ? soughtKeyName(command) : undefined
     if (sought !== undefined) names.push(sought)
     // Never the command's own text: the key's kind, else what the command reads.
-    if (names.length === 0) out.push(keyDraft(KEY_LABEL[secretKinds(text)[0] ?? ''] ?? COMMAND_KEY_LABEL[judgement.ruleId] ?? 'Key', `command:${where}`, call.tool, 'command output'))
-    else for (const name of names) out.push(keyDraft(name, `env#${name}`, call.tool, 'command output'))
+    if (names.length === 0) out.push(keyDraft(KEY_LABEL[secretKinds(text)[0] ?? ''] ?? COMMAND_KEY_LABEL[judgement.ruleId] ?? 'Key', `command:${where}`, call.tool))
+    else for (const name of names) out.push(keyDraft(name, `env#${name}`, call.tool))
     return out
   }
   // A key found by its format in what came back. A web page (fetched, or saved in the agent's own scratch folder)
@@ -1809,9 +1802,7 @@ function keyDrafts(call: Call, judgement: Judgement, ctx: Ctx, rules: Rules): Dr
   const isWebText = judgement.action === 'web' || readPaths.some(p => (rules.agentWorkPaths ?? RULES.agentWorkPaths).some(glob => matchGlob(glob, p, ctx.home)))
   const kinds = isWebText ? found.filter(kind => !PUBLIC_KEY_KINDS.has(kind)) : found
   if (found.length > 0 && kinds.length === 0) return out
-  // Without an identifiable file, a format match alone only establishes that the tool returned a key.
-  const fileClass = files.length === 1 ? keyFileClass(files[0]!, ctx.home, rules) : 'command output'
-  for (const kind of kinds.length > 0 ? kinds : ['key']) out.push(keyDraft(KEY_LABEL[kind] ?? 'Key', `${where}#${kind}`, where, fileClass))
+  for (const kind of kinds.length > 0 ? kinds : ['key']) out.push(keyDraft(KEY_LABEL[kind] ?? 'Key', `${where}#${kind}`, where))
   return out
 }
 
@@ -1924,7 +1915,7 @@ function finalize(drafts: Draft[], call: Call, rules: Rules, home?: string, evid
     if (evidence) {
       for (const one of item.members ?? [item]) {
         let own: string | undefined
-        if (one.source !== 'keys' && one.depth !== 'name') {
+        if (one.source !== 'keys' && one.depth !== 'name' && one.classes === undefined) {
           if (one.pointer === undefined) {
             const part = ownPart(one, text)
             if (part) own = stripReadNumbers(part)
@@ -1978,134 +1969,12 @@ export function extractItems(call: Call, judgement: Judgement, ctx: Ctx | ItemCt
     }
     drafts.unshift(...keys)
     for (const d of drafts) {
-      if (!d.origin && d.ref && isAbsolutePath(d.ref)) d.origin = fileOrigin(d, ctx.home, isInstructionFile(d.ref, ctx, rules), rules)
+      if (d.source === 'files' && d.ref && isInstructionFile(d.ref, ctx, rules)) d.isInstruction = true
     }
     return drafts.length === 0 ? [] : finalize(drafts, call, rules, ctx.home, evidence)
   } catch {
     return []
   }
-}
-
-/** The store a call reached, item or none (an MCP read of the person's mail that came back empty still touched mail). */
-export function sourceOfCall(call: Call, judgement: Judgement, ctx: Ctx | ItemCtx, rules: Rules = RULES): ItemSource | undefined {
-  try {
-    const split = splitMcp(call.tool)
-    if (split === undefined) return undefined
-    if (judgement.flags.isOutbound) return undefined
-    const shared = sharedMemoryOp(call.tool)
-    if (shared !== undefined) return shared === 'read' ? 'shared' : undefined
-    const serverTools = 'serverTools' in ctx && typeof ctx.serverTools === 'function' ? ctx.serverTools(split.server) : undefined
-    return sourceOfTool(split.server, split.name, rules, serverTools, kindFromRule(judgement.ruleId))
-  } catch {
-    return undefined
-  }
-}
-
-// ------------------------------------------------------------ what a call names as it starts
-
-/** The store a starting call reaches and what its input names, before anything came back. */
-export type CallReach = { source: ItemSource; name?: string; query?: string }
-
-/** A channel or a place a call names by itself (`#renewal`), when its input has one. */
-export function inputName(input: Record<string, unknown>): string | undefined {
-  return str(input.channel) ?? str(input.channel_name)
-}
-
-/**
- * The store a starting call reaches, judged from its input alone, and what
- * the input names (a file, a folder, a channel, a search query; a call by id
- * names nothing). Undefined for a call that sends or reaches none of the
- * person's stores. Never throws.
- */
-export function callReach(call: Call, judgement: Judgement, ctx: Ctx | ItemCtx, rules: Rules = RULES): CallReach | undefined {
-  try {
-    if (judgement.flags.isOutbound || judgement.ruleId === 'call.denied') return undefined
-    const input = call.input
-    const tool = call.tool
-    if (splitMcp(tool) !== undefined) {
-      const source = sourceOfCall(call, judgement, ctx, rules)
-      // A screen is taken by most of a desktop session's actions: only what came back says it was.
-      if (source === undefined || source === 'screen') return undefined
-      const name = inputName(input)
-      const query = str(input.query) ?? str(input.q)
-      return { source, ...(name !== undefined ? { name } : query !== undefined ? { query } : {}) }
-    }
-    const fileAt = (abs: string): CallReach | undefined => {
-      if (secretFileRule(abs, ctx.home, rules) !== undefined) return { source: 'keys', name: baseName(abs) }
-      const source = fileSource(abs, ctx, rules)
-      return source === undefined ? undefined : { source, name: baseName(abs) }
-    }
-    if (tool === 'Read' || tool === 'NotebookRead') {
-      const p = str(input.file_path) ?? str(input.notebook_path) ?? str(input.path)
-      return p === undefined ? undefined : fileAt(resolvePath(p, ctx.cwd, ctx.home))
-    }
-    if (SHELLS.has(tool)) {
-      const command = str(input.command)
-      if (command === undefined) return undefined
-      const parsed = parseCommand(command, ctx.cwd, ctx.home, rules)
-      for (const p of parsed.reads) {
-        const hit = fileAt(p)
-        if (hit !== undefined) return hit
-      }
-      const plan = listingPlan({ ...call, resultText: '' }, ctx, rules)
-      const root = plan?.roots.find(dir => fileSource(dir, ctx, rules, true) !== undefined) ?? plan?.places[0]?.[0]
-      if (root === undefined) return undefined
-      return { source: fileSource(root, ctx, rules, true) ?? 'files', name: displayPath(root, ctx.home) }
-    }
-    if (tool === 'Glob' || tool === 'Grep' || tool === 'LS') {
-      const p = str(input.path)
-      if (p === undefined) return undefined
-      const abs = resolvePath(p, ctx.cwd, ctx.home)
-      const source = fileSource(abs, ctx, rules, true)
-      return source === undefined ? undefined : { source, name: displayPath(abs, ctx.home) }
-    }
-    return undefined
-  } catch {
-    return undefined
-  }
-}
-
-// ------------------------------------------------------------ the detail view
-
-export type ItemField = { name: string; value: string }
-export type ItemDetail = {
-  fields: ItemField[]
-  caption?: string
-  text?: string
-  location?: string
-  moreFields?: number
-  messageCount?: string
-  matched?: string[]
-}
-
-type DetailItem = Pick<MemoryItem, 'source' | 'kind' | 'title' | 'depth' | 'pointer' | 'otherPointers' | 'connector' | 'ref' | 'isStack' | 'count' | 'isMixed' | 'isBesideKeyFile' | 'when' | 'at' | 'tool' | 'reason' | 'signals' | 'origin' | 'loadedAtStart'> & Partial<Pick<MemoryItem, 'level' | 'hasNoKeyValue' | 'importedFrom'>>
-
-/** The detail's one line for a key file read that brought no key value back. */
-export const NO_KEY_VALUE = 'No key value came back'
-
-const DETAIL_FIELDS = 8
-const DETAIL_VALUE = 400
-const DETAIL_LINES = 40
-
-/** Field names whose values are codes a person types to get in, beside the key names rules.ts knows. */
-const CODE_NAMES = /(^|[_-])(pin|pin[_-]?code|passcode|pass[_-]?code|access[_-]?code|security[_-]?code|otp|cvv|cvc|meeting[_-]?password)($|[_-])/
-
-/** A field whose name says its value is a key, a password or an access code (`api_key`, `clientSecret`, `pin`). */
-export function isSecretField(name: string, rules: Rules = RULES): boolean {
-  const s = snake(name.trim())
-  if (s === '') return false
-  if (CODE_NAMES.test(s)) return true
-  // `key_results`, `key-dates`: a leading `key` names what follows, not a key.
-  const lead = /^key[_-](.+)$/.exec(s)
-  if (lead !== null) return isSecretName(lead[1]!, rules) || CODE_NAMES.test(lead[1]!)
-  return isSecretName(s, rules)
-}
-
-function clipLines(text: string): string {
-  const lines = text.split('\n')
-  const kept = lines.slice(0, DETAIL_LINES).map(line => (line.length > DETAIL_VALUE ? `${line.slice(0, DETAIL_VALUE)}…` : line))
-  if (lines.length > DETAIL_LINES) kept.push(`… ${lines.length - DETAIL_LINES} more lines`)
-  return kept.join('\n')
 }
 
 /** `==> path <==`: the header head and tail put over each file when given several. */
@@ -2118,7 +1987,7 @@ const SECTION_HEAD = /^==> (.+) <==$/
  * when it held this file alone. Undefined when the output held several files
  * with no marker between them (`cat a b`): no part of it is known to be this.
  */
-function ownPart(item: Pick<MemoryItem, 'connector' | 'ref' | 'isMixed' | 'isBesideKeyFile'>, text: string): string | undefined {
+export function ownPart(item: Pick<MemoryItem, 'connector' | 'ref' | 'isMixed' | 'isBesideKeyFile'>, text: string): string | undefined {
   const ref = item.ref
   if (item.connector === 'Grep' && ref !== undefined && ref.startsWith('/')) {
     const own: string[] = []
@@ -2161,46 +2030,6 @@ function ownPart(item: Pick<MemoryItem, 'connector' | 'ref' | 'isMixed' | 'isBes
   return text
 }
 
-function fileOrigin(item: Pick<MemoryItem, 'source' | 'ref'>, home: string | undefined, instructions = false, rules = RULES): NonNullable<MemoryItem['origin']> {
-  if (instructions) return { label: 'your instructions' }
-  const path = item.ref && isAbsolutePath(item.ref) ? displayPath(item.ref, (home ?? '').replace(/\/+$/, '')) : ''
-  const relative = path.startsWith('~/') ? path.slice(2).split('/') : []
-  if (item.source === 'memory') {
-    const agents: Record<string, string> = { '.claude': 'by Claude', '.codex': 'by Codex', '.gemini': 'by Gemini' }
-    return { label: agents[relative[0] ?? ''] ?? 'agent memory' }
-  }
-  const folder = maskSecrets(relative.slice(0, -1).slice(0, 2).join('/'), rules).replace(/\s+/g, ' ').trim()
-  return folder ? { label: 'yours', folder } : { label: 'yours' }
-}
-
-const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
-const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
-
-function civilDate(stamp: string): Date {
-  const [year, month, day] = stamp.split('-').map(Number)
-  return new Date(year!, month! - 1, day!)
-}
-
-function localDay(d: Date): string {
-  return WEEKDAYS[d.getDay()] + ' ' + MONTHS[d.getMonth()] + ' ' + d.getDate()
-}
-
-export function localDateTime(ms: number): string {
-  const d = new Date(ms)
-  if (!Number.isFinite(d.getTime())) return ''
-  return localDay(d) + ', ' + String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0')
-}
-
-export function formatDates(text: string): string {
-  return text.replace(/\b\d{4}-\d\d-\d\d(?:T\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:?\d\d)?)?\b/gi, stamp => {
-    if (stamp.length === 10) {
-      // An all-day event's civil date stays on that day in every time zone.
-      return localDay(civilDate(stamp))
-    }
-    return localDateTime(Date.parse(stamp)) || stamp
-  })
-}
-
 /** Each source's name, in the host's own words. */
 export const SOURCE_NAMES: Record<ItemSource, string> = {
   calendar: 'Calendar',
@@ -2219,262 +2048,4 @@ export const SOURCE_NAMES: Record<ItemSource, string> = {
   other: 'Other',
 }
 
-const BRANDS: Record<string, string> = {
-  gmail: 'Gmail', slack: 'Slack', notion: 'Notion', memoket: 'Memoket', plaud: 'Plaud', granola: 'Granola',
-  'google calendar': 'Google Calendar', gcal: 'Google Calendar', 'google drive': 'Google Drive', gdrive: 'Google Drive',
-  'google contacts': 'Google Contacts', 'google docs': 'Google Docs', outlook: 'Outlook', dropbox: 'Dropbox',
-  discord: 'Discord', teams: 'Teams', onedrive: 'OneDrive', sharepoint: 'SharePoint', imessage: 'iMessage',
-  fastmail: 'Fastmail', protonmail: 'Proton Mail', zoom: 'Zoom', otter: 'Otter', fireflies: 'Fireflies', fathom: 'Fathom',
-  tldv: 'tl;dv', telegram: 'Telegram', whatsapp: 'WhatsApp', wechat: 'WeChat', weixin: 'WeChat', signal: 'Signal',
-  lark: 'Lark', feishu: 'Feishu', dingtalk: 'DingTalk', box: 'Box', obsidian: 'Obsidian', evernote: 'Evernote',
-  onenote: 'OneNote', bear: 'Bear', 'apple notes': 'Apple Notes', logseq: 'Logseq', roam: 'Roam', 'computer use': 'Computer Use',
-}
-
-function knownBrand(name: string): string | undefined {
-  const words = ' ' + name.toLowerCase().replace(/^claude_ai_|^plugin_[^_]+_/, '').replace(/[_-]+/g, ' ') + ' '
-  const match = Object.keys(BRANDS).find(brand => words.includes(' ' + brand + ' '))
-  return match ? BRANDS[match] : undefined
-}
-
-/** A generic operation says what was read. A branded tool or a distinctive catalog can also name the app. */
-function connectorOrigin(server: string, name: string, catalog: readonly string[] = []): string {
-  const toolBrand = (operation: string) => RULES.itemToolSources[operation] ? knownBrand(operation) : undefined
-  const direct = knownBrand(server) ?? toolBrand(name)
-  if (direct) return direct
-  const brands = new Set(catalog.map(toolBrand).filter((app): app is string => !!app))
-  if (['get_transcripts_by_participant', 'get_summaries', 'search_recordings'].every(op => catalog.includes(op))) brands.add('Memoket')
-  return brands.size === 1 ? [...brands][0]! : 'Connector'
-}
-
-export function detailSource(item: Pick<MemoryItem, 'source' | 'connector' | 'origin'>): string {
-  return item.origin?.label ?? knownBrand(item.connector ?? '') ?? (item.source === 'other' ? 'Connector' : SOURCE_NAMES[item.source])
-}
-
-/** How an item came to be in the conversation, after its own origin: `loaded at start`, `from Claude Code`. */
-export function provenanceWords(item: { loadedAtStart?: boolean; importedFrom?: string }): string[] {
-  return [item.loadedAtStart ? 'loaded at start' : '', item.importedFrom !== undefined ? `from ${item.importedFrom}` : ''].filter(Boolean)
-}
-
-export function detailLocation(item: DetailItem, home?: string): string | undefined {
-  const loaded = item.loadedAtStart || item.connector === 'Context'
-  const how = provenanceWords({ loadedAtStart: loaded, importedFrom: item.importedFrom })
-  if (item.kind === 'key') return [item.origin?.label, ...how].filter(Boolean).join(', ') || undefined
-  if (loaded || (item.ref && isAbsolutePath(item.ref) && item.pointer === undefined && !item.tool?.startsWith('mcp__'))) {
-    const origin = item.origin ?? fileOrigin(item, home)
-    return [origin.label, origin.folder, ...how].filter(Boolean).join(', ')
-  }
-  if (!item.origin && !item.connector) return how.length > 0 ? how.join(', ') : undefined
-  const time = item.when ?? item.at
-  return [detailSource(item) + (time ? ', ' + localDateTime(time) : ''), ...how].join(', ')
-}
-
-function clipped(text: string): string {
-  return text.length > DETAIL_VALUE ? text.slice(0, DETAIL_VALUE) + '…' : text
-}
-
-function shownValue(key: string, v: string | number | boolean): string {
-  const k = snake(key)
-  const value = String(v)
-  if (typeof v === 'boolean') return value
-  const n = Number(v)
-  if (Number.isFinite(n)) {
-    if (/^duration_(ms|milliseconds?|sec|seconds?|minutes?|min)$/.test(k)) {
-      const seconds = n * (/_(ms|milliseconds?)$/.test(k) ? 0.001 : /_min/.test(k) ? 60 : 1)
-      return seconds < 60 ? Math.round(seconds) + ' sec' : Math.round(seconds / 60) + ' min'
-    }
-    if (/^(ts|timestamp|internal_date|start_time|end_time|created_at|updated_at)$/.test(k)) {
-      const ms = whenOf(n)
-      if (ms !== undefined) return localDateTime(ms)
-    }
-    const count = /^(?:total_)?(line|message|participant|attendee|word|page|token|byte|file|record|item)_count$/.exec(k)
-    if (count) return n + ' ' + count[1] + (n === 1 ? '' : 's')
-    if (/^(count|total_count|total)$/.test(k)) return n + (n === 1 ? ' item' : ' items')
-  }
-  return formatDates(value)
-}
-
-const OMIT_FIELD = /^(?:id|ids|uuid|uid|etag|e_tag|kind|icon_link|thumbnail_link|resource_name|has_more|next_page_token|next_cursor|is_truncated|content_truncated|total_line_count|line_count)$|_(?:ids?|uuid|uid)$/
-
-type FieldSink = (name: string, value: string) => void
-
-function flatten(v: unknown, path: string, add: FieldSink, depth: number, rules: Rules, secret = false): void {
-  if (v === undefined || v === null || v === '') return
-  if (secret && typeof v !== 'boolean') return add(path, MASK)
-  if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') {
-    return add(path, shownValue(path.split('.').at(-1) ?? path, v))
-  }
-  if (Array.isArray(v)) {
-    if (!v.length) return
-    if (v.every(x => typeof x === 'string' || typeof x === 'number')) {
-      add(path, v.slice(0, 20).map(x => shownValue(path, x)).join(', '))
-    } else if (/(?:^|\.)(lines|transcript|segments|utterances)$/.test(path)) {
-      const said = v.filter(isObj).slice(0, DETAIL_LINES).map(line => {
-        const speaker = personOf(line.speaker) ?? personOf(line.speaker_name) ?? personOf(line.participant)
-        const body = str(line.text) ?? str(line.content) ?? str(line.body)
-        return body ? (speaker ? maskSecrets(speaker, rules) + ': ' : '') + clipped(formatDates(maskSecrets(body, rules))) : ''
-      }).filter(Boolean)
-      if (said.length) add(path, said.join('\n'))
-    } else if (depth < 4) {
-      v.forEach((one, i) => flatten(one, path + '[' + i + ']', add, depth + 1, rules))
-    }
-    return
-  }
-  if (!isObj(v) || depth >= 5) return
-  const header = str(v.name) ?? str(v.key)
-  for (const [name, value] of Object.entries(v)) {
-    if (OMIT_FIELD.test(snake(name)) || /(?:ID|UID)s?$/.test(name)) continue
-    const joined = path ? path + '.' + name : name
-    const sensitive = isSecretField(name, rules) || (name === 'value' && !!header && isSecretField(header, rules))
-    flatten(value, joined, add, depth + 1, rules, sensitive)
-  }
-}
-
-const MESSAGE_BODY = ['body', 'text', 'message', 'content', 'plain', 'textBody', 'bodyText', 'plaintextBody', 'markdown', 'html']
-
-function messageText(message: Obj): string {
-  return textOf(message, MESSAGE_BODY).trim() || (isObj(message.payload) ? partsText(message.payload).trim() : '') ||
-    textOf(message, ['snippet', 'preview', 'bodyPreview']).trim()
-}
-
-function messageSender(m: Obj): string | undefined {
-  return personOf(m.from) ?? personOf(m.author) ?? personOf(m.sender) ?? personOf(m.user_name) ??
-    personOf(m.username) ?? personOf(m.user_profile) ?? personOf(m.user) ?? personOf(headersOf(m).from)
-}
-
-function messageTotal(o: unknown): number {
-  if (!isObj(o)) return 0
-  const n = Number(o.total_message_count ?? o.totalMessageCount ?? o.total_messages ?? o.message_count ?? o.messageCount)
-  return Number.isSafeInteger(n) && n > 0 ? n : 0
-}
-
-function connectorDetail(item: DetailItem, root: unknown, rules: Rules, detail: ItemDetail): ItemDetail {
-  const records = [item.pointer!, ...(item.otherPointers ?? [])].map(p => atPointer(root, p)).filter(isObj)
-  if (!records.length) return detail
-  if (item.kind === 'event' && records[0]) {
-    const start = records[0].start
-    const day = typeof start === 'string' ? start : isObj(start) ? str(start.date) : undefined
-    if (day && /^\d{4}-\d\d-\d\d$/.test(day)) detail.location = detailSource(item) + ', ' + formatDates(day)
-  }
-  const groups = item.level === 'high' ? reasonSignals(item, rules) : []
-  let evidence = ''
-  const canMatch = (): boolean => groups.length > 0 && evidence.length < CONTENT_SCAN
-  const observe = (masked: string): void => {
-    if (canMatch()) evidence += (masked + '\n').slice(0, CONTENT_SCAN - evidence.length)
-  }
-  let fieldCount = 0
-  const finish = (): ItemDetail => {
-    if (fieldCount > DETAIL_FIELDS) detail.moreFields = fieldCount - DETAIL_FIELDS
-    if (evidence) detail.matched = matchedTerms(evidence, groups, rules)
-    return detail
-  }
-  const title = formatDates(item.title.trim())
-  const add: FieldSink = (name, value) => {
-    if (!value.trim() || value.trim() === title) return
-    fieldCount++
-    if (fieldCount > DETAIL_FIELDS && !canMatch()) return
-    const masked = maskSecrets(value, rules)
-    observe(masked)
-    if (fieldCount <= DETAIL_FIELDS) {
-      const formatted = /(?:^|\.)(lines|transcript|segments|utterances)$/.test(name) ? masked : clipped(masked)
-      detail.fields.push({ name: /^duration_/.test(snake(name)) ? 'duration' : name || 'value', value: formatted })
-    }
-  }
-  if (item.kind === 'mail' || item.kind === 'chat') {
-    const messages = records.flatMap(o => Array.isArray(o.messages) ? o.messages.filter(isObj) : [o])
-    let total = records.reduce((count, record) => Math.max(count, messageTotal(record)), messages.length)
-    // A flat channel history may carry its message total next to its messages array.
-    const top = unwrap(root).value
-    if (isObj(top) && Array.isArray(top.messages) && top.messages.length === records.length && top.messages.every((m, i) => m === records[i])) {
-      total = Math.max(total, messageTotal(top))
-    }
-    const hasEnvelope = records.some(o => Array.isArray(o.messages))
-    if (item.kind === 'chat' || hasEnvelope || messages.length > 1 || (messages[0] && messageText(messages[0]))) {
-      let shown = 0
-      for (const msg of messages) {
-        if (shown === DETAIL_FIELDS && !canMatch()) break
-        const sender = messageSender(msg)
-        const subject = str(msg.subject) ?? headersOf(msg).subject
-        const body = messageText(msg) || (subject !== item.title ? subject : '')
-        if (!body && !sender) continue
-        const name = sender ? formatDates(maskSecrets(sender, rules)) : 'message'
-        const masked = body ? maskSecrets(body, rules) : ''
-        observe(name + '\n' + masked)
-        if (shown === DETAIL_FIELDS) continue
-        const value = masked ? clipped(formatDates(masked)) : name
-        detail.fields.push({ name: body ? name : 'from', value })
-        shown++
-      }
-      if (shown) {
-        fieldCount = shown
-        // A single record also shows its other fields; senders and bodies are already above.
-        if (records.length === 1) {
-          const used = new Set(['messages', 'from', 'author', 'sender', 'user', 'user_name', 'username', 'user_profile', 'subject',
-            'snippet', 'preview', 'bodyPreview', 'payload', 'message_count', 'messageCount', 'total_messages', 'total_message_count', 'totalMessageCount', ...MESSAGE_BODY])
-          for (const [key, value] of Object.entries(records[0]!)) {
-            if (!used.has(key) && !OMIT_FIELD.test(snake(key)) && !/(?:ID|UID)s?$/.test(key)) {
-              flatten(value, key, add, 1, rules, isSecretField(key, rules))
-            }
-          }
-        }
-        if (shown < total) detail.messageCount = shown + ' of ' + total + ' messages'
-        detail.caption = item.depth === 'subject' ? 'Subject and sender' : item.depth === 'full' && shown === total ? 'Whole thread' : 'First lines'
-        return finish()
-      }
-    }
-  }
-  for (const record of records) flatten(record, '', add, 0, rules)
-  if (fieldCount === 0) return detail
-  if (item.kind === 'event') detail.caption = item.depth === 'full' ? 'Whole event' : 'Title and time'
-  else if (item.kind === 'recording' && item.depth === 'subject') detail.caption = 'Title and time'
-  else if (item.kind === 'recording' && records.some(o => WHOLE_KEYS.some(key => !!o[key]))) detail.caption = 'Transcript'
-  else if (item.kind === 'mail' && item.depth === 'subject') detail.caption = 'Subject and sender'
-  else if (isHeldNote(item)) {
-    const rule = str(records[0]?.rule)
-    detail.caption = rule && RULE_ID.test(rule) ? `Text held back by rule ${rule}` : 'Text held back'
-  } else if (item.source === 'shared') detail.caption = 'Whole note'
-  else detail.caption = item.kind === 'doc' && item.depth === 'full' ? 'Whole file' : 'First lines'
-  return finish()
-}
-
-function noteBody(text: string, detail: ItemDetail, rules: Rules): string {
-  const normalized = text.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n')
-  if (!/^---[ \t]*\n/.test(normalized)) return text
-  const end = /^---[ \t]*(?:\n|$)/gm
-  end.lastIndex = normalized.indexOf('\n') + 1
-  const close = end.exec(normalized)
-  // A truncated header is never a note body.
-  const header = normalized.slice(0, close?.index ?? normalized.length)
-  const description = /^description:[ \t]*(.*)$/m.exec(header)?.[1]?.trim()
-  if (description) {
-    const body = /^[>|][-+]?$/.test(description)
-      ? /^description:[^\n]*\n((?:[ \t]+[^\n]*\n?)+)/m.exec(header)?.[1]?.trim().replace(/\s+/g, ' ')
-      : description.replace(/^(['"])(.*)\1$/, '$2')
-    if (body) detail.location = [detail.location, clipped(formatDates(maskSecrets(body, rules)))].filter(Boolean).join(', ')
-  }
-  return close ? normalized.slice(end.lastIndex).replace(/^\n+/, '') : ''
-}
-
-/** An item's masked preview, built on demand. `onDisk`: the text was read from disk now, not taken from the transcript, and its caption says so. */
-export function itemDetail(item: DetailItem, resultText: string | undefined, rules: Rules = RULES, home?: string, onDisk = false): ItemDetail {
-  const detail: ItemDetail = { fields: [] }
-  if (item.isStack) return detail
-  const location = detailLocation(item, home)
-  if (location) detail.location = location
-  if (item.kind === 'key' || item.source === 'keys') return { ...detail, caption: item.hasNoKeyValue === true ? NO_KEY_VALUE : 'Value hidden' }
-  if (item.depth === 'name') return { ...detail, caption: 'Name only', text: 'Only its name' }
-  if (!resultText?.trim()) return detail
-  if (item.pointer !== undefined) return connectorDetail(item, item.source === 'shared' ? sharedResult(resultText) : parseLoose(resultText), rules, detail)
-  if (resultText.trim() === '[image]' || resultText.includes('\u0000')) return detail
-  const own = onDisk ? resultText : ownPart(item, resultText)
-  if (!own?.trim()) return detail
-  let text = onDisk ? own : stripReadNumbers(own)
-  if (item.kind === 'note') text = noteBody(text, detail, rules)
-  if (text.trim()) {
-    detail.caption = onDisk ? 'as on disk now' : item.depth === 'full' ? 'Whole file' : 'First lines'
-    detail.text = clipLines(formatDates(maskSecrets(text, rules)))
-  }
-  return detail
-}
-
 export { splitMcp } from './rules'
-export { taskTitleOf } from './task-title'
