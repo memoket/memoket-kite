@@ -12,7 +12,7 @@ from memoket_kite.agent import PERSON, AgentMemory, Caller, NoteInput
 from memoket_kite.agent.mcp import create_server
 from memoket_kite.agent.operations import plan, recall
 
-from .helpers import answer_with, note_ids, write_book
+from .helpers import answer_with, note_ids, remember_id, write_book
 from .helpers import anyio_backend as anyio_backend
 from .helpers import backend as backend
 
@@ -27,7 +27,7 @@ LINES = {
     "personal": "I am resigning.",
 }
 SIMILAR = "The warehouse team will pack the instrument cases in the morning."
-DRAFTS = (SIMILAR,)
+DRAFTS = (SIMILAR, "Standup moved to Friday.")
 HELD_COUNT = 2 * len(LINES)
 EVENTS = {"beacon": "2022-04-08", "canary": "2023-10-19"}
 RANKED_WORDS = "agenda meetings health salary"
@@ -38,7 +38,7 @@ def _hidden(path, token, count=HELD_COUNT):
     vocab, sessions = [], []
     for i, line in enumerate((list(LINES.values()) * 2)[:count]):
         fields = {name: f"{name}{token}{i}" for name in PRIVATE}
-        opening = SIMILAR if i == 0 else "Check the schedule."
+        opening = {0: SIMILAR, 1: "Standup is on Monday."}.get(i, "Check the schedule.")
         text = f"{opening} {fields['fact']} " + "detail " * 260
         vocab.append(
             f'<entity code="{fields["entity"]}" name="{fields["name"]}">'
@@ -351,6 +351,18 @@ async def test_held_content_is_indistinguishable(
         )
         observations.append(await _observations(memory, held, shared, local, EVENTS[token]))
     assert observations[0] == observations[1]
+
+
+def test_hint_drafts_match_the_same_text_in_writable_notes(
+    tmp_path, demo, clock, monkeypatch, backend
+):
+    memory, held, _ = _memory(
+        tmp_path / "canary", demo, demo, "canary", lambda: clock.now, monkeypatch
+    )
+    for note, draft, hint in zip(held, DRAFTS, ("similar", "may_supersede")):
+        target = remember_id(memory, note.text)
+        (stored,) = memory.remember([NoteInput(draft)])["stored"]
+        assert stored[hint] == [target]
 
 
 def test_cards_match_only_visible_fields(memory):

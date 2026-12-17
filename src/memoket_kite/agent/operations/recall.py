@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from collections import Counter
 from collections.abc import Callable, Sequence
 from datetime import datetime, timedelta
@@ -12,8 +13,14 @@ from typing import Any
 
 from memoket_kite.agent.access.reader import Reader
 from memoket_kite.agent.hosts.project import Project
+from memoket_kite.agent.notes import NO_DEADLINE, Deadline
 from memoket_kite.agent.storage.dates import utc_stamp
-from memoket_kite.agent.storage.erasure.fingerprint import Fingerprint, fingerprint, same_text
+from memoket_kite.agent.storage.erasure.fingerprint import (
+    Fingerprint,
+    _units,
+    fingerprint,
+    same_text,
+)
 from memoket_kite.agent.storage.notes.records import Draft, Note
 from memoket_kite.agent.storage.receipts import Receipt, unused, unused_before
 from memoket_kite.core.algebra import tokenize
@@ -29,6 +36,10 @@ TOTALS_LIMIT = 20
 REVIEW_SHOWN = 5
 TODO_DAYS = 30
 SIMILAR_LIMIT = 3
+_UPDATE_STEMS = frozenset(
+    tokenize("now moved changed instead switched renamed replaced longer anymore")
+)
+_UPDATE_PHRASES = re.compile("改[成为到]?|现在|不再|换成")
 
 # Only the newest notes sharing a run are compared, which bounds the work when a phrase is common.
 RUN_CANDIDATES = 64
@@ -88,6 +99,7 @@ def ranked(
     rows: Sequence[dict[str, Any]],
     terms: frozenset[str],
     bag: Callable[[dict[str, Any]], Counter[str]] = terms_for,
+    deadline: Deadline = NO_DEADLINE,
 ) -> list[dict[str, Any]]:
     """Rank by BM25 over visible fields. Reverse commit order breaks ties."""
     if not terms or not rows:
@@ -95,6 +107,7 @@ def ranked(
     matches = []
     total = 0
     for row in rows:
+        deadline.tick()
         counts = bag(row)
         length = sum(counts.values())
         total += length
@@ -107,6 +120,7 @@ def ranked(
     }
     scored = []
     for row, counts, length, shared in matches:
+        deadline.tick()
         norm = _K1 * (1 - _B + _B * length / average)
         score = sum(
             rarity[term] * counts[term] * (_K1 + 1) / (counts[term] + norm) for term in shared
@@ -178,21 +192,87 @@ def similar(
     return found
 
 
-def _likes(cached: Callable[[Note], Fingerprint], notes: Sequence[Note]) -> dict[str, str]:
+def _anchors(text: str) -> set[str]:
+    return set(tokenize(text)).union(re.findall(r"\d{2,}", text))
+
+
+def _update_anchors(text: str) -> set[str]:
+    # Remove Chinese cues before tokenization so bigrams cannot straddle a cue.
+    plain = _UPDATE_PHRASES.sub(" ", text)
+    anchors = _anchors(plain)
+    if plain == text and anchors.isdisjoint(_UPDATE_STEMS):
+        return set()
+    words = characters = 0
+    for _, cjk in _units(text):
+        if cjk:
+            characters += 1
+        else:
+            words += 1
+        if words > 12 or characters > 40:
+            return set()
+    return anchors - _UPDATE_STEMS
+
+
+def update_hints(
+    draft: Draft,
+    readable: Sequence[tuple[Note, str]],
+    retired: set[str],
+    project: str,
+) -> list[tuple[str, str]]:
+    """Suggest writable predecessors only when a short update shares a rare anchor."""
+    anchors = _update_anchors(draft.text)
+    if not anchors:
+        return []
+    pool_size = 0
+    frequency: Counter[str] = Counter()
+    matches = []
+    for note, rule in readable:
+        if (
+            note.project != project
+            or note.scope != draft.scope
+            or note.origin != "agent"
+            or note.id in retired
+            or rule == "kite.read.once"
+        ):
+            continue
+        pool_size += 1
+        shared = anchors & _anchors(note.text)
+        if shared:
+            frequency.update(shared)
+            matches.append((note.id, rule, shared))
+
+    weights = {key: math.log1p(pool_size / count) for key, count in frequency.items()}
+    scored = [
+        (math.fsum(weights[key] for key in shared), note_id, rule)
+        for note_id, rule, shared in reversed(matches)
+        if any(frequency[key] <= 3 for key in shared)
+    ]
+    scored.sort(key=lambda entry: entry[0], reverse=True)
+    return [(note_id, rule) for _, note_id, rule in scored[:SIMILAR_LIMIT]]
+
+
+def _likes(
+    cached: Callable[[Note], Fingerprint], notes: Sequence[Note], deadline: Deadline
+) -> dict[str, str]:
     """Match each older note to its newest near-duplicate in the same project and scope."""
     pools: dict[tuple[str, str | None], list[Note]] = {}
     for note in notes:
         pools.setdefault((note.scope, note.project), []).append(note)
     likes: dict[str, str] = {}
     for pool in pools.values():
-        prints = [cached(note) for note in pool]
+        prints = []
+        for note in pool:
+            deadline.tick()
+            prints.append(cached(note))
         runs: dict[str, list[int]] = {}
         digests: dict[str, list[int]] = {}
         for index, made in enumerate(prints):
+            deadline.tick()
             digests.setdefault(made.digest, []).append(index)
             for run in made.prints:
                 runs.setdefault(run, []).append(index)
         for older, made in enumerate(prints):
+            deadline.check()
             exact = [newer for newer in digests[made.digest] if newer > older]
             newer = _near(made, older, prints, runs, RUN_CANDIDATES)
             if (
@@ -218,10 +298,13 @@ def due(
     todo_before = utc_stamp(now - timedelta(days=TODO_DAYS))
     shown = [entry for entry in decided if entry[1].action != "withhold"]
     shared = {note.id: decision.rule for note, decision, _ in shown if decision.action == "share"}
-    likes = _likes(cached, [note for note, decision, _ in shown if decision.action == "share"])
+    likes = _likes(
+        cached, [note for note, decision, _ in shown if decision.action == "share"], reader.deadline
+    )
     before = unused_before(now, since)
     due = []
     for note, decision, classes in shown:
+        reader.deadline.tick()
         if note.id in likes:
             why = {"why": "similar", "like": likes[note.id]}
         elif note.kind == "todo" and note.at < todo_before:
@@ -246,7 +329,7 @@ def answer(
     likes: dict[str, str] | None = None,
     *,
     anchor: str | None = None,
-) -> tuple[dict[str, object], Receipt]:
+) -> dict[str, object]:
     """Reserve room for the omission count, then disclose only rows that fit."""
     notes: list[dict[str, Any]] = []
     payload: dict[str, Any] = {
@@ -305,7 +388,7 @@ def answer(
     shown = payload.get("review", {}).get("notes", [])
     likes = likes or {}
     disclose(receipt, [], {row["like"]: likes[row["like"]] for row in shown if "like" in row})
-    return payload, receipt
+    return payload
 
 
 def comparison_print(text: str) -> Fingerprint:

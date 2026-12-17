@@ -15,6 +15,7 @@ from memoket_kite.agent.notes import (
     MAX_LIMIT,
     MAX_QUERY,
     NOTE_KINDS,
+    Deadline,
     NoteError,
 )
 from memoket_kite.agent.operations import recall
@@ -171,7 +172,11 @@ def _values(
 
 
 def _matches(
-    plan: Plan, row: Row, labels: dict[str, list[str]], record: AttachedMetadata | None
+    plan: Plan,
+    row: Row,
+    labels: dict[str, list[str]],
+    record: AttachedMetadata | None,
+    deadline: Deadline,
 ) -> bool:
     if plan.period:
         when = record.event_time if record and record.event_time else row["at"][:10]
@@ -183,19 +188,26 @@ def _matches(
     for pattern in plan.patterns:
         if row["action"] != "share":
             return False
-        if not pattern.search(row["text"]) and (
-            "source" not in row or not pattern.search(row["source"])
-        ):
+        deadline.check()
+        if pattern.search(row["text"]):
+            continue
+        deadline.check()
+        if "source" not in row or not pattern.search(row["source"]):
             return False
     return True
 
 
 def _list_values(
-    select: str, rows: list[Row], labels: dict[str, list[str]], records: dict[str, AttachedMetadata]
+    select: str,
+    rows: list[Row],
+    labels: dict[str, list[str]],
+    records: dict[str, AttachedMetadata],
+    deadline: Deadline,
 ) -> dict[str, object]:
     counts: Counter[str] = Counter()
     dates: dict[str, set[str]] = {}
     for row in rows:
+        deadline.check()
         record = records.get(row["id"])
         for value in set(_values(select, row, labels, record)):
             counts[value] += 1
@@ -227,7 +239,8 @@ def execute(
     labels: dict[str, list[str]],
     bag: Callable[[Row], Counter[str]],
     metadata: Callable[[str], AttachedMetadata | None],
-) -> tuple[dict[str, object], Receipt]:
+    deadline: Deadline,
+) -> dict[str, object]:
     rows = []
     records = {}
     list_metadata = plan.select in _METADATA_FIELDS
@@ -235,16 +248,17 @@ def execute(
         list_metadata or plan.period is not None or not _METADATA_FIELDS.isdisjoint(plan.filters)
     )
     for row in views:
+        deadline.check()
         record = None
         if needs_metadata and row["action"] == "share" and is_attached_id(row["id"]):
             record = metadata(row["id"])
-        if _matches(plan, row, labels, record):
+        if _matches(plan, row, labels, record, deadline):
             rows.append(row)
             if list_metadata and record:
                 records[row["id"]] = record
 
     if plan.words:
-        ranked = recall.ranked(rows, frozenset(tokenize(plan.words)), bag)
+        ranked = recall.ranked(rows, frozenset(tokenize(plan.words)), bag, deadline)
         if plan.sort == "relevance":
             rows = ranked
         else:
@@ -254,9 +268,9 @@ def execute(
 
     if plan.select == "count":
         shared = sum(row["action"] == "share" for row in rows)
-        return {"count": len(rows), "shared": shared, "summarized": len(rows) - shared}, receipt
+        return {"count": len(rows), "shared": shared, "summarized": len(rows) - shared}
     if plan.select != "notes":
-        return _list_values(plan.select, rows, labels, records), receipt
+        return _list_values(plan.select, rows, labels, records, deadline)
     if plan.sort != "relevance" or not plan.words:
         rows.sort(key=lambda row: row["at"])
         if plan.sort != "oldest":

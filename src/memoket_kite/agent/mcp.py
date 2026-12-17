@@ -4,9 +4,10 @@
 # signatures, whose types are defined inside `create_server`.
 import secrets
 from collections.abc import Awaitable, Callable
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass, field
-from threading import Lock
+from functools import partial
+from math import inf
 from typing import TYPE_CHECKING, Annotated, Literal, TypeVar
 
 from memoket_kite.agent.access.reader import AccessRequest, SessionScopes, approval_digest
@@ -21,6 +22,7 @@ from memoket_kite.agent.notes import (
     MAX_QUERY,
     MAX_REASON,
     NoteInput,
+    reading,
 )
 from memoket_kite.agent.operations import plan as plans
 from memoket_kite.agent.operations.recall import as_json
@@ -35,6 +37,7 @@ if TYPE_CHECKING:
 _T = TypeVar("_T")
 NoteKind = Literal["decision", "todo", "preference", "fact", "lesson"]
 MAX_PENDING = 64
+LOCK_SECONDS = 10.0
 QUESTION_TIMEOUT = 300
 SERVER_NAME = "kite_memory"
 INSTALL_HINT = 'MCP support is not installed; run: python -m pip install "memoket-kite[mcp]"'
@@ -143,9 +146,9 @@ def create_server(memory: AgentMemory, *, read_only: bool = False) -> "MCPServer
 
     import anyio
 
-    # Serialize access to the memory caches without holding a worker during a prompt.
-    lock = Lock()
-    asking = anyio.Lock()
+    memory_lock = anyio.Lock()
+    # Refusal and stopped receipts must not wait behind a running call.
+    workers = anyio.CapacityLimiter(inf)
     declined: set[str | bytes] = set()
     in_flight: dict[frozenset[str | bytes], anyio.Event] = {}
 
@@ -184,19 +187,44 @@ def create_server(memory: AgentMemory, *, read_only: bool = False) -> "MCPServer
         except ValueError:  # Direct calls have no connection or consent.
             return None
 
-    async def run(method: Callable[..., _T], *args: object, **kwargs: object) -> _T:
-        def locked() -> _T:
-            with lock:
-                return method(*args, **kwargs)
-
+    async def dispatch(method: Callable[..., _T], *args: object, **kwargs: object) -> _T:
         try:
-            return await anyio.to_thread.run_sync(locked)
+            return await anyio.to_thread.run_sync(partial(method, *args, **kwargs), limiter=workers)
         except KiteError as error:
             raise ToolError(str(error)) from error
 
+    @asynccontextmanager
+    async def serialized(
+        read_op: str | None = None, crossing: bool = False, *, timeout: float | None = None
+    ):
+        deadline = memory.query_deadline() if read_op else None
+        with reading(deadline) if deadline else nullcontext():
+            with anyio.move_on_after(deadline.remaining() if deadline else timeout) as wait:
+                await memory_lock.acquire()
+            if wait.cancelled_caught:
+                if deadline:
+                    await dispatch(memory.record_stopped, read_op, crossing=crossing)
+                    error = deadline.timeout_error()
+                    raise ToolError(str(error)) from error
+                raise ToolError("KITE memory is busy. Try again.")
+            try:
+                yield
+            finally:
+                memory_lock.release()
+
+    async def run(
+        method: Callable[..., _T],
+        *args: object,
+        read_op: str | None = None,
+        crossing: bool = False,
+        **kwargs: object,
+    ) -> _T:
+        async with serialized(read_op, crossing):
+            return await dispatch(method, *args, **kwargs)
+
     async def record_refusal(op: str) -> None:
         with anyio.CancelScope(shield=True):
-            await run(memory.record_refusal, op)
+            await dispatch(memory.record_refusal, op)
 
     async def abandon(token: str) -> None:
         if question := pending.pop(token, None):
@@ -397,6 +425,8 @@ def create_server(memory: AgentMemory, *, read_only: bool = False) -> "MCPServer
             await run(
                 memory.query,
                 plan.model_dump(exclude_unset=True),
+                read_op="query",
+                crossing=plan.all_projects,
                 once=session.once if session else None,
             )
         )
@@ -412,7 +442,9 @@ def create_server(memory: AgentMemory, *, read_only: bool = False) -> "MCPServer
         forgetting them. Expired notes are counted separately.
         """
         session = session_for(ctx)
-        return as_json(await run(memory.overview, once=session.once if session else None))
+        return as_json(
+            await run(memory.overview, read_op="overview", once=session.once if session else None)
+        )
 
     async def recall(
         ctx: Context,
@@ -433,6 +465,8 @@ def create_server(memory: AgentMemory, *, read_only: bool = False) -> "MCPServer
             await run(
                 memory.recall,
                 query,
+                read_op="recall",
+                crossing=all_projects,
                 all_projects=all_projects,
                 limit=limit,
                 once=session.once if session else None,
@@ -454,6 +488,8 @@ def create_server(memory: AgentMemory, *, read_only: bool = False) -> "MCPServer
             await run(
                 memory.history,
                 note_id,
+                read_op="history",
+                crossing=all_projects,
                 all_projects=all_projects,
                 once=session.once if session else None,
             )
@@ -464,13 +500,15 @@ def create_server(memory: AgentMemory, *, read_only: bool = False) -> "MCPServer
     ) -> AccessRequest | dict[str, object]:
         """Wait for overlapping questions, then recheck whether a prompt is needed."""
         while True:
-            async with asking:
-                request = await run(memory.access_request, ids, once=question.once)
+            async with serialized(timeout=LOCK_SECONDS):
+                request = await dispatch(memory.access_request, ids, once=question.once)
                 if not request.eligible:
-                    return await run(memory.answer_access, request, "covered", once=question.once)
+                    return await dispatch(
+                        memory.answer_access, request, "covered", once=question.once
+                    )
                 scope = frozenset((*request.classes, *request.specific_digests))
                 if declined & scope:
-                    return await run(
+                    return await dispatch(
                         memory.answer_access, request, "no", "declined earlier in this session"
                     )
                 waiting = next((done for other, done in in_flight.items() if scope & other), None)
@@ -514,8 +552,7 @@ def create_server(memory: AgentMemory, *, read_only: bool = False) -> "MCPServer
             if answer == "no":
                 # A refusal covers the original classes even if a note disappears.
                 declined.update(question.scope)
-            async with asking:
-                return as_json(await run(memory.answer_access, request, answer, once=once))
+            return as_json(await run(memory.answer_access, request, answer, once=once))
 
     async def ask_access(ctx: Context, question: Question, request: AccessRequest, reason: str):
         project = memory.project
@@ -558,6 +595,8 @@ def create_server(memory: AgentMemory, *, read_only: bool = False) -> "MCPServer
         Use supersedes when a decision changes. Matching notes can have several sources.
         "Allow for this session" covers duplicate and similarity checks. Merging with,
         superseding or replacing another writer's held note requires a saved grant.
+        may_supersede lists notes a short update may replace. To link one, resend
+        the same draft with supersedes while the update is current.
         Check refused for failed writes and not_found for unavailable ids. Keep secrets
         and other people's private details out of memory.
         """
@@ -618,7 +657,7 @@ def create_server(memory: AgentMemory, *, read_only: bool = False) -> "MCPServer
                 if context.request_state in pending:
                     await abandon(context.request_state)
                 elif self.name in ("request_access", "remember"):
-                    await run(memory.record_refusal, self.name)
+                    await record_refusal(self.name)
                 raise ToolError(
                     "Invalid arguments for " + self.name + ". " + ", ".join(problems)
                 ) from None
@@ -628,15 +667,15 @@ def create_server(memory: AgentMemory, *, read_only: bool = False) -> "MCPServer
     ) -> Tool:
         return MemoryTool.from_function(function, annotations=annotations, structured_output=False)
 
-    reading = ToolAnnotations(read_only_hint=True, open_world_hint=False)
+    read_tools = ToolAnnotations(read_only_hint=True, open_world_hint=False)
     access = ToolAnnotations(
         read_only_hint=read_only, destructive_hint=False, open_world_hint=False
     )
     tools = [
-        tool(overview, reading),
-        tool(recall, reading),
-        tool(query, reading),
-        tool(history, reading),
+        tool(overview, read_tools),
+        tool(recall, read_tools),
+        tool(query, read_tools),
+        tool(history, read_tools),
         tool(request_access, access),
     ]
     if not read_only:

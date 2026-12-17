@@ -144,6 +144,7 @@ class _Stored:
     rule: str
     existing: bool
     readable: bool
+    eligible_for_update_hint: bool
 
 
 def _suggestions(
@@ -163,10 +164,14 @@ def _suggestions(
             row["existing"] = True
             receipt.disclosed(item.id, "existing", item.rule)
             continue
-        similar = recall.similar(fingerprint, item.draft, readable, batch, retired)
-        if similar:
-            row["similar"] = [note_id for note_id, _ in similar]
-            for note_id, rule in similar:
+        field = "similar"
+        hints = recall.similar(fingerprint, item.draft, readable, batch, retired)
+        if not hints and item.eligible_for_update_hint and receipt.project is not None:
+            field = "may_supersede"
+            hints = recall.update_hints(item.draft, readable, retired, receipt.project)
+        if hints:
+            row[field] = [note_id for note_id, _ in hints]
+            for note_id, rule in hints:
                 if rule is not None:
                     receipt.disclosed(note_id, "share", rule)
         if item.readable:
@@ -260,6 +265,7 @@ class Batch:
         edit, at = context.edit, context.at
         caller = self.reader.caller
         readable = False
+        eligible_for_update_hint = False
         if found is not None:
             note_id = found
             if existing is not None:
@@ -282,6 +288,12 @@ class Batch:
                 item = secret_names.SecretName(access_index.memory_id(self.path), name, note_id, at)
                 self.items.append((item, value))
             if not expired(note, at[:10]):
+                eligible_for_update_hint = (
+                    caller.origin == "agent"
+                    and index not in self.values
+                    and not note.replaces
+                    and not note.supersedes
+                )
                 if caller.origin == "agent":
                     context.known.own[match_key(note)] = note_id
                 facts = _draft_facts(caller, self.reader.project_id, note, by=caller.name)
@@ -290,7 +302,15 @@ class Batch:
             if old != note_id:
                 edit.supersede(context.predecessors[old], note_id, by=caller.name, at=at)
                 self.receipt.superseded.append(old)
-        return _Stored(index, note, note_id, rule, found is not None, readable)
+        return _Stored(
+            index,
+            note,
+            note_id,
+            rule,
+            existing=found is not None,
+            readable=readable,
+            eligible_for_update_hint=eligible_for_update_hint,
+        )
 
     def _context(
         self, edit: Edit, candidates: Sequence[Note], at: str, key: Callable[[Note], Key]

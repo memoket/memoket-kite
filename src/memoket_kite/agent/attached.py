@@ -19,7 +19,6 @@ from pathlib import Path
 from memoket_kite import _platform
 from memoket_kite._durable import (
     check_managed_folder,
-    exclusive_lock,
     fsync_directory,
     list_managed,
     open_regular,
@@ -28,10 +27,11 @@ from memoket_kite._durable import (
     sidecar_folder,
 )
 from memoket_kite.agent.hosts.project import Project
-from memoket_kite.agent.notes import PERSON, NoteError
+from memoket_kite.agent.notes import NO_DEADLINE, PERSON, Deadline, NoteError, reading
 from memoket_kite.agent.storage import receipt_log
 from memoket_kite.agent.storage.accounts.index import locked_index, read_index, write_index
 from memoket_kite.agent.storage.dates import valid_stamp
+from memoket_kite.agent.storage.locks import exclusive_lock
 from memoket_kite.agent.storage.notes.codebook import printable
 from memoket_kite.agent.storage.notes.records import ATTACHED_ID, Note, valid_attached_name
 from memoket_kite.agent.storage.receipts import Receipt, well_formed
@@ -334,9 +334,6 @@ class AttachedNote(Note):
     entity_labels: tuple[str, ...]
     who: str
 
-    def read_classes(self, policy: Policy) -> frozenset[str]:
-        return frozenset(chain.from_iterable(self.classifications(policy)))
-
     def classifications(self, policy: Policy) -> Iterator[frozenset[str]]:
         """Yield one bounded recognition result at a time."""
         text = filter(None, chain((self.text, self.source, self.who), self.lines, self.speakers))
@@ -379,11 +376,17 @@ class _Book:
     status: str
     detail: str = ""
     digest: bytes = b""
+    omitted_notes: int = 0
     notes: dict[str, AttachedNote] = field(default_factory=dict)
     metadata: dict[str, AttachedMetadata] = field(default_factory=dict)
 
     def summary(self) -> dict:
         return {"name": self.row["name"], "notes": len(self.notes), "status": self.status}
+
+    def reusable(self, available: int) -> bool:
+        if self.status == "ok":
+            return len(self.notes) <= available
+        return self.omitted_notes > available
 
     def populate(self, store: Store, vocab: Vocab) -> None:
         row = self.row
@@ -452,12 +455,7 @@ def _load(row: dict, available: int, previous: _Book | None = None) -> _Book:
         stamp = _stamp(path)
         if stamp is None:
             return _Book(row, None, "missing", "file not found")
-        if previous and (
-            previous.row != row
-            or previous.stamp != stamp
-            or previous.status != "ok"
-            or len(previous.notes) > available
-        ):
+        if previous and (previous.stamp != stamp or not previous.reusable(available)):
             previous = None
         # Windows ctime can be the creation time, unchanged by an in-place sync.
         verify_content = _platform.windows()
@@ -474,7 +472,14 @@ def _load(row: dict, available: int, previous: _Book | None = None) -> _Book:
             raise ValueError("XML document types and entities are not supported")
         store, vocab = Store.load([io.BytesIO(data)])  # type: ignore[list-item]
         if len(store.facts) > available:
-            return _Book(row, stamp, "too-large", f"more than {MAX_ATTACHED_NOTES:,} notes")
+            return _Book(
+                row,
+                stamp,
+                "too-large",
+                f"more than {MAX_ATTACHED_NOTES:,} notes",
+                digest=digest,
+                omitted_notes=len(store.facts),
+            )
         book = _Book(row, stamp, "ok", digest=digest)
         book.populate(store, vocab)
         return book
@@ -492,50 +497,62 @@ class AttachedSources:
         self._log = log
         self._stamp: tuple[int, ...] | None = None
         self._rows: list[dict] = []
+        # Completed parses survive interrupted reads across projects. Lookups
+        # use only the last complete view published by a refresh.
+        self._parsed: dict[str, _Book] = {}
         self._books: dict[str, _Book] = {}
         self._changed: set[str] = set()
         self._damaged = False
 
     def _discard(self, name: str) -> None:
-        old = self._books.pop(name, None)
+        self._books.pop(name, None)
+        old = self._parsed.pop(name, None)
         if old:
             self._changed.update(old.notes)
 
-    def _refresh(self, rows: list[dict]) -> int:
+    def _refresh(
+        self, rows: list[dict], deadline: Deadline = NO_DEADLINE, *, end: int | None = None
+    ) -> int:
+        registered = {row["name"]: row for row in rows}
+        for name, old in list(self._parsed.items()):
+            if old.row != registered.get(name):
+                self._discard(name)
         books = {}
         available = MAX_ATTACHED_NOTES
-        for row in rows:
+        for row in rows[:end]:
+            deadline.check()
             name = row["name"]
-            books[name] = book = _load(row, available, self._books.get(name))
-            available -= len(book.notes)
-        for name, old in self._books.items():
-            current = books.get(name)
-            if current is not old:
+            old = self._parsed.get(name)
+            book = _load(row, available, old)
+            if old is not None and book is not old:
                 self._changed.update(
-                    key
-                    for key, note in old.notes.items()
-                    if current is None or current.notes.get(key) != note
+                    key for key, note in old.notes.items() if book.notes.get(key) != note
                 )
+            self._parsed[name] = books[name] = book
+            available -= len(book.notes)
         self._books = books
         return available
 
-    def notes(self, project: Project | None, crossing: bool) -> tuple[AttachedNote, ...]:
-        try:
-            stamp = _stamp(self.home / "attached.json")
-            if _platform.windows() or stamp != self._stamp or _pending(self.home):
-                self._rows = _registry_snapshot(self.home)
-                self._stamp = stamp
-            self._damaged = False
-        except (StorageError, OSError):
-            self._rows = []
-            self._stamp = None
-            self._damaged = True
-        # Earlier files count toward the home limit even when they belong to another project.
-        end = len(self._rows) if project else 0
-        if project and not crossing:
-            while end and self._rows[end - 1]["project"] not in project.ids:
-                end -= 1
-        self._refresh(self._rows[:end])
+    def notes(
+        self, project: Project | None, crossing: bool, deadline: Deadline = NO_DEADLINE
+    ) -> tuple[AttachedNote, ...]:
+        with reading(deadline):
+            try:
+                stamp = _stamp(self.home / "attached.json")
+                if _platform.windows() or stamp != self._stamp or _pending(self.home):
+                    self._rows = _registry_snapshot(self.home)
+                    self._stamp = stamp
+                self._damaged = False
+            except (StorageError, OSError):
+                self._rows = []
+                self._stamp = None
+                self._damaged = True
+            # Earlier files count toward the home limit even when they belong to another project.
+            end = len(self._rows) if project else 0
+            if project and not crossing:
+                while end and self._rows[end - 1]["project"] not in project.ids:
+                    end -= 1
+            self._refresh(self._rows, deadline, end=end)
         books = self._books.values() if crossing else self._local(project)
         return tuple(note for book in books for note in book.notes.values())
 

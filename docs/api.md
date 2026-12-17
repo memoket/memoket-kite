@@ -175,6 +175,9 @@ Exports include placeholders and receipts but omit both tables.
   individual refusal with code `invalid`. Secret refusals include a `notice` pointing
   the owner to [`kite secret add`](agent-memory.md#keep-a-secret-in-the-system-keychain).
   The memory stores only a screened placeholder for a keychain item.
+- The `AgentMemory` constructor accepts `query_seconds` (default 10) for
+  [local read deadlines](agent-memory.md#read-time-limits). Exceeding the limit
+  raises `memoket_kite.agent.notes.QueryTimeout`, a subclass of `KiteError`.
 - For `query(plan)`, pass the inner [plan dictionary](agent-memory.md#query-with-a-plan)
   directly, for example `memory.query({"where": {"classes": ["health"]}, "select": "count"})`.
 - With `PERSON`, use `extend(note_id, valid_until)` to extend the last day a dated

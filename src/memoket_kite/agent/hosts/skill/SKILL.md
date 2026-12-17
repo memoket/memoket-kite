@@ -30,6 +30,7 @@ The `kite_memory` tools let you share notes with the user and other agents acros
 - If the user gives an end date, set `valid_until` to the last day the note applies, in UTC (YYYY-MM-DD).
 - Never store secrets, keys, passwords or tokens, or other people's private details.
 - If a note is refused, report the code and rule to the user. Do not retry with different wording. A note listed as `existing` was already stored.
+- Check `may_supersede` for earlier notes a short update may replace. If the update replaces one, resend the same draft with its id in `supersedes` while the update is current.
 - KITE checks for duplicates and lists `similar` notes you can read, including those covered by session approval. Check whether the new note supersedes them before acting.
 
 ## Keeping the memory tidy

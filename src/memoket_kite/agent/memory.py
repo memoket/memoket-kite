@@ -15,6 +15,7 @@ from memoket_kite._durable import same_folder
 from memoket_kite.agent.access import grants, keychain, secret_names, secret_offers, secrets
 from memoket_kite.agent.access.reader import (
     AccessRequest,
+    PartialReads,
     Reader,
     ReadGroups,
     SessionScopes,
@@ -29,10 +30,16 @@ from memoket_kite.agent.notes import (
     MAX_LIMIT,
     MAX_NOTES,
     MAX_QUERY,
+    NO_DEADLINE,
     PERSON,
+    QUERY_SECONDS,
     Caller,
+    Deadline,
     NoteError,
     NoteInput,
+    QueryTimeout,
+    read_deadline,
+    reading,
 )
 from memoket_kite.agent.operations import plan as plans
 from memoket_kite.agent.operations import recall, writes
@@ -87,11 +94,13 @@ class AgentMemory:
         project: Project | None,
         home: str | Path | None = None,
         interactive: bool = False,
+        query_seconds: float = QUERY_SECONDS,
         clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
     ) -> None:
         self.caller = caller
         self.project = project
         self.interactive = interactive
+        self.query_seconds = query_seconds
         self.home = kite_home(home).absolute()
         located = Path(path).expanduser().absolute()
         own = same_folder(located.parent, self.home / "memory")
@@ -101,6 +110,7 @@ class AgentMemory:
         self._clock = clock
         # Caches are keyed by the whole note, so a note edited by hand is judged afresh.
         self._recognized: dict[Note, ReadGroups] = {}
+        self._partial: PartialReads = {}
         self._recognized_by: Policy | None = None
         self._prints: dict[Note, Fingerprint] = {}
         self._keys: dict[Note, tuple[str, ...]] = {}
@@ -326,19 +336,21 @@ class AgentMemory:
             secrets.commit_batch(self._account, edit, receipt, at, backend, before, batch.items)
         return result
 
-    def _attached_notes(self, crossing: bool) -> tuple[Note, ...]:
+    def _attached_notes(self, crossing: bool, deadline: Deadline = NO_DEADLINE) -> tuple[Note, ...]:
         with self._evict_changed_attachments_on_exit():
-            return self._attached.notes(self.project, crossing)
+            return self._attached.notes(self.project, crossing, deadline)
 
-    def _view(self, crossing: bool) -> Iterator[Note]:
-        return self._candidates(self._attached_notes(crossing) + self._snapshot().notes, crossing)
+    def _view(self, crossing: bool, deadline: Deadline) -> Iterator[Note]:
+        return self._candidates(
+            self._attached_notes(crossing, deadline) + self._snapshot().notes, crossing
+        )
 
     def _lookup(self, key: str) -> Note | None:
         return self._attached.note(key) if is_attached_id(key) else self._live.get(key)
 
-    def _visible_rows(self, policy: Policy, receipt: Receipt, once: SessionScopes | None):
-        reader = self._reader(policy, receipt, once)
-        decided = reader.current(self._view(receipt.crossing))
+    def _visible_rows(self, receipt: Receipt, once: SessionScopes | None, deadline: Deadline):
+        reader = self._reader(self._policy(), receipt, once, deadline)
+        decided = reader.current(self._view(receipt.crossing, deadline))
         views = reader.visible(decided)
         # A class search must still find a released note whose text omits that label.
         labels = {
@@ -362,12 +374,18 @@ class AgentMemory:
             crossing=parsed.all_projects,
             rules_only=parsed.select != "notes",
         )
-        views, labels, bag = self._visible_rows(self._policy(), receipt, once)
-        return self._publish(
-            plans.execute(
-                parsed, self.project, receipt, views, labels, bag, self._attached.metadata
+        with self._read(receipt) as deadline:
+            views, labels, bag = self._visible_rows(receipt, once, deadline)
+            return plans.execute(
+                parsed,
+                self.project,
+                receipt,
+                views,
+                labels,
+                bag,
+                self._attached.metadata,
+                deadline,
             )
-        )
 
     def recall(
         self,
@@ -385,18 +403,18 @@ class AgentMemory:
         terms = frozenset(tokenize(query))
         if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= MAX_LIMIT:
             raise NoteError(f"limit must be a whole number from 1 to {MAX_LIMIT}")
-        policy = self._policy()
         receipt = Receipt("recall", self.caller.name, self._project_id, crossing=all_projects)
-        views, _, bag = self._visible_rows(policy, receipt, once)
-        extra = {"expired": receipt.expired} if receipt.expired else {}
-        ranked = recall.ranked(views, terms, bag)
-        held = sum(row.get("held") == "ask" for row in ranked)
-        if held:
-            extra["held_matches"] = held
-        payload, receipt = recall.answer(self.project, receipt, ranked[:limit], extra)
-        if held and payload.get("held", {}).get("count", 0) == held:
-            del payload["held_matches"]
-        return self._publish((payload, receipt))
+        with self._read(receipt) as deadline:
+            views, _, bag = self._visible_rows(receipt, once, deadline)
+            extra = {"expired": receipt.expired} if receipt.expired else {}
+            ranked = recall.ranked(views, terms, bag, deadline)
+            held = sum(row.get("held") == "ask" for row in ranked)
+            if held:
+                extra["held_matches"] = held
+            payload = recall.answer(self.project, receipt, ranked[:limit], extra)
+            if held and payload.get("held", {}).get("count", 0) == held:
+                del payload["held_matches"]
+            return payload
 
     def history(
         self, note_id: str, *, all_projects: bool = False, once: SessionScopes | None = None
@@ -404,29 +422,29 @@ class AgentMemory:
         """Read linked revisions under the current policy, including expired notes."""
         if not valid_note_id(note_id):
             raise NoteError("give a valid note id")
-        policy = self._policy()
         receipt = Receipt("history", self.caller.name, self._project_id, crossing=all_projects)
-        if is_attached_id(note_id):
-            self._attached_notes(all_projects)
-            note = self._attached.note(note_id)
-            notes = list(self._candidates([note], all_projects)) if note else []
-        else:
-            candidates = list(self._candidates(self._snapshot().notes, all_projects))
-            notes = linked_notes(candidates, {note_id})
-        reader = self._reader(policy, receipt, once)
-        decided = reader.decisions(history_order(notes))
-        views = reader.visible(decided)
-        visible = {view["id"]: view for view in views}
-        if note_id not in visible:
-            return self._publish(recall.answer(self.project, receipt, [], {}))
-        for note in notes:
-            if note.id in visible and note.superseded_by in visible:
-                visible[note.id].update(
-                    superseded_by=note.superseded_by,
-                    superseded_at=note.superseded_at,
-                    superseded_by_agent=note.superseded_by_agent,
-                )
-        return self._publish(recall.answer(self.project, receipt, views, {}, anchor=note_id))
+        with self._read(receipt) as deadline:
+            reader = self._reader(self._policy(), receipt, once, deadline)
+            if is_attached_id(note_id):
+                self._attached_notes(all_projects, deadline)
+                note = self._attached.note(note_id)
+                notes = list(self._candidates([note], all_projects)) if note else []
+            else:
+                candidates = list(self._candidates(self._snapshot().notes, all_projects))
+                notes = linked_notes(candidates, {note_id})
+            decided = reader.decisions(history_order(notes))
+            views = reader.visible(decided)
+            visible = {view["id"]: view for view in views}
+            if note_id not in visible:
+                return recall.answer(self.project, receipt, [], {})
+            for note in notes:
+                if note.id in visible and note.superseded_by in visible:
+                    visible[note.id].update(
+                        superseded_by=note.superseded_by,
+                        superseded_at=note.superseded_at,
+                        superseded_by_agent=note.superseded_by_agent,
+                    )
+            return recall.answer(self.project, receipt, views, {}, anchor=note_id)
 
     def access_request(
         self, ids: Sequence[str], *, once: SessionScopes | None = None
@@ -569,56 +587,54 @@ class AgentMemory:
 
     def overview(self, *, once: SessionScopes | None = None) -> dict[str, object]:
         """Return visible totals and recent notes, or the error count if the policy is broken."""
-        policy, errors = self._policies.current()
         receipt = Receipt("overview", self.caller.name, self._project_id)
-        status: dict[str, object] = {
-            "profile": policy.profile,
-            "version": policy.version,
-            "errors": len(errors),
-        }
-        if errors:
-            return self._publish(
-                recall.answer(
+        with self._read(receipt) as deadline:
+            policy, errors = self._policies.current()
+            status: dict[str, object] = {
+                "profile": policy.profile,
+                "version": policy.version,
+                "errors": len(errors),
+            }
+            if errors:
+                return recall.answer(
                     self.project, receipt, [], {"policy": status | {"notice": POLICY_BROKEN}}
                 )
+            reader = self._reader(policy, receipt, once, deadline)
+            decided = reader.current(self._view(receipt.crossing, deadline))
+            views = reader.visible(decided)
+            newest = views[-DEFAULT_LIMIT:][::-1]
+            agent_notes = [entry for entry in decided if not isinstance(entry[0], AttachedNote)]
+            due, likes = recall.due(
+                agent_notes, reader, self._clock(), self._print, *self._usage_snapshot()
             )
-        reader = self._reader(policy, receipt, once)
-        decided = reader.current(self._view(receipt.crossing))
-        views = reader.visible(decided)
-        newest = views[-DEFAULT_LIMIT:][::-1]
-        agent_notes = [entry for entry in decided if not isinstance(entry[0], AttachedNote)]
-        due, likes = recall.due(
-            agent_notes, reader, self._clock(), self._print, *self._usage_snapshot()
-        )
-        totals = recall.totals(views)
-        if receipt.expired:
-            totals["expired"] = receipt.expired
-        extra = {
-            "totals": totals,
-            "policy": status,
-            "attached": self._attached.statuses(self.project),
-        }
-        return self._publish(
-            recall.answer(self.project, receipt, newest, extra, due[:REVIEW_SHOWN], len(due), likes)
-        )
+            totals = recall.totals(views)
+            if receipt.expired:
+                totals["expired"] = receipt.expired
+            extra = {
+                "totals": totals,
+                "policy": status,
+                "attached": self._attached.statuses(self.project),
+            }
+            return recall.answer(
+                self.project, receipt, newest, extra, due[:REVIEW_SHOWN], len(due), likes
+            )
 
     def review(self, *, all_projects: bool = False) -> dict[str, object]:
         """List visible old todos, near-duplicates and unused notes."""
-        policy = self._policy()
         receipt = Receipt("review", self.caller.name, self._project_id, crossing=all_projects)
-        reader = self._reader(policy, receipt)
-        decided = reader.current(self._candidates(self._snapshot().notes, receipt.crossing))
-        reader.visible(decided)
-        due, likes = recall.due(
-            decided, reader, self._clock(), self._print, *self._usage_snapshot()
-        )
-        recall.disclose(receipt, due, likes)
-        self._record(receipt)
-        here = {note.id for note in self._candidates([note for note, _, _ in decided], False)}
+        with self._read(receipt) as deadline:
+            reader = self._reader(self._policy(), receipt, deadline=deadline)
+            decided = reader.current(self._candidates(self._snapshot().notes, receipt.crossing))
+            reader.visible(decided)
+            used, since = self._usage_snapshot()
+            due, likes = recall.due(decided, reader, self._clock(), self._print, used, since)
+            recall.disclose(receipt, due, likes)
+            here = {note.id for note in self._candidates([note for note, _, _ in decided], False)}
+            forgettable = [row["id"] for row in due if row["id"] in here]
         return {
             "notes": due,
-            "forgettable": [row["id"] for row in due if row["id"] in here],
-            "usage_since": self._usage_snapshot()[1],
+            "forgettable": forgettable,
+            "usage_since": since,
             "guidance": GUIDANCE,
         }
 
@@ -735,10 +751,15 @@ class AgentMemory:
         return policy
 
     def _reader(
-        self, policy: Policy, receipt: Receipt, once: SessionScopes | None = None
+        self,
+        policy: Policy,
+        receipt: Receipt,
+        once: SessionScopes | None = None,
+        deadline: Deadline = NO_DEADLINE,
     ) -> Reader:
         if policy is not self._recognized_by:
             self._recognized.clear()
+            self._partial.clear()
             self._recognized_by = policy
         return Reader(
             caller=self.caller,
@@ -747,15 +768,32 @@ class AgentMemory:
             clock=self._clock,
             load_grants=lambda at: grants.list_grants(self._file, at),
             recognized=self._recognized,
+            partial=self._partial,
             policy=policy,
             receipt=receipt,
             once=once,
+            deadline=deadline,
         )
 
-    def _publish(self, answer: tuple[dict[str, object], Receipt]) -> dict[str, object]:
-        payload, receipt = answer
-        self._record(receipt)
-        return payload
+    def query_deadline(self) -> Deadline:
+        return Deadline(self.query_seconds)
+
+    def record_stopped(self, op: str, *, crossing: bool = False) -> None:
+        self._record(Receipt(op, self.caller.name, self._project_id, crossing=crossing, stopped=1))
+
+    @contextmanager
+    def _read(self, receipt: Receipt) -> Iterator[Deadline]:
+        """Publish one receipt, discarding partial disclosures on timeout."""
+        deadline = read_deadline.get() or self.query_deadline()
+        with reading(deadline):
+            try:
+                deadline.check()
+                yield deadline
+                deadline.check()
+                self._record(receipt)
+            except QueryTimeout:
+                self.record_stopped(receipt.op, crossing=receipt.crossing)
+                raise
 
     def _candidates(self, notes: Sequence[Note], all_projects: bool) -> Iterator[Note]:
         """Include other projects only when the requesting caller has a project."""
@@ -797,7 +835,7 @@ class AgentMemory:
     def _uncache(self, ids: set[str]) -> None:
         if not ids:
             return
-        for cache in (self._recognized, self._prints, self._keys):
+        for cache in (self._recognized, self._partial, self._prints, self._keys):
             for note in [note for note in cache if note.id in ids]:
                 del cache[note]
         for key in [key for key in self._bags if key[0] in ids]:

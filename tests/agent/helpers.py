@@ -229,6 +229,20 @@ def holding(
     return found
 
 
+SERVICES = (
+    "gateway auth search billing storage metrics alerts queue worker "
+    "catalog profiles reports archive images exports mailer scheduler notifications"
+).split()
+
+
+def service_notes(service, index):
+    return [
+        {"text": f"{service} listens on port {8000 + index} in staging."},
+        {"text": f"Canary {service} in one region first.", "kind": "decision"},
+        {"text": f"Check {service} latency after rollout.", "kind": "todo"},
+    ]
+
+
 def fail_receipt(receipt):
     raise StorageError("receipt unavailable")
 

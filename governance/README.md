@@ -674,6 +674,8 @@ A High item read into the model raises a read alert; the class's `alert` decides
 
 KITE appends receipts to `<memory>.kite/receipts.jsonl` under the log's lock and flushes them before returning. When a note write is known to have committed before a receipt failure, KITE reports that the memory changed. An interruption can leave an attachment change pending. Run `kite memory attached` to finish recovery before retrying. For `agents.sqlite3`, the sidecar uses the XML alias, so the log is `agents.xml.kite/receipts.jsonl`. Access requests leave a receipt even if no notes are released. Attach and detach receipts record the name in `attached`, the project id and the operation id.
 
+If a read stops while the receipt log lock is busy, KITE saves its receipt in `receipts.stopped/` beside the log. Readers include it there until the next writer appends it to the log.
+
 Receipts record the time, agent, operation, project id, `crossing: true` for all-project reads, disclosed ids with actions and rule ids, forgotten ids and counts by decision and rule. They omit text, queries, access reasons, sources, topics, project names, hosts and paths. `kite receipts` skips and reports an incomplete final line.
 
 Grant and revocation receipts identify the grantee (`agent`), project id (`project`), class names (`classes`), grant id (`grant`) and decision source (`how`). Terminal changes use `cli`. An individual disclosure under `kite.read.granted` records the grant id. Count and vocabulary queries record rule totals without grant ids. Importing a receipt never grants access. Prompt decisions use `ask` for six months and `once` for **Allow for this session**. Only lasting grants appear in the SQLite grants table.

@@ -865,7 +865,7 @@ def _receipt_row(record: dict) -> tuple[str, str, str, str, str]:
     """One receipt as a table row; keys an older receipt lacks count as absent."""
     actions = Counter(note.get("action", "") for note in record.get("notes", []))
     done = [f"{count} {DONE.get(action, action)}" for action, count in actions.items()]
-    for key in ("withheld", "refused", "expired"):
+    for key in ("withheld", "refused", "expired", "stopped"):
         if record.get(key):
             done.append(f"{record[key]} {key}")
     if record.get("op") == "prune":

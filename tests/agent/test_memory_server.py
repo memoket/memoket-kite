@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from threading import Event
 
 import pytest
 
@@ -17,7 +19,13 @@ from memoket_kite.agent.operations.recall import PAYLOAD_LIMIT
 from memoket_kite.cli import main
 from memoket_kite.governance.conformance import generated_key
 
-from .helpers import HOLD_QUOTES, answer_with, assert_absent_from_files, secret_refusal
+from .helpers import (
+    HOLD_QUOTES,
+    answer_with,
+    assert_absent_from_files,
+    read_receipts,
+    secret_refusal,
+)
 from .helpers import anyio_backend as anyio_backend
 
 pytest.importorskip("mcp")
@@ -293,6 +301,45 @@ async def test_a_running_server_applies_policy_changes_and_reports_errors(client
     recalled = await client.call_tool("recall", {"query": "beacon"})
     assert recalled.is_error and POLICY_BROKEN in recalled.content[0].text
     assert _json(await client.call_tool("overview", {}))["policy"]["errors"] >= 1
+
+
+async def test_server_queue_counts_against_read_deadline(open_as, monkeypatch):
+    reader = open_as()
+    reader.query_seconds = 0.1
+    started, release = Event(), Event()
+    request = reader.access_request
+
+    def paused(*args, **kwargs):
+        started.set()
+        assert release.wait(5)
+        return request(*args, **kwargs)
+
+    monkeypatch.setattr(reader, "access_request", paused)
+    monkeypatch.setattr("memoket_kite.agent.mcp.LOCK_SECONDS", 0.1)
+    access = {"ids": ["unknown"], "reason": "Check the build."}
+    async with Client(create_server(reader)) as connection:
+        first = asyncio.create_task(connection.call_tool("request_access", access))
+        try:
+            assert await asyncio.to_thread(started.wait, 2)
+            notes = [{"text": "Beacon uses port 7070."}]
+            write = asyncio.create_task(connection.call_tool("remember", {"notes": notes}))
+            args = {"plan": {"select": "count", "all_projects": True}}
+            result = await asyncio.wait_for(connection.call_tool("query", args), timeout=1)
+            assert not first.done()
+            assert result.is_error and "KITE stopped this query" in result.content[0].text
+            (event,) = read_receipts(reader)
+            assert event["op"] == "query" and event["crossing"] and event["stopped"] == 1
+            assert not event["notes"] and not event["rules"]
+            refused = await asyncio.wait_for(connection.call_tool("request_access", access), 1)
+            assert not first.done()
+            assert refused.is_error and "busy" in refused.content[0].text
+            assert read_receipts(reader)[-1]["refused"] == 1
+            assert not write.done()
+        finally:
+            release.set()
+        assert not (await first).is_error
+        assert _json(await write)["stored"]
+        assert not (await connection.call_tool("query", args)).is_error
 
 
 async def test_every_tool_refuses_a_damaged_file_and_names_the_repair(client, memory_file):

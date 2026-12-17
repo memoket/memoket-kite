@@ -6,8 +6,9 @@ import json
 import os
 import subprocess
 import sys
+from contextlib import contextmanager
 from pathlib import Path
-from threading import Barrier
+from threading import Barrier, Event, current_thread
 from unittest.mock import Mock
 
 import pytest
@@ -31,6 +32,7 @@ from memoket_kite.governance.conformance import KEY_FORMATS, generated_key
 from memoket_kite.mcp.server import create_server, main
 
 pytest.importorskip("mcp")
+import anyio  # noqa: E402
 from mcp import Client  # noqa: E402
 from mcp.client.stdio import StdioServerParameters  # noqa: E402
 
@@ -72,7 +74,7 @@ def fact():
 
 
 @pytest.fixture
-def configured(monkeypatch, memory_path, fact):
+def configured(monkeypatch, memory_path, fact, request):
     memory = Mock(spec=Memory, governed=False)
     memory.remember.return_value = [fact]
     memory.recall.return_value = [fact]
@@ -85,7 +87,7 @@ def configured(monkeypatch, memory_path, fact):
     )
     load = Mock(return_value=memory)
     monkeypatch.setattr(Memory, "load", load)
-    server = create_server(memory_path)
+    server = create_server(memory_path, **getattr(request, "param", {}))
     load.assert_called_once_with(memory_path.resolve())
     return server, memory
 
@@ -837,6 +839,108 @@ async def test_public_errors_become_mcp_tool_errors(configured, error, tool, met
     assert f"{error.__name__}: original failure detail" in result.content[0].text
 
 
+@contextmanager
+def _blocked_worker(operation):
+    loop = asyncio.get_running_loop()
+    started = loop.create_future()
+    release = Event()
+
+    def slow(*args, **kwargs):
+        loop.call_soon_threadsafe(started.set_result, current_thread())
+        assert release.wait(5)
+        return operation.return_value
+
+    operation.side_effect = slow
+    try:
+        yield started
+    finally:
+        operation.side_effect = None
+        release.set()
+
+
+@pytest.mark.parametrize("configured", [{"timeout": 0.2}], indirect=True)
+@pytest.mark.parametrize(
+    "tool, field, method",
+    [("kite_recall", "query", "recall"), ("kite_answer", "question", "answer_with_evidence")],
+)
+async def test_timed_out_worker_rejects_reads_and_queues_writes_until_it_finishes(
+    configured, tool, field, method
+):
+    server, memory = configured
+    operation = getattr(memory, method)
+    async with Client(server, raise_exceptions=True) as client:
+        with _blocked_worker(operation) as started:
+            stopped = await client.call_tool(tool, {field: QUESTION})
+            assert stopped.is_error
+            assert "KITE stopped waiting after 0.2 seconds" in stopped.content[0].text
+            worker = started.result()
+            assert worker.daemon and worker.is_alive()
+            for name, argument in [("kite_recall", "query"), ("kite_answer", "question")]:
+                busy = await client.call_tool(name, {argument: QUESTION})
+                assert busy.is_error
+                assert "an earlier query is still running" in busy.content[0].text
+            assert len(memory.method_calls) == 1
+            args = {"messages": [{"role": "Alice", "content": "Good morning"}]}
+            write = asyncio.create_task(client.call_tool("kite_remember", args))
+            done, _ = await asyncio.wait([write], timeout=0.3)
+            assert not done
+            memory.remember.assert_not_called()
+        await asyncio.to_thread(worker.join, 2)
+        assert not worker.is_alive()
+        assert not (await write).is_error
+        memory.remember.assert_called_once()
+        assert "recall and answer" in stopped.content[0].text
+        assert "writes wait" in stopped.content[0].text
+        recovered = await client.call_tool(tool, {field: QUESTION})
+        assert not recovered.is_error
+        assert operation.call_count == 2
+
+
+@pytest.mark.parametrize("configured", [{"timeout": 0.2}], indirect=True)
+async def test_recall_starts_and_times_out_even_when_worker_pool_is_full(configured, monkeypatch):
+    server, memory = configured
+    pool = anyio.to_thread.current_default_thread_limiter()
+    monkeypatch.setattr(pool, "total_tokens", 1)
+    async with Client(server, raise_exceptions=True) as client:
+        async with pool:
+            with _blocked_worker(memory.recall) as started:
+                read = asyncio.create_task(client.call_tool("kite_recall", {"query": QUESTION}))
+                done, _ = await asyncio.wait([read], timeout=1)
+                assert started.done()
+        stopped = await read
+        assert done and stopped.is_error and "stopped waiting" in stopped.content[0].text
+
+
+@pytest.mark.parametrize("configured", [{"timeout": 0.2}], indirect=True)
+@pytest.mark.parametrize("blocked", ["recall", "remember"])
+async def test_queued_writes_leave_reads_responsive(configured, blocked, monkeypatch):
+    server, memory = configured
+    pool = anyio.to_thread.current_default_thread_limiter()
+    monkeypatch.setattr(pool, "total_tokens", 2)
+    async with Client(server, raise_exceptions=True) as client:
+        with _blocked_worker(getattr(memory, blocked)) as started:
+            if blocked == "recall":
+                stopped = await client.call_tool("kite_recall", {"query": QUESTION})
+                assert stopped.is_error and "stopped waiting" in stopped.content[0].text
+            args = {"messages": [{"role": "Sam", "content": "Lunch at noon"}]}
+            writes = [
+                asyncio.create_task(client.call_tool("kite_remember", args)) for _ in range(3)
+            ]
+            await anyio.wait_all_tasks_blocked()
+            await asyncio.wait_for(started, timeout=2)
+            retry = asyncio.create_task(client.call_tool("kite_answer", {"question": QUESTION}))
+            done, _ = await asyncio.wait([retry], timeout=1)
+            assert memory.remember.call_count == int(blocked == "remember")
+        assert all(not result.is_error for result in await asyncio.gather(*writes))
+        result = await retry
+        expected = "still running" if blocked == "recall" else "stopped waiting"
+        assert done and result.is_error and expected in result.content[0].text
+        assert memory.remember.call_count == len(writes)
+        if blocked == "recall":
+            memory.answer_with_evidence.assert_not_called()
+            assert not (await client.call_tool("kite_recall", {"query": QUESTION})).is_error
+
+
 @pytest.mark.parametrize("read_only", [False, True])
 @pytest.mark.parametrize("kind", ["missing", "directory", "malformed", "unreadable"])
 def test_invalid_memory_configuration(memory_path, monkeypatch, kind, read_only):
@@ -882,13 +986,25 @@ def test_cli_configuration_errors_go_only_to_stderr(tmp_path, capsys):
     assert "could not configure memory" in output.err
 
 
+@pytest.mark.parametrize("timeout", ["0.2", "0", "-1", "3600.1", "nan", "inf", "never"])
+def test_cli_rejects_invalid_wait_limits(memory_path, capsys, timeout):
+    with pytest.raises(SystemExit) as stopped:
+        main(["--memory", str(memory_path), "--timeout", timeout, "--check"])
+    assert stopped.value.code == 2
+    assert "--timeout" in capsys.readouterr().err
+
+
 @pytest.mark.parametrize("read_only", [False, True])
-def test_cli_runs_only_stdio(memory_path, monkeypatch, read_only):
+@pytest.mark.parametrize("timeout", [None, 1, 1.5, 3600])
+def test_cli_runs_only_stdio(memory_path, monkeypatch, read_only, timeout):
     server = Mock()
     factory = Mock(return_value=server)
     monkeypatch.setattr("memoket_kite.mcp.server.create_server", factory)
-    main(["--memory", str(memory_path), *(["--read-only"] if read_only else [])])
-    factory.assert_called_once_with(memory_path, read_only=read_only)
+    args = ["--memory", str(memory_path), *(["--read-only"] if read_only else [])]
+    if timeout is not None:
+        args += ["--timeout", str(timeout)]
+    main(args)
+    factory.assert_called_once_with(memory_path, read_only=read_only, timeout=timeout or 60)
     server.run.assert_called_once_with(transport="stdio")
 
 

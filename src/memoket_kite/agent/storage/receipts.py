@@ -43,7 +43,8 @@ OPS = (
 )
 ACTIONS = ("share", "summary", "store", "existing")
 _LISTS = ("forgot", "moved", "superseded", "merged", "withdrawn", "extended")
-_COUNTS = ("withheld", "refused", "expired", "pruned", "deferred")
+_READS = ("recall", "overview", "history", "review", "query")
+_COUNTS = ("stopped", "withheld", "refused", "expired", "pruned", "deferred")
 _FIELDS = {
     "at",
     "agent",
@@ -88,6 +89,7 @@ class Receipt:
     deferred: int = 0
     withheld: int = 0
     refused: int = 0
+    stopped: int = 0
     rules: Counter[str] = field(default_factory=Counter)
     classes: tuple[str, ...] = ()
     how: str | None = None
@@ -128,7 +130,7 @@ class Receipt:
         rules = dict(sorted(self.rules.items()))
         if self.rules_only:
             return record | {"notes": [], "rules": rules}
-        for key in ("moved", "superseded", "merged", "withdrawn", "extended", "expired"):
+        for key in ("moved", "superseded", "merged", "withdrawn", "extended", "expired", "stopped"):
             if value := getattr(self, key):
                 record[key] = value
         if self.op == "prune":
@@ -189,8 +191,10 @@ def _valid_fields(record: dict) -> bool:
 
 
 def _valid_operation(record: dict, op: str) -> bool:
+    if "stopped" in record and not _valid_stop(record, op):
+        return False
     if "run" in record and (
-        op not in ("prune", "attach", "detach")
+        (op not in ("prune", "attach", "detach") and not record.get("stopped"))
         or type(record["run"]) is not str
         or not re.fullmatch(r"[0-9a-f]{32}", record["run"])
     ):
@@ -221,6 +225,17 @@ def _valid_operation(record: dict, op: str) -> bool:
             and _name(record.get("project"))
         )
     return "attached" not in record
+
+
+def _valid_stop(record: dict, op: str) -> bool:
+    return (
+        op in _READS
+        and record["stopped"] == 1
+        and not record.get("notes")
+        and not record.get("rules")
+        and not any(record.get(key) for key in _LISTS)
+        and not any(record.get(key) for key in _COUNTS if key != "stopped")
+    )
 
 
 def valid_grant(
@@ -317,7 +332,7 @@ def coverage(records: Iterable[object], *, used: dict[str, str] | None = None) -
             oldest = None
             continue
         at = record["at"]
-        if record["op"] in ("recall", "history", "query"):
+        if not record.get("stopped") and record["op"] in ("recall", "history", "query"):
             # An anonymous disclosure counts in the CLI totals but cannot prove inactivity.
             anonymous = False
             for row in record.get("notes", ()):

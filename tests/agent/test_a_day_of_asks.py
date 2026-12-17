@@ -12,27 +12,15 @@ from memoket_kite.agent.access import grants
 from memoket_kite.agent.hosts.project import Project
 from memoket_kite.agent.mcp import create_server
 
+from .helpers import SERVICES, service_notes, write_book
 from .helpers import anyio_backend as anyio_backend
-from .helpers import write_book
 
 sdk = pytest.importorskip("mcp")
 Client, types = sdk.Client, sdk.types
 
 pytestmark = pytest.mark.anyio
 AGENTS = ("codex", "claude-code")
-SERVICES = (
-    "gateway auth search billing storage metrics alerts queue worker "
-    "catalog profiles reports archive images exports mailer scheduler notifications"
-).split()
 RULE = {"once": "kite.read.once", "always": "kite.read.granted"}
-
-
-def _service_notes(service, index):
-    return [
-        {"text": f"{service} listens on port {8000 + index} in staging."},
-        {"text": f"Canary {service} in one region first.", "kind": "decision"},
-        {"text": f"Check {service} latency after rollout.", "kind": "todo"},
-    ]
 
 
 def _save(owner, private, text, marker, kind="fact"):
@@ -133,7 +121,7 @@ async def test_only_tasks_that_need_held_notes_prompt_for_access(open_as, mode, 
     codex, claude = [Session(open_as(agent), mode, private) for agent in AGENTS]
     async with codex.client, claude.client:
         for i, service in enumerate(SERVICES):
-            notes = _service_notes(service, i)
+            notes = service_notes(service, i)
             saved = await (codex, claude)[i % 2].call("remember", notes=notes)
             assert len(saved["stored"]) == 3
 
@@ -297,7 +285,7 @@ def _seed_projects(open_as, tmp_path, mode, names, notes, project_of):
             needed.extend(SERVICES)
         services[name] = list(dict.fromkeys(needed))[:18]
         for i, service in enumerate(services[name]):
-            drafts = _service_notes(f"{name} {service}", i)
+            drafts = service_notes(f"{name} {service}", i)
             saved = owner.remember([NoteInput(**draft) for draft in drafts])
             assert len(saved["stored"]) == 3
         for group in local:

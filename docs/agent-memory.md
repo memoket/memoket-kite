@@ -426,6 +426,18 @@ stored. Use `supersedes` when a decision changes. Both `replaces` and
 `forget` reach the bound project and `everywhere` notes, within the limits
 in [Forget and replace](#forget-and-replace).
 
+For a short agent update without a duplicate or a close match,
+`may_supersede` lists up to three earlier ids. Only current drafts without
+replacement or revision links qualify. Terminal writes and keychain
+offers receive no resend suggestions. For example, “Standup moved to Friday” can
+point to “Standup is on Monday.” KITE looks for an update cue and a match
+shared by at most three current, readable agent notes in the same project
+and scope. A match can be a word stem, a pair of adjacent Han characters
+or a run of at least two digits. The limit is 12 words or 40 CJK characters.
+KITE excludes read-only notes and notes readable only with session approval.
+Check the suggestion first. To link an earlier note while the update is current,
+resend the same draft with the earlier id in `supersedes`.
+
 The writer must be able to remove every replacement target. An id retried
 in the same batch is unavailable. KITE lists unavailable ids under `not_found`
 and refuses that draft under `kite.write.replaces` with field `replaces`.
@@ -536,6 +548,19 @@ counts all visible matches before the row limit. Only rows within that
 limit skipped for lack of space are counted under `omitted`. Vocabulary
 lists have a separate cap of 200 values. Their `omitted` count includes
 values excluded by the length, count or byte limits.
+
+### Read time limits
+
+Local reads through `overview`, `recall`, `history`, `review` and `query`
+share a 10-second deadline across the server queue, lock waits and query
+work. A file load or a single search
+can finish before the next check. If time runs out, KITE returns an error,
+records `stopped: 1` without any results and keeps completed classifications
+in memory. Try a narrower search or a shorter pattern. Writes and access
+requests have no query deadline. Writers wait for file locks until they
+are released. If the receipt lock is busy when time runs out on a read,
+KITE saves the stopped receipt in `receipts.stopped/` beside the log.
+Receipt readers include it there until the next writer appends it to the log.
 
 ## Check or change the policy
 
@@ -815,7 +840,9 @@ interval. KITE requires continuous receipt history for the full interval.
 After a missing log, a damaged receipt or an incomplete line, KITE counts
 known reads but waits for a full interval of intact records before calling a
 note unused. Opening overview or review does not count as a read. Unused
-notes remain available.
+notes remain available. In `kite memory review --json`, `usage_since` is
+the start of the continuous history used for that review, or `null` if
+there was none. The review's own receipt counts toward later reviews.
 
 | Command | Use |
 | --- | --- |

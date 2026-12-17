@@ -298,9 +298,16 @@ message, including provider, query, configuration, and storage errors.
 serializes `Answer.evidence`. Evidence lists the facts the reader saw. Citations
 can also refer to raw lines or instances outside that list. See [the public API](api.md).
 
-## Concurrent access
+## Concurrent access and query timeouts
 
-Each server process loads one memory file at startup and handles tool calls
-one at a time. Writes lock the file, so several servers can write to it, and
-each server reloads the file after its own writes. Stop the server before
+`kite-mcp` waits up to 60 seconds for `kite_recall` or `kite_answer`, including
+provider calls. Set `--timeout SECONDS` to a value from 1 to 3600 to change
+the wait. If the wait expires, the query continues in the background and the
+server returns an error.
+
+Each server process loads one memory file at startup and serializes access
+to its `Memory` instance. While one read is waiting or running, a second
+recall or answer call gets a busy error immediately. Writes queue and have
+no time limit. A file lock coordinates writes across server processes.
+Each server reloads the file after its own writes. Stop the server before
 editing the file externally, then restart it to load the changes.

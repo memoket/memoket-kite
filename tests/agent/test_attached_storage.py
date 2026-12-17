@@ -9,6 +9,7 @@ import pytest
 
 from memoket_kite import StorageError, _platform, storage
 from memoket_kite.agent import PERSON, NoteError, attached
+from memoket_kite.agent.notes import Deadline, QueryTimeout
 from memoket_kite.agent.storage import receipt_log, receipts
 from memoket_kite.core.vocab import Vocab
 from tests.fake_windows import windows_environment
@@ -302,6 +303,45 @@ def test_interrupted_receipt_rotation_preserves_attachment_and_allows_retry(meet
     owner.detach("team")
     assert receipt_ops(owner) == ["attach", "detach"]
     assert receipts.usage(read_receipts(owner))[1] == receipts.usage(before)[1]
+
+
+@pytest.mark.parametrize("limit", [16, 1])
+@pytest.mark.parametrize("crossing", [False, True])
+def test_timeout_keeps_completed_parses_until_a_full_refresh(
+    meeting, open_as, monkeypatch, limit, crossing, other
+):
+    owner, path, _ = meeting
+    for i in range(16):
+        book = write_book(
+            path.with_name(f"book{i}.xml"), '<fact id="1">Noon.</fact>', session=f"s{i}"
+        )
+        owner.attach(book, None, lambda _: None)
+    reader = open_as(project=other) if crossing else open_as()
+    plan = {"select": "count", "all_projects": crossing}
+    original = attached.Store.load
+    loads = []
+
+    def load(files):
+        store, vocab = original(files)
+        loads.extend(store.units)
+        return store, vocab
+
+    def timer(seconds):
+        return Deadline(seconds, lambda: 0.7 * len(loads))
+
+    monkeypatch.setattr(attached, "MAX_ATTACHED_NOTES", limit)
+    monkeypatch.setattr(attached.Store, "load", load)
+    monkeypatch.setattr("memoket_kite.agent.memory.Deadline", timer)
+    with pytest.raises(QueryTimeout):
+        reader.query(plan)
+    assert not reader._attached.statuses(reader.project)["attached"]
+    if crossing:
+        assert not reader.overview()["notes"]
+    assert reader.query(plan)["count"] == limit
+    assert loads == [f"s{i}" for i in range(16)]
+    monkeypatch.setattr(attached, "MAX_ATTACHED_NOTES", 16)
+    reader.query_seconds = 12
+    assert reader.query(plan)["count"] == 16
 
 
 @pytest.mark.parametrize("commit", [False, True])
