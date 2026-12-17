@@ -19,6 +19,11 @@ _SPACE_SET = (
 SPACE_SET = frozenset(_SPACE_SET)
 
 
+def utf16_length(text: str) -> int:
+    """Count UTF-16 units to match JavaScript field limits."""
+    return len(text.encode("utf-16-le", "surrogatepass")) // 2
+
+
 def utf16_view(text: str) -> str:
     """Represent every UTF-16 unit as one Python character so regexes and slices count units."""
     if text.isascii() or max(text) <= "\uffff":

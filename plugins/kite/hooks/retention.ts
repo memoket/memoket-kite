@@ -1,12 +1,10 @@
-// Keeps the Console's files to what the 30-day view still uses: after a
-// completed full scan, at most once a day, index entries the scan did not use
-// are removed, and so are the session journals earlier versions wrote, which
-// nothing reads. The host's file API cannot delete, so this runs `/bin/rm` on
-// paths checked to resolve inside the Console's own folders.
+// The host file API lacks deletion. Only checked Console paths reach the system.
 
 import type { EngineInterface, FsEntry } from 'claude-code'
 
-import { isMissing, kiteDir } from './store'
+import { isWindowsPath } from './paths'
+import { isMissing, kiteDir, windowsHost } from './store'
+import { removeWindows } from './windows-cleanup'
 
 const DAY_MS = 24 * 60 * 60 * 1000
 type Folder = 'sessions' | 'index'
@@ -20,9 +18,10 @@ const REMOVE_BATCH = 100
 const INDEX_NAME = /^[0-9a-f]{40}\.json$/
 const JOURNAL_NAME = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,128}\.jsonl$/
 
-/** Removes files with the system's `rm`, in batches; `--` keeps a name from reading as an option. */
-export function removeWith($: Pick<EngineInterface, 'process'>): Remove {
+export function removeWith($: Pick<EngineInterface, 'process' | 'env' | 'session'>): Remove {
   return async paths => {
+    if (!paths.length) return
+    if (await windowsHost($) || isWindowsPath(paths[0]!)) return removeWindows($, paths)
     for (let at = 0; at < paths.length; at += REMOVE_BATCH) {
       const ran = await $.process.run(['/bin/rm', '-f', '--', ...paths.slice(at, at + REMOVE_BATCH)], { timeoutMs: 10_000 })
       if (ran.exitCode !== 0) throw new Error('rm failed')

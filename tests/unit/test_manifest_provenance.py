@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import hashlib
 import json
-import subprocess
+import os
 
 import pytest
 
 from benchmarks.common import manifest
+from tests.git_helpers import init_test_repo
 
 #: The conftest stubs this so an unrelated test cannot fail on a stray scratch
 #: file. These tests are about the reader itself, so they put it back.
@@ -21,12 +22,7 @@ def tree(tmp_path, monkeypatch):
     repo = tmp_path / "tree"
     repo.mkdir()
 
-    def git(*args):
-        subprocess.run(("git", *args), cwd=repo, check=True, capture_output=True)
-
-    git("init", "-q")
-    git("config", "user.email", "provenance@example.invalid")
-    git("config", "user.name", "provenance")
+    git = init_test_repo(repo)
     (repo / ".gitignore").write_text("ignored/\n")
     (repo / "tracked.txt").write_text("one\n")
     git("add", ".gitignore", "tracked.txt")
@@ -63,6 +59,7 @@ def test_a_tracked_edit_is_stored_as_the_patch_that_rebuilds_it(tree, tmp_path):
     assert "tracked.txt" in stored and stored.endswith("\n")
 
 
+@pytest.mark.skipif(os.name == "nt", reason="the benchmark hashes LF and writes native newlines")
 def test_the_recorded_diff_digest_covers_the_stored_diff_file(tree, tmp_path):
     (tree / "tracked.txt").write_text("changed\n")
     result_dir, recorded = _write(tmp_path)

@@ -18,6 +18,52 @@ svg { display: block; max-width: 100%; flex-shrink: 0; }
 #startup, .waiting { margin-inline: 24px; }
 </style></head><body><main aria-label="KITE Memory Console"><p id="startup" class="status" role="status">Connecting to this thread…</p></main>
 <script>(() => {
+  // ../kite/hooks/paths.ts
+  var WINDOWS_ROOT = /^(?:[A-Za-z]:[\\/]|[\\/]{2}[^\\/]+[\\/][^\\/]+)/;
+  function isWindowsPath(path) {
+    return WINDOWS_ROOT.test(path);
+  }
+  function isAbsolutePath(path) {
+    return path.startsWith("/") || isWindowsPath(path);
+  }
+  function normalizePath(p, windows = true) {
+    const volume = windows ? WINDOWS_ROOT.exec(p)?.[0] : void 0;
+    const root = volume ? volume.replace(/\\/g, "/") : p.startsWith("/") ? "/" : "";
+    if (volume) p = p.slice(volume.length).replace(/\\/g, "/");
+    const parts = [];
+    for (const seg of p.split("/")) {
+      if (seg === "" || seg === ".") continue;
+      if (seg === "..") {
+        if (parts.length > 0) parts.pop();
+        continue;
+      }
+      parts.push(seg);
+    }
+    if (root && !root.endsWith("/") && parts.length) return root + "/" + parts.join("/");
+    return root + parts.join("/") || ".";
+  }
+  function displayPath(abs, home) {
+    if (!home || home === "/") return abs;
+    if (isWindowsPath(home)) {
+      home = normalizePath(home).replace(/\/$/, "");
+      abs = normalizePath(abs);
+      if (isUnder(abs, home)) return "~" + abs.slice(home.length);
+    }
+    if (abs === home) return "~";
+    if (abs.startsWith(home + "/")) return "~" + abs.slice(home.length);
+    return abs;
+  }
+  function isUnder(p, dir) {
+    if (!dir) return false;
+    if (isWindowsPath(dir)) {
+      if (!isWindowsPath(p)) return false;
+      p = normalizePath(p).toLowerCase();
+      dir = normalizePath(dir).toLowerCase();
+    }
+    if (dir === "/") return p.startsWith("/");
+    return p === dir || p.startsWith(dir.endsWith("/") ? dir : dir + "/");
+  }
+
   // ../kite/hooks/model.ts
   function isHeldNote(item) {
     return item.source === "shared" && item.depth === "subject";
@@ -3251,8 +3297,8 @@ svg { display: block; max-width: 100%; flex-shrink: 0; }
   var NO_KEY_VALUE = "No key value came back";
   function fileOrigin(item, home, instructions = false, rules2 = RULES) {
     if (instructions) return { label: "your instructions" };
-    const prefix = (home ?? "").replace(/\/+$/, "") + "/";
-    const relative = prefix !== "/" && item.ref?.startsWith(prefix) ? item.ref.slice(prefix.length).split("/") : [];
+    const path = item.ref && isAbsolutePath(item.ref) ? displayPath(item.ref, (home ?? "").replace(/\/+$/, "")) : "";
+    const relative = path.startsWith("~/") ? path.slice(2).split("/") : [];
     if (item.source === "memory") {
       const agents = { ".claude": "by Claude", ".codex": "by Codex", ".gemini": "by Gemini" };
       return { label: agents[relative[0] ?? ""] ?? "agent memory" };
@@ -3346,7 +3392,7 @@ svg { display: block; max-width: 100%; flex-shrink: 0; }
     const loaded = item.loadedAtStart || item.connector === "Context";
     const how = provenanceWords({ loadedAtStart: loaded, importedFrom: item.importedFrom });
     if (item.kind === "key") return [item.origin?.label, ...how].filter(Boolean).join(", ") || void 0;
-    if (loaded || item.ref?.startsWith("/") && item.pointer === void 0 && !item.tool?.startsWith("mcp__")) {
+    if (loaded || item.ref && isAbsolutePath(item.ref) && item.pointer === void 0 && !item.tool?.startsWith("mcp__")) {
       const origin = item.origin ?? fileOrigin(item, home);
       return [origin.label, origin.folder, ...how].filter(Boolean).join(", ");
     }

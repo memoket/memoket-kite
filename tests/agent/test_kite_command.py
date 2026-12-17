@@ -10,22 +10,7 @@ import xml.etree.ElementTree as ET
 import pytest
 
 from memoket_kite.agent import NoteInput
-from memoket_kite.cli import main
 from memoket_kite.governance.conformance import generated_key
-
-
-@pytest.fixture
-def kite(home, demo, capsys, monkeypatch):
-    monkeypatch.chdir(demo.root)
-
-    def run(*arguments: str, stdin: str | None = None):
-        if stdin is not None:
-            monkeypatch.setattr("sys.stdin", io.StringIO(stdin))
-        code = main(list(arguments))
-        captured = capsys.readouterr()
-        return code, captured.out, captured.err
-
-    return run
 
 
 def test_remember_reads_stdin_and_treats_a_blank_source_as_absent(kite):
@@ -78,9 +63,9 @@ def test_piped_reads_share_quotes_unless_an_override_holds_them(kite, write_poli
     assert [r["agent"] for r in records] == ["user", "user"]
 
 
-def test_remember_without_a_speaker_keeps_the_persons_own_words(kite, home):
+def test_remember_defaults_to_the_person_as_speaker(kite, exported_xml):
     kite("remember", "The lantern demo runs from main.")
-    (fact,) = ET.parse(home / "memory" / "agents.xml").getroot().iter("fact")
+    (fact,) = ET.parse(exported_xml()).getroot().iter("fact")
     assert (fact.get("speaker"), fact.get("origin")) == ("user", "user")
     _, out, _ = kite("recall", "lantern demo", "--json")
     (note,) = json.loads(out)["notes"]
@@ -88,12 +73,12 @@ def test_remember_without_a_speaker_keeps_the_persons_own_words(kite, home):
     assert "someone else's words" not in kite("recall", "lantern demo")[1]
 
 
-def test_remember_refuses_a_speaker_other_than_self_or_other(kite, home, capsys):
+def test_remember_rejects_invalid_speaker(kite, memory_file, capsys):
     with pytest.raises(SystemExit) as stopped:
         kite("remember", "The lantern demo runs from main.", "--speaker", "user")
     assert stopped.value.code == 2
     assert "invalid choice: 'user'" in capsys.readouterr().err
-    assert not (home / "memory" / "agents.xml").exists()
+    assert not memory_file.exists()
 
 
 def test_a_relative_kite_home_is_refused_before_anything_runs(kite, monkeypatch):
@@ -134,12 +119,12 @@ def test_recall_overview_forget_and_receipts_read_like_a_log(kite):
     assert [json.loads(line)["op"] for line in out.splitlines()] == ["forget", "forget"]
 
 
-def test_receipts_read_as_a_short_table_including_older_ones(kite, home, demo):
+def test_receipt_table_includes_archived_entries(kite, open_as, demo):
     assert kite("receipts")[:2] == (0, "no receipts yet\n")
     _, out, _ = kite("remember", "Beacon uses port 7070.")
     note_id = out.split()[1]
     kite("recall", "beacon", "--all-projects")
-    receipts = home / "memory" / "agents.xml.kite" / "receipts.jsonl"
+    receipts = open_as().receipts_path
     older = {"at": "2026-12-05T08:30:00Z", "agent": "codex", "op": "recall", "project": None}
     with receipts.open("a", encoding="utf-8") as handle:
         handle.write(json.dumps(older | {"notes": [], "withheld": 2}) + "\n")
@@ -165,15 +150,26 @@ def test_receipts_of_one_project_are_shown_with_project(kite, demo, other):
     assert [json.loads(line)["project"] for line in out.splitlines()] == [demo.id, other.id]
 
 
-def test_receipts_skip_an_incomplete_last_line_and_say_so(kite, home):
+def test_receipts_warn_on_partial_last_line(kite, open_as):
     kite("remember", "Beacon uses port 7070.")
-    receipts = home / "memory" / "agents.xml.kite" / "receipts.jsonl"
+    receipts = open_as().receipts_path
     with receipts.open("ab") as handle:
         handle.write(b'{"at":"2026-12-05T09:00:00Z","agent":"co')
     code, out, err = kite("receipts", "--json")
     assert code == 0
     assert [json.loads(line)["op"] for line in out.splitlines()] == ["remember"]
     assert "skipped the last line of the receipts, which is incomplete" in err
+
+
+@pytest.mark.parametrize("handoff", [False, True])
+def test_receipt_commands_report_invalid_json(kite, open_as, home, handoff):
+    kite("remember", "Beacon ships on Thursdays.")
+    log = home / "handoffs.jsonl" if handoff else open_as().receipts_path
+    log.write_bytes(b"broken\n")
+    command = ["handoff", "receipts"] if handoff else ["receipts"]
+    code, out, err = kite(*command, "--json")
+    message = "KITE could not use its folder" if handoff else f"line 1 of {log} is not a receipt"
+    assert code == 1 and not out and message in err
 
 
 def test_recall_says_when_nothing_matches(kite):
@@ -184,7 +180,7 @@ def test_piped_reads_distinguish_held_notes_and_omitted_matches(kite, monkeypatc
     kite("remember", "The clinic moved to Friday.")
     for command in (("recall", "health"), ("overview",)):
         assert "held health" in kite(*command)[1]
-    monkeypatch.setattr("memoket_kite.agent.memory.PAYLOAD_LIMIT", 256)
+    monkeypatch.setattr("memoket_kite.agent.operations.recall.PAYLOAD_LIMIT", 256)
     for command in (("recall", "health"), ("overview",)):
         output = kite(*command)[1]
         assert "omitted 1 due to the response size limit" in output
@@ -315,6 +311,60 @@ def test_memory_check_prints_sizes_and_exits_zero_when_healthy(kite):
     kite("remember", "Beacon uses port 7070.")
     code, out, err = kite("memory", "check")
     assert code == 0 and "1 notes in 1 projects" in out and "no problems found" in out
+
+
+def test_cli_supersede_history_and_chain_forget(kite, other):
+    old = kite("remember", "Ship on Friday.")[1].split()[1]
+    code, out, _ = kite("remember", "Ship on Sunday.", "--supersedes", old)
+    new = out.split()[1]
+    assert code == 0 and f"superseded {old}" in out
+    assert "Friday" not in kite("overview")[1]
+    assert f"superseded by {new} (user at " in kite("history", old)[1]
+    assert kite("history", old, "--project", str(other.root))[0] == 1
+    code, out, _ = kite("history", new, "--project", str(other.root), "--all-projects", "--json")
+    assert code == 0 and [row["id"] for row in json.loads(out)["notes"]] == [old, new]
+    assert kite("remember", "Ship on Tuesday.", "--supersedes", old)[0] == 1
+    assert kite("forget", new, "--chain")[0] == 0
+    assert kite("history", old)[0] == kite("history", new)[0] == 1
+
+
+def test_cli_reports_and_extends_expiry(kite):
+    code, _, err = kite("remember", "Rotate the lamp.", "--valid-until", "2001-02-29")
+    assert code == 1 and "end date" in err
+    _, out, _ = kite("remember", "Rotate the lamp.", "--valid-until", "2000-02-29")
+    note_id = out.split()[1]
+    for command in (("overview",), ("recall", "lamp")):
+        code, out, _ = kite(*command)
+        assert code == 0 and "expired: 1" in out and note_id not in out
+    code, out, _ = kite("memory", "check")
+    assert code == 0 and f"expired: {note_id}" in out
+    assert kite("memory", "extend", note_id, "--valid-until", "2099-12-31")[0] == 0
+    assert "valid through 2099-12-31 UTC" in kite("recall", "lamp")[1]
+    assert "1 extended" in kite("receipts")[1]
+
+
+def test_cli_lists_sources_and_forgets_merged_note(kite, open_as):
+    from memoket_kite.agent import NoteInput
+
+    for agent in ("codex", "cursor"):
+        open_as(agent).remember([NoteInput("Rotate the lamp.", source=f"file:{agent}")])
+    code, out, _ = kite("recall", "lamp")
+    assert code == 0 and out.count("Rotate the lamp.") == 1
+    assert "file:codex" in out and "also by cursor" in out and "file:cursor" in out
+    assert kite("forget", out.split()[0])[0] == 0
+    assert kite("recall", "lamp")[1] == "no matching notes\n"
+
+
+def test_scheduled_prune_skips_early_run(kite):
+    note_id = kite("remember", "Rotate the lamp.")[1].split()[1]
+    kite("forget", note_id)
+    run = ("memory", "prune", "--every-days", "7", "--json")
+    first = json.loads(kite(*run)[1])
+    assert not first["skipped"] and first["pruned"] == 0
+    assert json.loads(kite(*run)[1])["skipped"]
+    assert "0 pruned, 0 deferred" in kite("receipts")[1]
+    records = map(json.loads, kite("receipts", "--json")[1].splitlines())
+    assert sum(row["op"] == "prune" for row in records) == 1
 
 
 def test_memory_review_prints_the_reason_and_the_forget_command(kite):

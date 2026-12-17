@@ -6,7 +6,7 @@
           {
             "type": "command",
             "command": "node \"${PLUGIN_ROOT}/dist/hook.mjs\"",
-            "commandWindows": "node \"%PLUGIN_ROOT%/dist/hook.mjs\"",
+            "commandWindows": "node -e \"import(require('node:url').pathToFileURL(process.env.PLUGIN_ROOT+'/dist/hook.mjs').href)\"",
             "async": true
           }
         ]
@@ -18,7 +18,7 @@
           {
             "type": "command",
             "command": "node \"${PLUGIN_ROOT}/dist/hook.mjs\"",
-            "commandWindows": "node \"%PLUGIN_ROOT%/dist/hook.mjs\"",
+            "commandWindows": "node -e \"import(require('node:url').pathToFileURL(process.env.PLUGIN_ROOT+'/dist/hook.mjs').href)\"",
             "async": true
           }
         ]
@@ -30,7 +30,7 @@
           {
             "type": "command",
             "command": "node \"${PLUGIN_ROOT}/dist/hook.mjs\"",
-            "commandWindows": "node \"%PLUGIN_ROOT%/dist/hook.mjs\"",
+            "commandWindows": "node -e \"import(require('node:url').pathToFileURL(process.env.PLUGIN_ROOT+'/dist/hook.mjs').href)\"",
             "async": true
           }
         ]
@@ -42,7 +42,7 @@
           {
             "type": "command",
             "command": "node \"${PLUGIN_ROOT}/dist/hook.mjs\"",
-            "commandWindows": "node \"%PLUGIN_ROOT%/dist/hook.mjs\"",
+            "commandWindows": "node -e \"import(require('node:url').pathToFileURL(process.env.PLUGIN_ROOT+'/dist/hook.mjs').href)\"",
             "async": true
           }
         ]
@@ -54,7 +54,7 @@
           {
             "type": "command",
             "command": "node \"${PLUGIN_ROOT}/dist/hook.mjs\"",
-            "commandWindows": "node \"%PLUGIN_ROOT%/dist/hook.mjs\"",
+            "commandWindows": "node -e \"import(require('node:url').pathToFileURL(process.env.PLUGIN_ROOT+'/dist/hook.mjs').href)\"",
             "async": true
           }
         ]

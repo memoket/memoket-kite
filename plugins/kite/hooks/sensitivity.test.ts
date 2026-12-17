@@ -363,12 +363,18 @@ test("code suppresses only context terms outside the never tier", () => {
   expect(noteClasses('Hospital SSO uses SAML with signed assertions.', strict)).toEqual(['health'])
 })
 
-// Alternating input sizes reduces the effect of scheduling delays.
+// Alternate sizes and average sub-millisecond calls over at least one millisecond.
 function expectLinear(small: string, large: string, policy: Rules['policy'] = DEFAULT_POLICY, mode: RecognitionMode = 'note'): void {
   const elapsed = (text: string): number => {
     const started = performance.now()
-    recognize(text, policy, mode, false)
-    return performance.now() - started
+    let calls = 0
+    let duration: number
+    do {
+      recognize(text, policy, mode, false)
+      calls++
+      duration = performance.now() - started
+    } while (duration < 1)
+    return duration / calls
   }
   let short = Infinity
   let long = Infinity
@@ -547,6 +553,14 @@ test('checksums identify cards, IBANs and resident IDs while test cards stay exc
   expect(residentIds('110105194912310021')).toBe(false)
 })
 
+test('table labels and values keep internal quotes and trim only the edges', () => {
+  const digits = String(4800 + 31)
+  expect(noteSecret(`name,**cardPin**\nSam,"${digits}"`)).toBe(true)
+  expect(noteSecret(`pin ${digits}`)).toBe(true)
+  expect(noteSecret(`name,p"in\nSam,${digits}`)).toBe(false)
+  expect(noteSecret('name,pin\nSam,48"31')).toBe(false)
+})
+
 test('value patterns take linear time on 4,000-unit lines', () => {
   for (const crafted of [
     'pin '.repeat(1000), `pin:${' '.repeat(3996)}`, 'PIN is '.repeat(572), '密码'.repeat(2000), '密码是'.repeat(1334), '验证码：'.repeat(1000),
@@ -595,5 +609,9 @@ test('value patterns take linear time on 4,000-unit lines', () => {
     const line = crafted.repeat(2).slice(0, 4000)
     expect(line).toHaveLength(4000)
     expectLinear(line.slice(0, 1000), line)
+  }
+  for (const prefix of ['|a', 'name,pin\nx,1']) {
+    const row = (size: number) => prefix + '"'.repeat(size - prefix.length - 1) + 'z'
+    expectLinear(row(1000), row(4000))
   }
 })

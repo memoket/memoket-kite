@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process'
 import { readFile, stat } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
+import { isWindowsExecutable } from '../../kite/hooks/paths'
 import { isRecord } from './record'
 
 // `kite handoff to-claude` prints only these; anything else becomes the last one.
@@ -19,13 +20,18 @@ export const OPENING = 'Opening Claude Code'
 
 export type ClaudeLine = { state: 'running' | 'done' | 'error'; text: string }
 
+/** Node cannot run a Windows batch file without a shell. */
+export function runnableKite(kite: string, windows = process.platform === 'win32'): boolean {
+  return windows ? isWindowsExecutable(kite, 'native') : isAbsolute(kite)
+}
+
 /** The `kite` executable `kite setup` recorded in kite.json, when both are there. */
 async function kiteCommand(folder: string | undefined): Promise<string | undefined> {
   if (folder === undefined) return undefined
   try {
     const json: unknown = JSON.parse(await readFile(join(folder, 'kite.json'), 'utf8'))
     const kite = isRecord(json) ? json.kite : undefined
-    if (typeof kite !== 'string' || !isAbsolute(kite)) return undefined
+    if (typeof kite !== 'string' || !runnableKite(kite)) return undefined
     return (await stat(kite)).isFile() ? kite : undefined
   } catch {
     return undefined

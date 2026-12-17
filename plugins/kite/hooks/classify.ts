@@ -3,12 +3,10 @@
 
 import type { Action, Call, Category, Color, Ctx, Judgement } from './model'
 import { maskPath, parseCommand, parseUrl, urlText } from './bash'
+import { displayPath, isAbsolutePath, isUnder, isWindowsPath, resolvePath } from './paths'
 import {
-  displayPath,
   globBase,
-  isUnder,
   matchGlob,
-  resolvePath,
   RULES,
   secretDirRule,
   secretFileRule,
@@ -82,13 +80,17 @@ function decision(h: Hit, isOutbound = false): Decision {
 
 /** Home itself, or a folder above it: a repository there says nothing about one project. */
 function isHomeOrAbove(dir: string, home: string): boolean {
-  return dir === '/' || dir === home || home.startsWith(dir.endsWith('/') ? dir : dir + '/')
+  return dir === '/' || dir === home || isUnder(home, dir)
 }
 
 /** One of the person's own folders itself (`~/Documents`, `~/Desktop`): a session run there is not a project. */
 function isPersonalRoot(dir: string, home: string, rules: Rules): boolean {
   const d = dir.replace(/\/+$/, '')
-  return (rules.personalFileDirs ?? RULES.personalFileDirs).some(root => typeof root === 'string' && d === `${home.replace(/\/+$/, '')}/${root.replace(/^\/+|\/+$/g, '')}`)
+  return (rules.personalFileDirs ?? RULES.personalFileDirs).some(root => {
+    if (typeof root !== 'string') return false
+    const path = `${home.replace(/\/+$/, '')}/${root.replace(/^\/+|\/+$/g, '')}`
+    return d === path || (isWindowsPath(d) && isUnder(d, path) && isUnder(path, d))
+  })
 }
 
 function personalOrInbound(abs: string, home: string, rules: Rules): { kind: PersonalKind | 'inbound'; dir: string } | undefined {
@@ -105,7 +107,7 @@ function personalOrInbound(abs: string, home: string, rules: Rules): { kind: Per
 function safeRepoOf(ctx: Ctx, abs: string, rules: Rules = RULES): string | undefined {
   try {
     const r = typeof ctx.repoOf === 'function' ? ctx.repoOf(abs) : undefined
-    if (typeof r !== 'string' || !r.startsWith('/')) return undefined
+    if (typeof r !== 'string' || !isAbsolutePath(r)) return undefined
     // An installed tool's own clone (Homebrew's prefix) is not a project.
     return rules.toolRepoRoots.some(g => matchGlob(g, r.replace(/\/+$/, ''), ctx.home)) ? undefined : r
   } catch {
@@ -140,7 +142,7 @@ type PathMode = 'read' | 'search' | 'list' | 'edit' | 'write'
 function realOf(ctx: Ctx, abs: string): string | undefined {
   try {
     const real = typeof ctx.realOf === 'function' ? ctx.realOf(abs) : undefined
-    return typeof real === 'string' && real.startsWith('/') ? real : undefined
+    return typeof real === 'string' && isAbsolutePath(real) ? real : undefined
   } catch {
     return undefined
   }
@@ -217,6 +219,7 @@ export function sharedMemoryOp(tool: string): 'read' | 'store' | 'forget' | unde
   switch (tool) {
     case 'mcp__kite_memory__request_access':
     case 'mcp__kite_memory__recall':
+    case 'mcp__kite_memory__history':
     case 'mcp__kite_memory__overview': return 'read'
     case 'mcp__kite_memory__remember': return 'store'
     case 'mcp__kite_memory__forget': return 'forget'

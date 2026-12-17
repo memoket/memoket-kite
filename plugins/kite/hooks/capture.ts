@@ -15,9 +15,10 @@ import { parseCommand } from './bash'
 import { configuredPushUrl, placeOf } from './carry'
 import type { ResolveGitRemote } from './carry'
 import { judge, sharedMemoryOp, SHARED_MEMORY_SERVER, targetsOf } from './classify'
-import { isAgentMemory, isInstructionFile, itemDetail, listingPlan, needsToolCatalog, sourceOfTool, splitMcp, taskTitleOf } from './items'
+import { isAgentMemory, isInstructionFile, isInstructionName, itemDetail, listingPlan, needsToolCatalog, sourceOfTool, splitMcp, taskTitleOf } from './items'
 import type { ItemCtx, ItemDetail } from './items'
-import { RULES, isUnder, resolvePath, secretFileRule } from './rules'
+import { WINDOWS_ROOT, isAbsolutePath, isUnder, isWindowsPath, normalizePath, resolvePath } from './paths'
+import { RULES, secretFileRule } from './rules'
 import type { Rules } from './rules'
 import { collectLabelValues, labelMasker } from './secrets'
 import { track } from './session'
@@ -84,12 +85,16 @@ export function itemOf(e: CallEvent, ran: ToolCallResult, at: number, cwd?: Prom
 // ------------------------------------------------------------ repo roots
 
 function normalize(path: string): string {
+  if (isWindowsPath(path)) return normalizePath(path)
   const trimmed = path.replace(/\/+$/, '')
   return trimmed === '' ? '/' : trimmed
 }
 
 function parentOf(dir: string): string {
   const cut = dir.lastIndexOf('/')
+  // Never walk above a share root or turn C:/ into drive-relative C:.
+  const root = WINDOWS_ROOT.exec(dir)?.[0]
+  if (root && cut < root.length) return root
   return cut <= 0 ? '/' : dir.slice(0, cut)
 }
 
@@ -107,7 +112,7 @@ export class RepoResolver {
   }
 
   async resolve(absPath: string): Promise<string | undefined> {
-    if (!absPath.startsWith('/')) return undefined
+    if (!isAbsolutePath(absPath)) return undefined
     const chain: string[] = []
     let dir = normalize(absPath)
     let found: string | null = null
@@ -118,7 +123,7 @@ export class RepoResolver {
         break
       }
       chain.push(dir)
-      const marker = dir === '/' ? '/.git' : `${dir}/.git`
+      const marker = dir.endsWith('/') ? `${dir}.git` : `${dir}/.git`
       if (await this.exists(marker).catch(() => false)) {
         found = dir
         break
@@ -132,7 +137,7 @@ export class RepoResolver {
   }
 
   lookup(absPath: string): string | undefined {
-    if (!absPath.startsWith('/')) return undefined
+    if (!isAbsolutePath(absPath)) return undefined
     let dir = normalize(absPath)
     for (;;) {
       const held = this.dirs.get(dir)
@@ -172,13 +177,13 @@ export class RealPaths {
   }
 
   async resolve(absPath: string): Promise<string | undefined> {
-    if (!absPath.startsWith('/')) return undefined
+    if (!isAbsolutePath(absPath)) return undefined
     const held = this.held.get(absPath)
     if (held !== undefined) return held
     const answer = await this.stat(absPath).catch(() => undefined)
     const real = typeof answer === 'string' ? answer : answer?.realPath
-    if (typeof real !== 'string' || !real.startsWith('/')) return undefined
-    const landed = real.length > 1 ? real.replace(/\/+$/, '') : real
+    if (typeof real !== 'string' || !isAbsolutePath(real)) return undefined
+    const landed = normalize(real)
     if (this.held.size >= REALS_HELD) {
       this.held.clear()
       this.mtimes.clear()
@@ -210,6 +215,10 @@ export function realPaths($: Dollar): RealPaths {
 
 const FILE_WRITERS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit'])
 const SHELL_TOOLS = new Set(['Bash', 'PowerShell', 'Monitor'])
+
+function madePath(path: string): string {
+  return isWindowsPath(path) ? normalizePath(path).toLowerCase() : path.replace(/\/+$/, '')
+}
 
 /**
  * What the agent made in this session, by path, in memory only: files it
@@ -243,18 +252,18 @@ export class MadeHere {
       const home = ctx.home.replace(/\/+$/, '')
       const roots = (rules.personalFileDirs ?? RULES.personalFileDirs).map(dir => `${home}/${dir.replace(/^\/+|\/+$/g, '')}`)
       // Home, a personal root, or a folder above one: never the agent's own.
-      const isGuarded = (dir: string): boolean => dir === '/' || dir === home || isUnder(home, dir) || roots.some(root => root === dir || isUnder(root, dir))
+      const isGuarded = (dir: string): boolean => parentOf(dir) === dir || dir === home || isUnder(home, dir) || roots.some(root => root === dir || isUnder(root, dir))
       for (const w of writes) {
-        const abs = w.replace(/\/+$/, '')
+        const abs = madePath(w)
         // A copy into a root (`cp x ~/Documents/`) names the root: never the agent's.
-        if (!abs.startsWith('/') || isGuarded(abs)) continue
+        if (!isAbsolutePath(abs) || isGuarded(abs)) continue
         this.exact.add(abs)
-        const parent = abs.slice(0, abs.lastIndexOf('/')) || '/'
+        const parent = parentOf(abs)
         if (!isGuarded(parent)) this.into.add(parent)
       }
       for (const d of dirs) {
-        const abs = d.replace(/\/+$/, '')
-        if (abs.startsWith('/') && !isGuarded(abs)) this.made.add(abs)
+        const abs = madePath(d)
+        if (isAbsolutePath(abs) && !isGuarded(abs)) this.made.add(abs)
       }
     } catch {
       // Nothing noted: the call's items stand as they are.
@@ -267,7 +276,7 @@ export class MadeHere {
    * the session began (or whose time is not known).
    */
   has(abs: string, mtimeMs?: number): boolean {
-    const p = abs.replace(/\/+$/, '')
+    const p = madePath(abs)
     if (this.exact.has(p)) return true
     for (const dir of this.made) if (p === dir || isUnder(p, dir)) return true
     const since = this.startedAt ?? this.firstAt
@@ -1061,7 +1070,7 @@ export type DetailDollar = { fs: Pick<Dollar['fs'], 'read' | 'stat' | 'list' | '
 /** Resolve only the selected local file. A link into a key store has no disk preview. */
 async function diskDetail($: DetailDollar, item: MemoryItem, rules: Rules | undefined, home: string | undefined): Promise<ItemDetail | undefined> {
   const ref = item.ref
-  if (!ref?.startsWith('/') || item.kind === 'folder' || item.kind === 'key' || item.kind === 'image' || item.pointer !== undefined || item.tool?.startsWith('mcp__')) return undefined
+  if (!ref || !isAbsolutePath(ref) || item.kind === 'folder' || item.kind === 'key' || item.kind === 'image' || item.pointer !== undefined || item.tool?.startsWith('mcp__')) return undefined
   const stat = await $.fs.stat(ref, { resolve: true })
   if (stat.kind !== 'file' || (stat.isLink && !stat.realPath)) return undefined
   const path = stat.realPath ?? ref
@@ -1342,16 +1351,16 @@ export async function takeContextMemory($: Dollar, force = false, firstKnownAt?:
     const made = madeOf(h, env)
     let changed = false
     for (const file of files) {
-      const path = typeof file?.path === 'string' ? file.path : ''
-      if (!path.startsWith('/')) continue
+      if (typeof file?.path !== 'string' || !isAbsolutePath(file.path)) continue
+      const path = isWindowsPath(file.path) ? normalizePath(file.path) : file.path
       const memory = isAgentMemory(path, env.home, env.rules)
       if (!memory) {
-        if (!/\/(?:CLAUDE|AGENTS)\.md$/.test(path)) continue
+        if (!isInstructionName(path)) continue
         await repos.resolve(path)
       }
       const instruction = isInstructionFile(path, ctx, env.rules)
       if (!memory && !instruction) continue
-      const id = `ctx:${hashText(path)}`
+      const id = `ctx:${hashText(isWindowsPath(path) ? path.toLowerCase() : path)}`
       if (h.calls.has(id)) continue
       if (instruction) {
         const mtime = await $.fs.stat(path).then(stat => stat.mtimeMs).catch(() => undefined)

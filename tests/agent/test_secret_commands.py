@@ -5,12 +5,15 @@ import stat
 import sys
 import tarfile
 from collections import defaultdict
+from dataclasses import asdict
 
 import pytest
 
-from memoket_kite.agent import Caller, NoteInput, check_memory, open_memory
+from memoket_kite.agent import Caller, NoteInput, open_memory
 from memoket_kite.agent.access import keychain, secret_names
-from memoket_kite.agent.storage.recovery import export_memory, import_memory
+from memoket_kite.agent.storage.accounts import index as access_index
+from memoket_kite.agent.storage.maintenance.health import check_memory
+from memoket_kite.agent.storage.maintenance.recovery import export_memory, import_memory
 from memoket_kite.cli import main
 from memoket_kite.errors import StorageError
 from memoket_kite.governance.conformance import generated_key
@@ -62,7 +65,7 @@ def test_only_the_name_and_placeholder_enter_the_memory(
     assert secret("add", "build", "--note", "For release builds.")[0] == 0
     assert secret("add", "build")[0] == 1
     assert secret("list")[:2] == (0, "build\n")
-    assert stores[memory_file].values == {"build": VALUE}
+    assert stores[memory_file].named == {"build": VALUE}
     reader = open_memory(Caller.agent("codex"))
     (placeholder,) = reader.recall("keychain")["notes"]
     assert (
@@ -70,16 +73,16 @@ def test_only_the_name_and_placeholder_enter_the_memory(
         == "A secret named build is kept in the system keychain. For release builds."
     )
     assert placeholder["source"] == "keychain:build" and placeholder["by"] == "user"
-    path = home / "secrets.json"
-    (entry,) = json.loads(path.read_bytes())["secrets"]
-    assert entry == {
+    assert not (home / "secrets.json").exists()
+    (entry,) = secret_names.load(home)
+    assert asdict(entry) == {
         "name": "build",
-        "memory": keychain.memory_id(memory_file),
+        "memory": access_index.memory_id(memory_file),
         "note": placeholder["id"],
         "created": placeholder["at"],
     }
     if sys.platform != "win32":
-        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+        assert stat.S_IMODE(memory_file.stat().st_mode) == 0o600
     assert_absent_from_files(home, VALUE)
     bundle = tmp_path / "backup.tar.gz"
     export_memory(bundle)
@@ -97,6 +100,7 @@ def test_only_the_name_and_placeholder_enter_the_memory(
     assert not check_memory(home=home)["problems"]
 
 
+@pytest.mark.usefixtures("private_parent")
 def test_removal_from_another_project_only_affects_the_selected_memory(
     secret, stores, memory_file, other, tmp_path
 ):
@@ -104,7 +108,7 @@ def test_removal_from_another_project_only_affects_the_selected_memory(
     assert secret("add", "prod-token")[0] == 0
     assert secret("add", "prod-token", "--memory", str(alternate))[0] == 0
     assert secret("remove", "prod-token", "--project", str(other.root))[0] == 0
-    assert not stores[memory_file].values and stores[alternate].values
+    assert not stores[memory_file].values and stores[alternate.with_suffix(".sqlite3")].values
     assert not open_memory(Caller.agent("cursor")).overview()["notes"]
     assert "prod-token" in secret("list", "--memory", str(alternate))[1]
     assert secret("list")[1] == "no secrets\n"
@@ -138,7 +142,7 @@ def test_unavailable_backend_or_interrupted_prompt_leaves_no_secret(
 def test_index_failure_prevents_put_and_bad_index_is_never_overwritten(
     secret, stores, memory_file, home, monkeypatch
 ):
-    def fail(*args):
+    def fail(*args, **kwargs):
         raise StorageError("could not write the index")
 
     monkeypatch.setattr(secret_names, "save", fail)
@@ -192,7 +196,7 @@ def test_a_second_home_cannot_overwrite_an_indexed_placeholder(
     for action in (("add", "staging"), ("remove", "staging", "--confirm-missing")):
         code, _, err = secret(*action, *location)
         assert code == 1 and "in use" in err
-    assert stores[memory_file].values == {"staging": VALUE}
+    assert stores[memory_file].named == {"staging": VALUE}
     assert secret("list")[1] == "staging\n"
 
 
@@ -206,7 +210,7 @@ def test_imported_placeholder_can_be_forgotten_before_local_setup(
     destination = tmp_path / "restored"
     monkeypatch.setenv("KITE_HOME", str(destination))
     import_memory(archive)
-    local = destination / "memory" / "agents.xml"
+    local = destination / "memory" / "agents.sqlite3"
     assert not secret_names.load(destination)
     listed = secret("list")[1]
     assert "staging" in listed and entry.note in listed and "unindexed" in listed
@@ -217,7 +221,7 @@ def test_imported_placeholder_can_be_forgotten_before_local_setup(
     assert main(["forget", entry.note, "--reason", "private"]) == 0
     assert secret("add", "staging")[0] == 0
     assert secret("list")[1] == "staging\n"
-    assert stores[local].values == stores[memory_file].values == {"staging": VALUE}
+    assert stores[local].named == stores[memory_file].named == {"staging": VALUE}
     assert secret_names.load(home) == [entry]
 
 
@@ -238,16 +242,17 @@ def test_confirmed_absence_releases_the_secret_name(secret, stores, home, memory
     assert secret("add", "staging")[0] == 0
 
 
-def test_ambiguous_delete_requires_retry_or_owner_confirmation(
+def test_uncertain_lookup_blocks_removal_until_owner_confirms(
     secret, stores, memory_file, home, monkeypatch
 ):
-    def failed_delete(_name):
+    def failed_get(_name):
         raise StorageError("missing item")
 
     assert secret("add", "staging")[0] == 0
     backend = stores[memory_file]
     backend.values.clear()
-    monkeypatch.setattr(backend, "delete", failed_delete)
+    get = backend.get
+    monkeypatch.setattr(backend, "get", failed_get)
     for _ in range(2):
         code, _, error = secret("remove", "staging")
         assert code == 1 and "--confirm-missing" in error
@@ -255,4 +260,6 @@ def test_ambiguous_delete_requires_retry_or_owner_confirmation(
         assert secret("add", "staging")[0] == 1
     assert secret("remove", "staging", "--confirm-missing")[0] == 0
     assert not secret_names.load(home)
+    assert secret("add", "staging")[0] == 1
+    monkeypatch.setattr(backend, "get", get)
     assert secret("add", "staging")[0] == 0

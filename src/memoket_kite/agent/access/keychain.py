@@ -4,51 +4,28 @@ from __future__ import annotations
 
 import base64
 import hashlib
-import os
 import re
 import shutil
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
+from typing import TypeVar
 
-from memoket_kite.agent.hosts.project import disk_spelling
+from memoket_kite.agent.access import wincred
+from memoket_kite.agent.storage.accounts.index import memory_ids
+from memoket_kite.agent.storage.accounts.rows import validate_name
 from memoket_kite.errors import ConfigurationError, StorageError
 
-SERVICE = "memoket-kite"
-NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,95}")
+SERVICE = wincred.SERVICE
+_T = TypeVar("_T")
 _SECURITY = "/usr/bin/security"
 _ENCODED = "kite-utf8:"
-UNAVAILABLE = "the system keychain is unavailable. Use macOS or Linux with secret-tool."
+UNAVAILABLE = "the system keychain is unavailable. Use macOS, Windows or Linux with secret-tool."
 
 
 class ItemNotFound(StorageError):
     """The keychain confirmed the item is absent."""
-
-
-def validate_name(name: str) -> None:
-    if not isinstance(name, str) or not NAME.fullmatch(name):
-        raise ConfigurationError(
-            "a secret name is 1 to 96 letters, digits, '.', '_' or '-', starting with a "
-            "letter or digit"
-        )
-
-
-def memory_id(memory: Path) -> str:
-    """Return a stable account prefix without exposing the memory path."""
-    return memory_ids(memory)[0]
-
-
-def memory_ids(memory: Path) -> tuple[str, str]:
-    """Return account prefixes for the on-disk and supplied path spellings."""
-    try:
-        path = memory.resolve()
-    except (OSError, RuntimeError):
-        raise StorageError("cannot resolve the memory path for the system keychain") from None
-
-    def prefix(path: Path) -> str:
-        return hashlib.sha256(os.fsencode(path)).hexdigest()[:24]
-
-    return prefix(disk_spelling(path)), prefix(path)
 
 
 def backend(memory: Path, *, legacy: bool = False) -> Keychain:
@@ -59,23 +36,42 @@ def backend(memory: Path, *, legacy: bool = False) -> Keychain:
         tool = shutil.which("secret-tool")
     else:
         tool = None
-    return Keychain(memory, tool, legacy=legacy)
+    return Keychain(memory, tool, legacy=legacy, windows=sys.platform == "win32")
+
+
+def _credential(operation: Callable[..., _T], account: str, *args: bytes) -> _T:
+    try:
+        return operation(account, *args)
+    except OSError:
+        raise StorageError(UNAVAILABLE) from None
+    except ValueError as error:
+        raise ConfigurationError(str(error)) from None
 
 
 class Keychain:
     """Keep secret values out of command arguments and diagnostics."""
 
-    def __init__(self, memory: Path, tool: str | None, *, legacy: bool = False) -> None:
+    def __init__(
+        self, memory: Path, tool: str | None, *, legacy: bool = False, windows: bool = False
+    ) -> None:
         current, supplied = memory_ids(memory)
         self._prefix = supplied if legacy else current
         self._tool = tool
+        self._windows = windows
 
     def available(self) -> bool:
-        return self._tool is not None
+        return wincred.available() if self._windows else self._tool is not None
 
     def _account(self, name: str) -> str:
+        prefix = self._prefix
+        if match := re.fullmatch(r"@([0-9a-f]{32})\.(.+)", name):
+            token, name = match.groups()
+            prefix = "k" + hashlib.sha256(f"{prefix}/{token}".encode()).hexdigest()[:23]
         validate_name(name)
-        return f"{self._prefix}/{name}"
+        if self._windows:
+            # Windows folds case in credential targets. "~" cannot occur in a valid name.
+            name = re.sub("[A-Z]", r"~\g<0>", name)
+        return f"{prefix}/{name}"
 
     def _run(self, operation: str, *args: str, data: bytes = b"") -> bytes:
         if self._tool is None:
@@ -85,13 +81,18 @@ class Keychain:
                 [self._tool, *args],
                 input=data,
                 stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
+                stderr=subprocess.PIPE if operation == "read" else subprocess.DEVNULL,
                 timeout=60,
             )
         except (OSError, subprocess.SubprocessError):
             raise StorageError(UNAVAILABLE) from None
         if result.returncode:
-            # A failed lookup can mean either a missing item or a keychain error.
+            if operation == "read" and (
+                result.returncode == 44
+                if self._tool == _SECURITY
+                else result.returncode == 1 and not result.stderr and not result.stdout
+            ):
+                raise ItemNotFound("the secret is missing from the system keychain")
             raise StorageError(f"could not {operation} the secret. Check the system keychain.")
         return result.stdout
 
@@ -103,12 +104,14 @@ class Keychain:
             data = value.encode("utf-8")
         except UnicodeError:
             raise ConfigurationError("a secret must be valid UTF-8 text") from None
-        if self._tool == _SECURITY:
+        if self._windows:
+            _credential(wincred.put, account, data)
+        elif self._tool == _SECURITY:
             # Input must fit one line. A tag distinguishes encoded values from literal hex.
             if not (value.isascii() and value.isprintable()) or value.startswith(_ENCODED):
                 value = _ENCODED + base64.b64encode(data).decode("ascii")
             quoted = value.replace("\\", "\\\\").replace('"', '\\"')
-            command = f'add-generic-password -U -s {SERVICE} -a {account} -w "{quoted}"\n'
+            command = f'add-generic-password -s {SERVICE} -a {account} -w "{quoted}"\n'
             # The input buffer must also fit the terminator.
             if len(command) >= 4096:
                 raise ConfigurationError("the secret is too long for the macOS keychain command")
@@ -127,7 +130,11 @@ class Keychain:
 
     def get(self, name: str) -> str:
         account = self._account(name)
-        if self._tool == _SECURITY:
+        if self._windows:
+            data = _credential(wincred.get, account)
+            if data is None:
+                raise ItemNotFound("the secret is missing from the system keychain")
+        elif self._tool == _SECURITY:
             data = self._run("read", "find-generic-password", "-s", SERVICE, "-a", account, "-w")
             data = data.removesuffix(b"\n")
         else:
@@ -143,7 +150,10 @@ class Keychain:
 
     def delete(self, name: str) -> None:
         account = self._account(name)
-        if self._tool == _SECURITY:
+        if self._windows:
+            if not _credential(wincred.delete, account):
+                raise ItemNotFound("the secret is missing from the system keychain")
+        elif self._tool == _SECURITY:
             self._run("remove", "delete-generic-password", "-s", SERVICE, "-a", account)
         else:
             self._run("remove", "clear", "service", SERVICE, "account", account)

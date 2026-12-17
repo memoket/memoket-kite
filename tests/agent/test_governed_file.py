@@ -25,9 +25,9 @@ GOVERNED_WAY = "kite recall or the kite_memory MCP server"
 
 
 @pytest.fixture
-def governed(open_as, memory_file) -> Path:
+def governed(open_as, exported_xml) -> Path:
     open_as().remember([NoteInput(HELD)])
-    return memory_file
+    return exported_xml()
 
 
 def test_the_shared_memory_is_marked_governed_and_a_plain_codebook_is_not(governed, tmp_path):

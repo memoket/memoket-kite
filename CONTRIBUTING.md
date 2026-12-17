@@ -36,7 +36,7 @@ pytest
   calls, or output.
 - Keep all generated datasets, Codebooks, caches, results, and reports under
   `artifacts/`; never commit credentials or private absolute paths.
-- Follow the [Python API](docs/api.md) and [shared memory tool contracts](docs/agent-memory.md#the-four-tools). Discuss changes to either interface before implementing them.
+- Follow the [Python API](docs/api.md) and [shared memory tool contracts](docs/agent-memory.md#memory-tools). Discuss changes to either interface before implementing them.
 
 ## Benchmark and data changes
 

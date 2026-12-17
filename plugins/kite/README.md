@@ -47,6 +47,8 @@ The route map records evidence from the session. A destination's receipt is need
 - **Local storage.** KITE keeps counts, IDs, timestamps, fixed labels and salted fingerprints under `~/.local/share/kite/console/`. It keeps memory titles, paths, hosts, message text, file contents and command output out of its own files. Custom class names and words stay in memory. Claude Code manages its transcripts separately.
 - **Retention.** The history view counts activity from the last 30 days. Live activity stays in Claude Code's memory and is not written to disk. A full scan runs only when you type `/kite scan`. At most once a day, it removes the index entries it no longer used, such as those of transcripts older than 30 days, and any session files an earlier version wrote.
 
+On Windows the Console cache inherits access rules from the user profile. Keep that profile private. A scan uses Windows PowerShell to remove expired cache entries. It leaves files that are in use or read-only for a later scan. The [shared memory folder](../../docs/agent-memory.md) has separate access rules.
+
 ## Install
 
 ```

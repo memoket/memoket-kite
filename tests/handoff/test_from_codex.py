@@ -192,6 +192,7 @@ def test_the_list_follows_the_project_into_parents_subfolders_and_worktrees(
     codex, tmp_path, monkeypatch, capsys
 ):
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
     workspace = tmp_path / "home" / "work"
     repository = workspace / "app"
     (repository / ".git" / "worktrees" / "fix").mkdir(parents=True)
@@ -225,6 +226,7 @@ def test_outside_home_a_parent_is_listed_only_when_it_is_the_same_repository(
 ):
     (tmp_path / "home").mkdir()
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
     volume = tmp_path / "volume"
     repository = volume / "work" / "app"
     (repository / ".git").mkdir(parents=True)
@@ -259,6 +261,7 @@ def test_from_the_home_folder_only_its_own_conversations_are_listed(
     home = tmp_path / "home"
     (home / "app").mkdir(parents=True)
     monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
     monkeypatch.chdir(home)
     codex.serve(
         threads=[

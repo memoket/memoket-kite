@@ -6,69 +6,51 @@ import io
 import json
 import os
 import re
-import stat
+import sqlite3
 import sys
 import xml.etree.ElementTree as ET
+from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
 from memoket_kite import StorageError
 from memoket_kite import _durable as durable
-from memoket_kite.agent import PERSON, NoteInput, check_memory, repair_memory
-from memoket_kite.agent.storage import receipts as receipts_module
-from memoket_kite.agent.storage.recovery import NOT_BLOCKED
-from memoket_kite.agent.storage.store import (
-    KEEP_SNAPSHOTS,
-    DamagedMemory,
-    MemoryFile,
-    _parse,
-    repair_command,
-    salt_problem,
-)
+from memoket_kite import _platform as platform
+from memoket_kite.agent import PERSON, NoteInput
+from memoket_kite.agent.hosts.shell import repair_command
+from memoket_kite.agent.storage import DamagedMemory, receipt_log
+from memoket_kite.agent.storage.erasure.salt import salt_problem
+from memoket_kite.agent.storage.files import KEEP_SNAPSHOTS, MemorySidecar
+from memoket_kite.agent.storage.maintenance import health
+from memoket_kite.agent.storage.maintenance.health import check_memory
+from memoket_kite.agent.storage.maintenance.recovery import NOT_BLOCKED, repair_memory
+from memoket_kite.agent.storage.notes.codebook import parse_memory
+from memoket_kite.agent.storage.store import MemoryFile
 from memoket_kite.cli import main
+from tests.fake_windows import FAKES, assert_private, simulated
+
+from .helpers import file_mode, holding, memory_sidecar, stored_ids
 
 POSIX = pytest.mark.skipif(sys.platform == "win32", reason="POSIX file modes")
 SECRET = "zircon marigold quokka"
 
 
-def _mode(path: Path) -> int:
-    return stat.S_IMODE(path.stat().st_mode)
-
-
-def _sidecar(memory_file: Path) -> Path:
-    return memory_file.with_name(f"{memory_file.name}.kite")
-
-
-def _stored(result: dict) -> list[str]:
-    return [entry["id"] for entry in result["stored"]]
-
-
-def _every_byte(folder: Path) -> bytes:
-    return b"".join(path.read_bytes() for path in sorted(folder.rglob("*")) if path.is_file())
+def _wal_files(memory_file: Path) -> tuple[Path, Path]:
+    return Path(f"{memory_file}-wal"), Path(f"{memory_file}-shm")
 
 
 def _clock() -> datetime:
     return datetime(2026, 12, 6, 9, 30, tzinfo=timezone.utc)
 
 
-@pytest.fixture
-def kite(home, demo, capsys, monkeypatch):
-    monkeypatch.chdir(demo.root)
-
-    def run(*arguments: str):
-        code = main(list(arguments))
-        captured = capsys.readouterr()
-        return code, captured.out, captured.err
-
-    return run
-
-
 def _damage(memory_file: Path) -> bytes:
     data = memory_file.read_bytes()
-    memory_file.write_bytes(data[:-40])  # as a sync tool or a bad hand edit might leave it
-    return data
+    damaged = b"broken" + data[6:]
+    memory_file.write_bytes(damaged)
+    return damaged
 
 
 def test_every_commit_keeps_a_private_snapshot_and_only_the_newest_few(open_as, memory_file):
@@ -76,17 +58,41 @@ def test_every_commit_keeps_a_private_snapshot_and_only_the_newest_few(open_as, 
     for number in range(KEEP_SNAPSHOTS + 2):
         memory.remember([NoteInput(f"Beacon runbook step {number} is documented.")])
     file = MemoryFile(memory_file)
-    versions = file.versions()
-    assert [path.name for path in versions] == ["000005.xml", "000004.xml", "000003.xml"]
-    assert versions[0].read_bytes() == memory_file.read_bytes()
-    if sys.platform != "win32":
-        assert _mode(file.snapshots) == 0o700
-        assert all(_mode(path) == 0o600 for path in versions)
+    versions = file.sidecar.versions()
+    assert [path.name for path in versions] == [
+        "000005.sqlite3",
+        "000004.sqlite3",
+        "000003.sqlite3",
+    ]
+    for version, expected in zip(versions, [5, 4, 3]):
+        with closing(
+            sqlite3.connect(version.as_uri() + "?immutable=1", uri=True, isolation_level=None)
+        ) as db:
+            assert db.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+            assert db.execute("SELECT count(*) FROM notes").fetchone() == (expected,)
+    assert check_memory(memory_file)["snapshot_current"]
+    assert_private(file.sidecar.snapshots, folder=True)
+    for path in versions:
+        assert_private(path)
+
+
+def test_health_check_validates_file_and_decodes_once(open_as, memory_file):
+    note = NoteInput("Beacon uses port 7070.", valid_until="2026-12-05")
+    for agent in ("codex", "zed"):
+        open_as(agent).remember([note])
+    with (
+        patch.object(health, "xml_snapshot", wraps=health.xml_snapshot) as decode,
+        patch.object(health, "loads", wraps=health.loads) as validate,
+    ):
+        report = check_memory(memory_file, clock=_clock)
+    assert len(report["expired"]) == 1 and not report["problems"]
+    decode.assert_called_once()
+    validate.assert_called_once()
 
 
 def test_a_damaged_file_stops_every_tool_and_names_the_repair_command(open_as, memory_file, home):
     memory = open_as()
-    (note,) = _stored(memory.remember([NoteInput("Beacon uses port 7070.")]))
+    (note,) = stored_ids(memory.remember([NoteInput("Beacon uses port 7070.")]))
     _damage(memory_file)
     calls = (
         lambda: memory.recall("beacon"),
@@ -95,62 +101,76 @@ def test_a_damaged_file_stops_every_tool_and_names_the_repair_command(open_as, m
         lambda: memory.forget([note]),
     )
     for call in calls:
-        with pytest.raises(DamagedMemory, match="not valid XML") as raised:
+        with pytest.raises(DamagedMemory, match="not a database") as raised:
             call()
         assert str(raised.value).endswith(repair_command(memory_file, home))
 
 
 def test_repair_restores_the_newest_snapshot_and_keeps_the_damaged_file(open_as, memory_file):
     memory = open_as()
-    ids = _stored(memory.remember([NoteInput(f"Beacon note {n} is kept.") for n in range(4)]))
-    good = _damage(memory_file)
+    ids = stored_ids(memory.remember([NoteInput(f"Beacon note {n} is kept.") for n in range(4)]))
+    broken = _damage(memory_file)
     report = repair_memory(memory_file, clock=_clock)
-    assert report["state"] == "restored" and "not valid XML" in report["problem"]
-    assert report["restored"]["notes"] == 4 and report["restored"]["snapshot"] == "000001.xml"
+    assert report["state"] == "restored" and "not a database" in report["problem"]
+    assert report["restored"]["notes"] == 4 and report["restored"]["snapshot"] == "000001.sqlite3"
     damaged = Path(report["damaged"]["path"])
-    assert damaged == _sidecar(memory_file) / "damaged-20261206T093000Z.xml"
-    assert damaged.read_bytes() == good[:-40] and report["damaged"]["notes"] == 4
-    assert memory_file.read_bytes() == good
+    assert damaged == memory_sidecar(memory_file) / "damaged-20261206T093000Z.sqlite3"
+    assert damaged.read_bytes() == broken
+    assert check_memory(memory_file)["problems"] == []
     assert [row["id"] for row in memory.recall("beacon kept")["notes"]] == ids[::-1]
     assert memory.remember([NoteInput("Atlas uses port 8080.")])["stored"]
-    if sys.platform != "win32":
-        assert _mode(damaged) == 0o600
+    assert_private(damaged)
 
 
-def test_repair_passes_over_a_snapshot_that_does_not_load(open_as, memory_file):
+@pytest.mark.parametrize("failure", ["integrity", "validation", "limits", "binary"])
+def test_repair_skips_invalid_snapshots(open_as, memory_file, failure):
     memory = open_as()
     memory.remember([NoteInput("Beacon uses port 7070.")])
     memory.remember([NoteInput("Atlas uses port 8080.")])
-    newest = MemoryFile(memory_file).versions()[0]
-    newest.write_text(newest.read_text("utf-8").replace('date="', 'date="x'), "utf-8")
+    newest = MemoryFile(memory_file).sidecar.versions()[0]
+    if failure == "integrity":
+        # Falsify the SQLite freelist length without affecting reads of either note.
+        with newest.open("r+b") as stream:
+            stream.seek(36)
+            stream.write((1_000_000).to_bytes(4, "big"))
+        with closing(sqlite3.connect(newest, isolation_level=None)) as db:
+            assert db.execute("SELECT count(*) FROM notes").fetchone() == (2,)
+            assert db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]
+    else:
+        with closing(sqlite3.connect(newest, isolation_level=None)) as db:
+            if failure == "binary":
+                db.execute("UPDATE notes SET text=?", (b"binary data",))
+            elif failure == "limits":
+                db.execute("UPDATE notes SET text=?", ("beacon " * 500,))
+            else:
+                db.execute("UPDATE notes SET session_date='invalid date'")
+            assert db.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
     _damage(memory_file)
     report = repair_memory(memory_file, clock=_clock)
     assert report["restored"] == {
-        "snapshot": "000001.xml",
+        "snapshot": "000001.sqlite3",
         "taken": report["restored"]["taken"],
         "notes": 1,
     }
-    assert [note.text for note in MemoryFile(memory_file).snapshot().notes] == [
-        "Beacon uses port 7070."
-    ]
+    assert [row["text"] for row in memory.recall("port")["notes"]] == ["Beacon uses port 7070."]
 
 
 def test_repair_without_a_usable_snapshot_changes_nothing(open_as, memory_file, kite):
     open_as().remember([NoteInput("Beacon uses port 7070.")])
-    for version in MemoryFile(memory_file).versions():
-        version.write_text("<codebook", "utf-8")
-    damaged = _damage(memory_file)[:-40]
+    for version in MemoryFile(memory_file).sidecar.versions():
+        _damage(version)
+    damaged = _damage(memory_file)
     code, _, err = kite("memory", "repair")
     assert code == 1 and "no snapshot passes the checks, so nothing was replaced" in err
     assert memory_file.read_bytes() == damaged
-    assert not list(_sidecar(memory_file).glob("damaged-*"))
+    assert not list(memory_sidecar(memory_file).glob("damaged-*"))
 
 
-def test_a_file_without_snapshots_points_to_a_backup_or_an_export(memory_file):
+def test_missing_snapshots_prompt_restore_from_backup(open_as, memory_file):
     memory_file.parent.mkdir(parents=True)
-    memory_file.write_text("<codebook", "utf-8")
+    memory_file.write_bytes(b"broken header")
     with pytest.raises(DamagedMemory, match="no snapshot of it; restore it from a backup"):
-        MemoryFile(memory_file).snapshot()
+        open_as().overview()
     assert repair_memory(memory_file)["state"] == "unrepaired"
 
 
@@ -174,28 +194,29 @@ def test_repair_leaves_a_whole_file_alone(open_as, memory_file):
     before = memory_file.read_bytes()
     report = repair_memory(memory_file)
     assert report["state"] == "whole" and memory_file.read_bytes() == before
-    assert len(MemoryFile(memory_file).versions()) == 1
-    assert repair_memory(_sidecar(memory_file).parent / "none.xml")["state"] == "empty"
+    assert len(MemoryFile(memory_file).sidecar.versions()) == 1
+    assert repair_memory(memory_sidecar(memory_file).parent / "none.xml")["state"] == "empty"
 
 
 def test_repair_refuses_a_file_from_a_newer_kite(open_as, memory_file):
     open_as().remember([NoteInput("Beacon uses port 7070.")])
-    newer = memory_file.read_text("utf-8").replace('format="1"', 'format="9"')
-    memory_file.write_text(newer, "utf-8")
+    with closing(sqlite3.connect(memory_file, isolation_level=None)) as db:
+        assert db.execute("UPDATE meta SET value='9' WHERE key='format'").rowcount == 1
+    newer = memory_file.read_bytes()
     with pytest.raises(StorageError, match="newer version of KITE"):
         repair_memory(memory_file)
-    assert memory_file.read_text("utf-8") == newer
+    assert memory_file.read_bytes() == newer
 
 
 @POSIX
 def test_repair_tidies_the_folder_of_a_whole_memory(open_as, memory_file, kite):
     memory = open_as()
     memory.remember([NoteInput("Beacon uses port 7070.")])
-    sidecar = _sidecar(memory_file)
+    sidecar = memory_sidecar(memory_file)
     (sidecar / "staging-k1ll3d00.xml").write_text("<codebook>a plaintext copy</codebook>", "utf-8")
     memory.receipts_path.rename(sidecar / "receipts.rotating.jsonl")  # a rotation cut short
     memory_file.chmod(0o644)
-    MemoryFile(memory_file).versions()[0].chmod(0o644)
+    MemoryFile(memory_file).sidecar.versions()[0].chmod(0o644)
     sidecar.chmod(0o755)
     code, out, _ = kite("memory", "repair")
     assert code == 0 and "nothing to restore" in out
@@ -203,33 +224,35 @@ def test_repair_tidies_the_folder_of_a_whole_memory(open_as, memory_file, kite):
     assert "finished an interrupted receipt rotation" in out
     assert "made 3 files and folders private again" in out
     assert not list(sidecar.glob("staging-*"))
-    assert [record["op"] for record in receipts_module.read(memory.receipts_path)[0]] == [
-        "remember"
-    ]
+    assert [record["op"] for record in receipt_log.read(memory.receipts_path)[0]] == ["remember"]
     assert (sidecar / "receipts.1.jsonl").exists()
-    assert _mode(memory_file) == _mode(MemoryFile(memory_file).versions()[0]) == 0o600
-    assert _mode(sidecar) == 0o700
+    assert (
+        file_mode(memory_file) == file_mode(MemoryFile(memory_file).sidecar.versions()[0]) == 0o600
+    )
+    assert file_mode(sidecar) == 0o700
 
 
 @pytest.mark.parametrize("how", ["forget", "replace"])
-def test_forgotten_text_survives_nowhere_in_the_memory_folder(open_as, memory_file, how):
+def test_forget_erases_text_from_every_memory_file(open_as, memory_file, observer, how):
     memory = open_as()
-    (secret,) = _stored(memory.remember([NoteInput(f"The {SECRET} launch moves to spring.")]))
+    (secret,) = stored_ids(memory.remember([NoteInput(f"The {SECRET} launch moves to spring.")]))
     for number in range(2):
         memory.remember([NoteInput(f"Beacon runbook step {number} is documented.")])
     _damage(memory_file)
     repair_memory(memory_file, clock=_clock)  # also keeps a damaged copy with the text
-    sidecar = _sidecar(memory_file)
-    assert SECRET.encode() in _every_byte(sidecar)
-    if how == "forget":
-        assert memory.forget([secret], reason="private")["forgot"] == [secret]
-    else:
-        replacement = NoteInput("The launch date is still open.", replaces=[secret])
-        assert memory.remember([replacement])["forgot"] == [secret]
-    assert SECRET.split()[0].encode() not in _every_byte(sidecar)
-    assert SECRET.split()[0].encode() not in memory_file.read_bytes()
-    (kept,) = MemoryFile(memory_file).versions()
-    assert kept.read_bytes() == memory_file.read_bytes()
+    sidecar = memory_sidecar(memory_file)
+    assert holding(sidecar, SECRET.encode())
+    with observer(memory_file):
+        if how == "forget":
+            assert memory.forget([secret], reason="private")["forgot"] == [secret]
+        else:
+            replacement = NoteInput("The launch date is still open.", replaces=[secret])
+            assert memory.remember([replacement])["forgot"] == [secret]
+        assert not holding(
+            memory_file.parent, SECRET.split()[0].encode(), including=_wal_files(memory_file)
+        )
+    assert len(MemoryFile(memory_file).sidecar.versions()) == 1
+    assert check_memory(memory_file)["snapshot_current"]
     assert not list(sidecar.glob("damaged-*"))
 
 
@@ -239,19 +262,21 @@ def test_a_write_that_erases_nothing_keeps_the_earlier_snapshots(open_as, memory
     memory.remember([NoteInput("Atlas uses port 8080.")])
     project = memory.project.id
     open_as(project=other, caller=PERSON).move_project(project)
-    assert len(MemoryFile(memory_file).versions()) == 3
+    assert len(MemoryFile(memory_file).sidecar.versions()) == 3
 
 
 def _lose_the_salt(open_as, memory_file) -> tuple[str, str]:
     memory = open_as()
     text = f"The {SECRET} launch moves to spring."
-    (secret,) = _stored(memory.remember([NoteInput(text)]))
+    (secret,) = stored_ids(memory.remember([NoteInput(text)]))
     memory.forget([secret], reason="private")
-    (_sidecar(memory_file) / "salt").unlink()
+    (memory_sidecar(memory_file) / "salt").unlink()
     return text, secret
 
 
-def test_dropping_fingerprints_after_a_lost_salt_lets_writes_resume(open_as, memory_file, kite):
+def test_dropping_fingerprints_restores_writes_after_salt_loss(
+    open_as, memory_file, kite, exported_xml
+):
     text, secret = _lose_the_salt(open_as, memory_file)
     with pytest.raises(StorageError, match="salt file .* is missing"):
         open_as().remember([NoteInput("Atlas uses port 8080.")])
@@ -259,7 +284,7 @@ def test_dropping_fingerprints_after_a_lost_salt_lets_writes_resume(open_as, mem
     assert code == 0
     assert "dropped the fingerprints of 1 forgotten notes" in out
     assert "Agents can now write the text of those forgotten notes back" in out
-    (gone,) = ET.parse(memory_file).getroot().iterfind("forgotten/gone")
+    (gone,) = ET.parse(exported_xml()).getroot().iterfind("forgotten/gone")
     assert set(gone.attrib) == {"id", "at", "by", "reason", "v"}
     assert (gone.get("id"), gone.get("by"), gone.get("reason")) == (secret, "codex", "private")
     assert open_as().remember([NoteInput("Atlas uses port 8080.")])["stored"]
@@ -268,7 +293,7 @@ def test_dropping_fingerprints_after_a_lost_salt_lets_writes_resume(open_as, mem
 
 def test_fingerprints_that_stop_no_write_are_kept(open_as, memory_file, kite):
     memory = open_as()
-    (note,) = _stored(memory.remember([NoteInput("Beacon uses port 7070.")]))
+    (note,) = stored_ids(memory.remember([NoteInput("Beacon uses port 7070.")]))
     memory.forget([note])
     before = memory_file.read_bytes()
     code, _, err = kite("memory", "repair", "--drop-fingerprints")
@@ -292,21 +317,24 @@ def test_a_snapshot_that_cannot_be_kept_does_not_fail_the_write(
 ):
     memory = open_as()
     memory.remember([NoteInput("Beacon uses port 7070.")])
-    (gone,) = _stored(memory.remember([NoteInput("Lantern ships on Fridays.")]))
+    (gone,) = stored_ids(memory.remember([NoteInput("Lantern ships on Fridays.")]))
 
-    def refuse(self, data):
+    def refuse(self, *args):
         raise OSError("disk full")
 
-    monkeypatch.setattr(MemoryFile, "keep_version", refuse)
-    assert memory.remember([NoteInput("Atlas uses port 8080.")])["stored"]
-    assert memory.forget([gone])["forgot"] == [gone]
-    assert len(MemoryFile(memory_file).snapshot().notes) == 2
-    ops = [record["op"] for record in receipts_module.read(memory.receipts_path)[0]]
-    assert ops == ["remember", "remember", "remember", "forget"]
-    assert check_memory(memory_file)["snapshot_current"] is False
-    code, out, _ = kite("memory", "check")
-    assert code == 0 and "no snapshot holds the current file yet" in out
-    monkeypatch.undo()
+    with monkeypatch.context() as fault:
+        fault.setattr(MemorySidecar, "keep_version", refuse)
+        assert memory.remember([NoteInput("Atlas uses port 8080.")])["stored"]
+        assert memory.forget([gone])["forgot"] == [gone]
+        assert check_memory(memory_file)["notes"] == 2
+        ops = [record["op"] for record in receipt_log.read(memory.receipts_path)[0]]
+        assert ops == ["remember", "remember", "remember", "forget"]
+        assert check_memory(memory_file)["snapshot_current"] is False
+        code, out, _ = kite("memory", "check")
+        assert code == 0 and "no snapshot holds the current file yet" in out
+        with pytest.raises(StorageError, match="snapshot.*disk full"):
+            repair_memory(memory_file)
+    assert Path(os.environ["KITE_HOME"]) == memory_file.parent.parent
     memory.remember([NoteInput("Beacon caches for a minute.")])
     assert check_memory(memory_file)["snapshot_current"] is True
 
@@ -314,9 +342,10 @@ def test_a_snapshot_that_cannot_be_kept_does_not_fail_the_write(
 def test_a_file_that_fails_validation_names_the_repair_in_write_errors(open_as, memory_file, home):
     memory = open_as()
     memory.remember([NoteInput("Beacon uses port 7070.")])
-    memory_file.write_text(memory_file.read_text("utf-8").replace('date="', 'date="x', 1), "utf-8")
+    with closing(sqlite3.connect(memory_file, isolation_level=None)) as db:
+        db.execute("UPDATE notes SET session_date='invalid'")
     assert memory.recall("beacon")["notes"]
-    with pytest.raises(StorageError, match="fails validation too") as raised:
+    with pytest.raises(StorageError, match="fails validation") as raised:
         memory.remember([NoteInput("Atlas uses port 8080.")])
     assert str(raised.value).endswith(repair_command(memory_file, home))
     assert repair_memory(memory_file)["state"] == "restored"
@@ -328,7 +357,7 @@ def test_the_repair_command_names_the_kite_folder_the_memory_lives_in(tmp_path, 
     from memoket_kite.agent import AgentMemory, Caller
 
     custom = tmp_path / "custom-home"
-    path = custom / "memory" / "agents.xml"
+    path = custom / "memory" / "agents.sqlite3"
     monkeypatch.setenv("KITE_HOME", str(tmp_path / "shell-home"))
     memory = AgentMemory(path, caller=Caller.agent("codex"), project=demo, home=custom)
     memory.remember([NoteInput("Beacon uses port 7070.")])
@@ -340,7 +369,7 @@ def test_the_repair_command_names_the_kite_folder_the_memory_lives_in(tmp_path, 
     assert str(raised.value).endswith(command)
     arguments = command.split()[1:]
     assert main(arguments) == 0
-    assert _mode(path.parent) == 0o700
+    assert file_mode(path.parent) == 0o700
     assert memory.overview()["notes"]
 
 
@@ -360,8 +389,9 @@ def test_the_repair_command_is_quoted_for_the_shell_of_each_platform(path, windo
     assert repair_command(path, windows=windows) == f"kite memory repair --memory {quoted}"
 
 
+@FAKES
 def test_removing_a_copy_waits_briefly_for_another_program_on_windows(tmp_path, monkeypatch):
-    held = tmp_path / "000001.xml"
+    held = tmp_path / "000001.sqlite3"
     held.write_text(SECRET, "utf-8")
     real_unlink = os.unlink
     refusals = []
@@ -374,11 +404,13 @@ def test_removing_a_copy_waits_briefly_for_another_program_on_windows(tmp_path, 
             raise error
         return real_unlink(path, *args, **kwargs)
 
-    monkeypatch.setattr(durable.sys, "platform", "win32")
-    monkeypatch.setattr(durable.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(platform.time, "sleep", lambda seconds: None)
     monkeypatch.setattr(durable.os, "unlink", unlink)
-    durable.remove_file(held)
+    with simulated(monkeypatch) as fake:
+        durable.remove_file(held)
     assert len(refusals) == 2 and not held.exists()
+    (pin,) = [call for call in fake.named("CreateFileW") if call[1] == str(tmp_path)]
+    assert not pin[3] & 0x4  # FILE_SHARE_DELETE
 
 
 def test_check_reports_size_snapshots_and_the_repair_of_a_damaged_file(open_as, memory_file, kite):
@@ -400,16 +432,17 @@ def test_check_reports_size_snapshots_and_the_repair_of_a_damaged_file(open_as, 
     assert "no notes yet" not in out and "kite memory repair --memory" in err
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="symlinks need extra rights on Windows")
 def test_a_snapshot_folder_that_is_a_link_stops_a_forget_and_is_never_followed(
     open_as, memory_file, tmp_path
 ):
     memory = open_as()
-    (secret,) = _stored(memory.remember([NoteInput(f"The {SECRET} launch moves to spring.")]))
+    (secret,) = stored_ids(memory.remember([NoteInput(f"The {SECRET} launch moves to spring.")]))
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
-    (elsewhere / "000001.xml").write_text("someone else's file", "utf-8")
-    snapshots = MemoryFile(memory_file).snapshots
-    for version in MemoryFile(memory_file).versions():
+    (elsewhere / "000001.sqlite3").write_text("someone else's file", "utf-8")
+    snapshots = MemoryFile(memory_file).sidecar.snapshots
+    for version in MemoryFile(memory_file).sidecar.versions():
         version.unlink()
     snapshots.rmdir()
     snapshots.symlink_to(elsewhere, target_is_directory=True)
@@ -417,7 +450,7 @@ def test_a_snapshot_folder_that_is_a_link_stops_a_forget_and_is_never_followed(
     with pytest.raises(StorageError, match="link or junction"):
         memory.forget([secret], reason="private")
     assert memory_file.read_bytes() == before
-    assert sorted(path.name for path in elsewhere.iterdir()) == ["000001.xml"]
+    assert sorted(path.name for path in elsewhere.iterdir()) == ["000001.sqlite3"]
     with pytest.raises(StorageError, match="link or junction"):
         repair_memory(memory_file)
 
@@ -426,20 +459,24 @@ def test_a_folder_that_cannot_be_listed_stops_a_forget_before_it_commits(
     open_as, memory_file, monkeypatch
 ):
     memory = open_as()
-    (secret,) = _stored(memory.remember([NoteInput(f"The {SECRET} launch moves to spring.")]))
-    sidecar = _sidecar(memory_file)
+    (secret,) = stored_ids(memory.remember([NoteInput(f"The {SECRET} launch moves to spring.")]))
+    sidecar = memory_sidecar(memory_file)
     real = os.scandir
 
     def refused(path=None):
-        if Path(path) == sidecar:
+        if (
+            os.path.samestat(os.fstat(path), sidecar.stat())
+            if isinstance(path, int)
+            else Path(path) == sidecar
+        ):
             raise PermissionError(13, "listing denied")
         return real(path)
 
     before = memory_file.read_bytes()
-    monkeypatch.setattr(os, "scandir", refused)
-    with pytest.raises(StorageError, match="listing denied"):
-        memory.forget([secret], reason="private")
-    monkeypatch.undo()
+    with monkeypatch.context() as fault:
+        fault.setattr(os, "scandir", refused)
+        with pytest.raises(StorageError, match="listing denied"):
+            memory.forget([secret], reason="private")
     assert memory_file.read_bytes() == before
 
 
@@ -461,60 +498,68 @@ def test_a_folder_that_cannot_be_listed_stops_a_forget_before_it_commits(
         ),
     ],
 )
-def test_a_file_outside_the_structure_kite_writes_is_damaged(open_as, memory_file, change):
+def test_unsupported_xml_structure_is_reported_as_damage(
+    open_as, memory_file, change, exported_xml
+):
     memory = open_as()
     memory.remember([NoteInput("Beacon uses port 7070.", source="the runbook")])
-    memory_file.write_text(change(memory_file.read_text("utf-8")), "utf-8")
+    legacy = memory_file.with_suffix(".xml")
+    legacy.write_text(change(exported_xml().read_text("utf-8")), "utf-8")
+    memory_file.unlink()
     with pytest.raises(DamagedMemory, match="shared memory file"):
         memory.recall("beacon")
+    assert not memory_file.exists()
     assert repair_memory(memory_file)["state"] == "restored"
     assert memory.recall("beacon")["notes"]
 
 
 def test_a_forget_that_would_leave_its_note_behind_writes_nothing(open_as, memory_file):
     memory = open_as()
-    (secret,) = _stored(memory.remember([NoteInput(f"The {SECRET} launch moves to spring.")]))
-    before = memory_file.read_bytes()
-    file = MemoryFile(memory_file)
-    with file.edit() as edit:
-        notes = [note for note in edit.snapshot.notes if note.id == secret]
-        copy = ET.fromstring(ET.tostring(edit.root.find("timeline/session")))
-        edit.forget(notes, by="codex", at="2026-12-06T09:30:00Z", reason="private")
-        edit.root.find("timeline").append(copy)
-        with pytest.raises(StorageError, match="would still hold 1 of the notes.*unchanged"):
-            edit.commit()
-    assert memory_file.read_bytes() == before
+    (secret,) = stored_ids(memory.remember([NoteInput(f"The {SECRET} launch moves to spring.")]))
+    # Simulate a delete that succeeds without removing a row.
+    with closing(sqlite3.connect(memory_file, isolation_level=None)) as db:
+        db.execute("CREATE TRIGGER skip BEFORE DELETE ON notes BEGIN SELECT RAISE(IGNORE); END")
+    with pytest.raises(StorageError, match="would still hold 1 of the notes"):
+        memory.forget([secret], reason="private")
+    assert memory.recall("zircon")["notes"][0]["id"] == secret
+    assert check_memory(memory_file)["tombstones"] == 0
 
 
 def test_a_stored_field_longer_than_writes_allow_is_withheld(open_as, memory_file, kite):
     memory = open_as()
     memory.remember([NoteInput("Beacon uses port 7070.")])
     long = "ordinary words about the build " * 80 + "and my salary is 182,000 dollars."
-    xml = memory_file.read_text("utf-8").replace("Beacon uses port 7070.", long)
-    memory_file.write_text(xml, "utf-8")
+    with closing(sqlite3.connect(memory_file, isolation_level=None)) as db:
+        db.execute("UPDATE notes SET text=?", (long,))
     assert memory.recall("build salary")["notes"] == []
-    assert receipts_module.read(memory.receipts_path)[0][-1]["withheld"] == 1
+    assert receipt_log.read(memory.receipts_path)[0][-1]["withheld"] == 1
     (problem,) = check_memory(memory_file)["problems"]
     assert "outside the limits every write enforces" in problem
 
 
 def test_a_newer_policy_version_is_refused_not_repaired(open_as, memory_file):
     open_as().remember([NoteInput("Beacon uses port 7070.")])
-    newer = memory_file.read_text("utf-8").replace('format="1"', 'format="2"')
-    newer = newer.replace('"kite-policy/0.1"', '"kite-policy/0.2"')
-    memory_file.write_text(newer, "utf-8")
+    with closing(sqlite3.connect(memory_file, isolation_level=None)) as db:
+        db.execute("UPDATE meta SET value='2' WHERE key='format'")
+        assert (
+            db.execute("UPDATE meta SET value='kite-policy/0.2' WHERE key='governed'").rowcount == 1
+        )
     with pytest.raises(StorageError, match="newer version of KITE") as raised:
         repair_memory(memory_file)
     assert not isinstance(raised.value, DamagedMemory)
-    memory_file.write_text(newer.replace('format="2"', 'format="1"'), "utf-8")
+    with closing(sqlite3.connect(memory_file, isolation_level=None)) as db:
+        db.execute("UPDATE meta SET value='1' WHERE key='format'")
     with pytest.raises(StorageError, match="kite-policy/0.2, which this version"):
         repair_memory(memory_file)
-    assert "kite-policy/0.2" in memory_file.read_text("utf-8")
+    with closing(sqlite3.connect(memory_file, isolation_level=None)) as db:
+        assert db.execute("SELECT value FROM meta WHERE key='governed'").fetchone() == (
+            "kite-policy/0.2",
+        )
 
 
 def test_a_snapshot_whose_salt_is_cut_short_is_not_restored(open_as, memory_file):
     text, _ = _lose_the_salt(open_as, memory_file)
-    (_sidecar(memory_file) / "salt").write_bytes(b"short")
+    (memory_sidecar(memory_file) / "salt").write_bytes(b"short")
     _damage(memory_file)
     assert repair_memory(memory_file, clock=_clock)["state"] == "unrepaired"
 
@@ -528,11 +573,11 @@ def test_a_snapshot_folder_that_cannot_be_listed_after_a_commit_fails_nothing(
     def unlisted(self):
         raise StorageError("cannot list the folder")
 
-    monkeypatch.setattr(MemoryFile, "versions", unlisted)
-    assert memory.remember([NoteInput("Atlas uses port 8080.")])["stored"]
-    monkeypatch.undo()
-    ops = [record["op"] for record in receipts_module.read(memory.receipts_path)[0]]
-    assert ops == ["remember", "remember"] and b"Atlas" in memory_file.read_bytes()
+    with monkeypatch.context() as fault:
+        fault.setattr(MemorySidecar, "versions", unlisted)
+        assert memory.remember([NoteInput("Atlas uses port 8080.")])["stored"]
+    ops = [record["op"] for record in receipt_log.read(memory.receipts_path)[0]]
+    assert ops == ["remember", "remember"] and memory.recall("Atlas")["notes"]
 
 
 @POSIX
@@ -542,85 +587,94 @@ def test_repair_never_changes_the_mode_of_a_file_a_link_leads_to(open_as, memory
     outside = tmp_path / "outside.txt"
     outside.write_text("someone else's file", "utf-8")
     outside.chmod(0o644)
-    receipts = _sidecar(memory_file) / "receipts.jsonl"
+    receipts = memory_sidecar(memory_file) / "receipts.jsonl"
     receipts.unlink()
     receipts.symlink_to(outside)
     with pytest.raises(StorageError, match="not a file KITE made"):
         repair_memory(memory_file)
-    assert _mode(outside) == 0o644
+    assert file_mode(outside) == 0o644
     with pytest.raises(durable.UnsafeLocation):
         durable.private_file(receipts)
 
 
-def test_a_note_also_listed_as_forgotten_is_damage(open_as, memory_file):
+def test_live_notes_cannot_also_be_forgotten(open_as, memory_file, exported_xml):
     memory = open_as()
-    kept, secret = _stored(
+    kept, secret = stored_ids(
         memory.remember([NoteInput("Beacon uses port 7070."), NoteInput(f"The {SECRET} plan.")])
     )
-    before = memory_file.read_bytes()
+    before = exported_xml().read_bytes()
     memory.forget([secret], reason="private")
-    after = memory_file.read_bytes()
+    after = exported_xml().read_bytes()
     forgotten = re.search(rb"<forgotten.*</forgotten>", after, re.DOTALL)[0]
     both = re.sub(rb"<forgotten[^>]*/>", forgotten, before)
     assert SECRET.encode() in both and b"<gone" in both
-    memory_file.write_bytes(both)
+    with closing(sqlite3.connect(memory_file, isolation_level=None)) as db:
+        db.execute("UPDATE tombstones SET id=?", (kept,))
     with pytest.raises(StorageError, match="lists a note as forgotten that it still holds"):
         open_as().recall("plan")
     with pytest.raises(DamagedMemory, match="lists a note as forgotten"):
-        _parse(both, memory_file)
+        parse_memory(both, memory_file)
     assert repair_memory(memory_file)["state"] == "restored"
-    assert memory_file.read_bytes() == after
+    assert exported_xml().read_bytes() == after
 
 
 def test_a_surviving_source_fingerprint_needs_the_matching_salt(open_as, memory_file):
     memory = open_as()
-    (secret,) = _stored(memory.remember([NoteInput(f"The {SECRET} plan.", source="standup")]))
+    (secret,) = stored_ids(memory.remember([NoteInput(f"The {SECRET} plan.", source="standup")]))
     memory.forget([secret], reason="private")
-    salt_path = _sidecar(memory_file) / "salt"
+    salt_path = memory_sidecar(memory_file) / "salt"
     salt = salt_path.read_bytes()
-    stripped = re.sub(rb' (?:digest|prints)="[^"]*"', b"", memory_file.read_bytes())
+    with closing(sqlite3.connect(memory_file, isolation_level=None)) as db:
+        db.execute("UPDATE tombstones SET digest=NULL, prints=NULL")
+    stripped = MemoryFile(memory_file).sidecar.xml_bytes()
     assert b' source-digest="' in stripped and b' digest="' not in stripped
-    root = _parse(stripped, memory_file)
+    root = parse_memory(stripped, memory_file)
     assert salt_problem(root, salt, salt_path) is None
     assert "is missing" in salt_problem(root, None, salt_path)
     assert "not the one" in salt_problem(root, bytes(32), salt_path)
-    memory_file.write_bytes(stripped)
     salt_path.unlink()
     with pytest.raises(StorageError, match="salt file .* is missing"):
         open_as().remember([NoteInput("Atlas uses port 8080.")])
-    kept = _sidecar(memory_file) / "replaced-20261206T093000Z.salt"
+    kept = memory_sidecar(memory_file) / "replaced-20261206T093000Z.salt"
     kept.write_bytes(salt)
-    assert MemoryFile(memory_file).kept_salt(root) == kept
+    assert MemoryFile(memory_file).sidecar.kept_salt(root) == kept
 
 
-def test_forget_removes_an_unused_topic_whatever_its_parents(open_as, memory_file):
+def test_forget_removes_unused_topics_with_parents(open_as, memory_file, exported_xml, observer):
     memory = open_as()
-    (secret,) = _stored(memory.remember([NoteInput(f"The {SECRET} plan.", topics=["zircon-plan"])]))
+    (secret,) = stored_ids(
+        memory.remember([NoteInput(f"The {SECRET} plan.", topics=["zircon-plan"])])
+    )
     memory.remember([NoteInput("Beacon uses port 7070.", topics=["beacon"])])
-    data = memory_file.read_bytes()
+    data = exported_xml().read_bytes()
     data = re.sub(rb'(code="zircon-plan"[^>]*?) parents="notes"', rb"\1", data)
     data = re.sub(rb'(code="beacon"[^>]*?) parents="notes"', rb'\1 parents="zircon-plan"', data)
     assert data.count(b'parents="notes"') == 0  # as a file from elsewhere might hold them
-    memory_file.write_bytes(data)
-    memory.forget([secret], reason="private")
-    assert b"zircon" not in memory_file.read_bytes()
-    assert b"zircon" not in _every_byte(_sidecar(memory_file))
-    assert b'code="beacon" status="canonical" parents="notes"' in memory_file.read_bytes()
+    memory_file.unlink()
+    memory_file.with_suffix(".xml").write_bytes(data)
+    assert memory.recall("beacon")["notes"]
+    with observer(memory_file):
+        assert memory.forget([secret], reason="private")["forgot"] == [secret]
+        assert not holding(memory_file.parent, b"zircon", including=_wal_files(memory_file))
+    assert b'code="beacon" status="canonical" parents="notes"' in exported_xml().read_bytes()
     assert memory.recall("beacon")["notes"]
 
 
 def test_every_snapshot_kite_keeps_has_a_name_cleanup_removes(open_as, memory_file):
     memory = open_as()
-    (secret,) = _stored(memory.remember([NoteInput(f"The {SECRET} plan.")]))
+    (secret,) = stored_ids(memory.remember([NoteInput(f"The {SECRET} plan.")]))
     file = MemoryFile(memory_file)
-    (only,) = file.versions()
-    only.rename(only.with_name("999999999.xml"))
+    (only,) = file.sidecar.versions()
+    only.rename(only.with_name("999999999.sqlite3"))
     memory.remember([NoteInput("Beacon uses port 7070.")])
-    assert [path.name for path in file.versions()] == ["1000000000.xml", "999999999.xml"]
+    assert [path.name for path in file.sidecar.versions()] == [
+        "1000000000.sqlite3",
+        "999999999.sqlite3",
+    ]
     memory.forget([secret], reason="private")
-    assert sorted(os.listdir(file.snapshots)) == ["000001.xml"]
-    top = "9" * 18 + ".xml"
-    (file.snapshots / top).write_bytes(memory_file.read_bytes())
+    assert sorted(os.listdir(file.sidecar.snapshots)) == ["000001.sqlite3"]
+    top = "9" * 18 + ".sqlite3"
+    (file.sidecar.snapshots / top).write_bytes(memory_file.read_bytes())
     assert memory.remember([NoteInput("Atlas uses port 8080.")])["stored"]  # the write succeeds
-    assert sorted(os.listdir(file.snapshots)) == ["000001.xml", top]
+    assert sorted(os.listdir(file.sidecar.snapshots)) == ["000001.sqlite3", top]
     assert check_memory(memory_file)["snapshot_current"] is False

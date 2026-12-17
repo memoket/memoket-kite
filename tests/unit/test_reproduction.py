@@ -1,5 +1,6 @@
 import io
 import json
+import os
 import tarfile
 import zipfile
 
@@ -152,7 +153,7 @@ def test_offline_verification_recomputes_manifest_score(corpus, tmp_path, monkey
             protocol=sealed.PROTOCOLS["locomo"],
             run=result_dir / "manifest.json",
             score=result_dir / "score.json",
-            sealed=stamped,
+            sealed=None if os.name == "nt" else stamped,
         ),
     )
 
@@ -411,17 +412,28 @@ def test_release_refuses_a_nonempty_output_without_deleting_it(tmp_path):
     assert sentinel.read_text(encoding="utf-8") == "keep me"
 
 
-def test_successful_release_atomically_promotes_from_an_empty_directory(tmp_path, monkeypatch):
+@pytest.mark.parametrize("existing", [False, True])
+def test_release_promotion_to_an_absent_or_empty_directory(tmp_path, monkeypatch, existing):
     tree = tmp_path / "repo"
     pair = _minimal_distribution_pair(tree)
     output = tmp_path / "release"
-    output.mkdir()
+    if existing:
+        output.mkdir()
 
     monkeypatch.setattr(release_package, "REPO_ROOT", tree)
     monkeypatch.setattr(release_package, "load_manifest", lambda _path: _minimal_release_manifest())
     monkeypatch.setattr(release_package, "_released_commit", lambda _manifest, **_: "a" * 40)
     monkeypatch.setattr(release_package, "_source_commit", lambda: "b" * 40)
     monkeypatch.setattr(release_package, "_require_fresh_distributions", lambda _built: pair)
+
+    if existing and os.name == "nt":
+        # MoveFileExW refuses to replace an existing directory, even an empty one.
+        with pytest.raises(PermissionError) as refused:
+            release_package.package_release("v0.1.0", output, tmp_path / "manifest.json")
+        assert refused.value.winerror == 5
+        assert output.is_dir() and not list(output.iterdir())
+        assert not list(tmp_path.glob(".release.staging-*"))
+        return
 
     manifest = release_package.package_release("v0.1.0", output, tmp_path / "manifest.json")
     assert manifest["release"]["status"] == "verified"

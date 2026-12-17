@@ -10,7 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from memoket_kite.agent.storage import receipts
+from memoket_kite.agent.storage import receipt_log
 from memoket_kite.cli import main
 from memoket_kite.handoff.receipts import record
 from memoket_kite.handoff.server import AppServer, HandoffError
@@ -126,7 +126,7 @@ def test_only_builtin_class_names_reach_disk(kite_home):
 def test_concurrent_recovery_and_append_keep_both_receipts(monkeypatch, kite_home):
     path = kite_home / "handoffs.jsonl"
     reading, second_done = threading.Event(), threading.Event()
-    original = receipts._complete_end
+    original = receipt_log._complete_end
 
     def overlapping(fd):
         end = original(fd)
@@ -135,7 +135,7 @@ def test_concurrent_recovery_and_append_keep_both_receipts(monkeypatch, kite_hom
             second_done.wait(0.2)
         return end
 
-    monkeypatch.setattr(receipts, "_complete_end", overlapping)
+    monkeypatch.setattr(receipt_log, "_complete_end", overlapping)
 
     def write():
         record(
@@ -152,7 +152,7 @@ def test_concurrent_recovery_and_append_keep_both_receipts(monkeypatch, kite_hom
         write()
         second_done.set()
         first.result()
-    assert len(receipts.read(path)[0]) == 2
+    assert len(receipt_log.read(path)[0]) == 2
 
 
 @pytest.mark.skipif(os.name != "posix", reason="checks POSIX process groups")
@@ -248,6 +248,7 @@ def test_a_thread_removed_during_approval_reports_a_changed_conversation(
     assert execute(approved, capsys, monkeypatch) == (1, "", f"kite: {CHANGED}\n")
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="symlinks need extra rights on Windows")
 def test_symlinked_project_paths_keep_the_spelling_bound_to_the_press(
     codex, project, capsys, monkeypatch
 ):

@@ -9,7 +9,8 @@ import type { Call, Ctx, ItemDepth, ItemKind, ItemLevel, ItemReason, ItemSource,
 import { parseCommand } from './bash'
 import type { ParsedCommand } from './bash'
 import { classifyPath, sharedMemoryOp } from './classify'
-import { RULES, displayPath, globBase, hasGlob, isSecretName, isUnder, matchGlob, resolvePath, secretFileRule, splitMcp } from './rules'
+import { displayPath, isAbsolutePath, isUnder, isWindowsPath, resolvePath } from './paths'
+import { RULES, globBase, hasGlob, isSecretName, matchGlob, secretFileRule, splitMcp } from './rules'
 import type { ConnectorKind, Rules } from './rules'
 import { findSecrets, hasAssignedValue, labelMasker, maskSecrets, MASK, secretKinds } from './secrets'
 import { contentSignals, CONTENT_SCAN, judgeItem, matchedTerms, reasonSignals } from './sensitivity'
@@ -1081,10 +1082,15 @@ export function isAgentMemory(abs: string, home: string, rules: Rules = RULES): 
   return (rules.agentMemoryPaths ?? RULES.agentMemoryPaths).some(glob => matchGlob(glob, abs, home))
 }
 
+export function isInstructionName(abs: string): boolean {
+  return (isWindowsPath(abs) ? /[\\/](?:CLAUDE|AGENTS)\.md$/i : /\/(?:CLAUDE|AGENTS)\.md$/).test(abs)
+}
+
 /** Only the person's global Claude instructions and the two project instruction filenames. */
 export function isInstructionFile(abs: string, ctx: Ctx, rules: Rules = RULES): boolean {
-  if (abs === ctx.home + '/.claude/CLAUDE.md') return true
-  if (!/\/(?:CLAUDE|AGENTS)\.md$/.test(abs) || rules.agentHomes.some(dir => isUnder(abs, ctx.home + '/' + dir))) return false
+  if (!isInstructionName(abs)) return false
+  if (isWindowsPath(abs) ? matchGlob('~/.claude/CLAUDE.md', abs, ctx.home) : abs === ctx.home + '/.claude/CLAUDE.md') return true
+  if (rules.agentHomes.some(dir => isUnder(abs, ctx.home + '/' + dir))) return false
   if (isToolingFile(abs, false, rules)) return false
   const category = classifyPath(abs, ctx, 'read', rules).category
   return category === 'instructions' || category === 'project' || category === 'other_project'
@@ -1875,7 +1881,7 @@ function capped(items: readonly Judged[], rules: Rules): Judged[] {
  * its name, never kept on it.
  */
 function whereOf(d: Draft, home: string | undefined, rules: Rules): string | undefined {
-  if (home === undefined || (d.source !== 'files' && d.source !== 'docs' && d.source !== 'photos') || d.ref === undefined || !d.ref.startsWith('/')) return undefined
+  if (home === undefined || (d.source !== 'files' && d.source !== 'docs' && d.source !== 'photos') || d.ref === undefined || !isAbsolutePath(d.ref)) return undefined
   const root = personalRoots(home.replace(/\/+$/, ''), rules).find(r => isUnder(d.ref!, r))
   if (root === undefined) return undefined
   const inner = d.ref.slice(root.length).split('/').filter(part => part !== '')
@@ -1971,7 +1977,7 @@ export function extractItems(call: Call, judgement: Judgement, ctx: Ctx | ItemCt
     }
     drafts.unshift(...keys)
     for (const d of drafts) {
-      if (!d.origin && d.ref?.startsWith('/')) d.origin = fileOrigin(d, ctx.home, isInstructionFile(d.ref, ctx, rules), rules)
+      if (!d.origin && d.ref && isAbsolutePath(d.ref)) d.origin = fileOrigin(d, ctx.home, isInstructionFile(d.ref, ctx, rules), rules)
     }
     return drafts.length === 0 ? [] : finalize(drafts, call, rules, ctx.home, evidence)
   } catch {
@@ -2156,8 +2162,8 @@ function ownPart(item: Pick<MemoryItem, 'connector' | 'ref' | 'isMixed' | 'isBes
 
 function fileOrigin(item: Pick<MemoryItem, 'source' | 'ref'>, home: string | undefined, instructions = false, rules = RULES): NonNullable<MemoryItem['origin']> {
   if (instructions) return { label: 'your instructions' }
-  const prefix = (home ?? '').replace(/\/+$/, '') + '/'
-  const relative = prefix !== '/' && item.ref?.startsWith(prefix) ? item.ref.slice(prefix.length).split('/') : []
+  const path = item.ref && isAbsolutePath(item.ref) ? displayPath(item.ref, (home ?? '').replace(/\/+$/, '')) : ''
+  const relative = path.startsWith('~/') ? path.slice(2).split('/') : []
   if (item.source === 'memory') {
     const agents: Record<string, string> = { '.claude': 'by Claude', '.codex': 'by Codex', '.gemini': 'by Gemini' }
     return { label: agents[relative[0] ?? ''] ?? 'agent memory' }
@@ -2252,7 +2258,7 @@ export function detailLocation(item: DetailItem, home?: string): string | undefi
   const loaded = item.loadedAtStart || item.connector === 'Context'
   const how = provenanceWords({ loadedAtStart: loaded, importedFrom: item.importedFrom })
   if (item.kind === 'key') return [item.origin?.label, ...how].filter(Boolean).join(', ') || undefined
-  if (loaded || (item.ref?.startsWith('/') && item.pointer === undefined && !item.tool?.startsWith('mcp__'))) {
+  if (loaded || (item.ref && isAbsolutePath(item.ref) && item.pointer === undefined && !item.tool?.startsWith('mcp__'))) {
     const origin = item.origin ?? fileOrigin(item, home)
     return [origin.label, origin.folder, ...how].filter(Boolean).join(', ')
   }

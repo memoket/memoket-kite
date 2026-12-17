@@ -44,9 +44,45 @@ def _normalized(text: str) -> tuple[str, list[tuple[str, bool]]]:
     return " ".join(unit for unit, _ in units) or normal.strip(), units
 
 
+_WIDE_LETTERS = str.maketrans(
+    "ＡＢＣＤＥＦＧＨＩＪＫＬＭＮＯＰＱＲＳＴＵＶＷＸＹＺａｂｃｄｅｆｇｈｉｊｋｌｍｎｏｐｑｒｓｔｕｖｗｘｙｚ",
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz",
+)
+_WEEKDAY = re.compile(
+    r"(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)s?", re.ASCII | re.I
+)
+
+
 def canonical(text: str) -> str:
-    """The same spelling and spacing used for retry detection and exact forget matches."""
-    return _normalized(text)[0]
+    """Normalize plain prose for duplicate detection only."""
+    original = prose = text
+    if not text.isascii():
+        original = unicodedata.normalize("NFC", text)
+        prose = unicodedata.normalize("NFC", text.translate(_WIDE_LETTERS))
+    if prose.endswith((".", "!")):
+        prose = prose[:-1]
+    words = [word for word in prose.split(" ") if word]
+    if len(words) < 2 or prose.endswith(" ") or not all(map(str.isalpha, words)):
+        return original
+    first = words[0]
+    if not first[0].isascii() or first.lower() in {"may", "will"}:
+        return " ".join(words)
+    capitals = True
+    weekday = False
+    for i, word in enumerate(words):
+        if _WEEKDAY.fullmatch(word):
+            weekday = True
+            words[i] = word.lower()
+        elif not word.isupper() or (len(word) <= 3 and word not in {"THE", "AND", "FOR"}):
+            capitals = False
+    if capitals:
+        return " ".join(words).capitalize()
+    # Capitalization can distinguish names and units.
+    if first in {"an", "the", "my", "our", "your", "their", "dr"} or (
+        weekday and prose.islower() and len(first) > 2
+    ):
+        words[0] = first.capitalize()
+    return " ".join(words)
 
 
 def fingerprint(text: str, salt: bytes) -> Fingerprint:

@@ -10,12 +10,12 @@ import { judge } from './classify'
 import { extractItems } from './items'
 import type { Call, ItemDepth, ItemKind, ItemLevel, ItemSource, MemoryItem } from './model'
 import { isHeldNote } from './model'
-import { isAbsolutePath } from './policy'
-import { RULES, resolvePath, secretFileRule } from './rules'
+import { isAbsolutePath, isWindowsExecutable, isWindowsPath, resolvePath } from './paths'
+import { RULES, secretFileRule } from './rules'
 import type { Rules } from './rules'
 import { classOrder, judgeItem } from './sensitivity'
 import { maskSecrets } from './secrets'
-import { homeOf, kiteHomeOf, userRulesOf } from './store'
+import { homeOf, kiteHomeOf, userRulesOf, windowsHost } from './store'
 import type { TaskItem, TaskView } from './view'
 import { memoryKey, reasonWord } from './view'
 
@@ -441,6 +441,9 @@ export async function kiteCommandOf($: Dollar): Promise<string | undefined> {
     const json = JSON.parse(await $.fs.read(`${folder}/kite.json`)) as unknown
     const kite = isRecord(json) ? json.kite : undefined
     if (typeof kite !== 'string' || !isAbsolutePath(kite)) return undefined
+    if (await windowsHost($) || isWindowsPath(folder) || isWindowsPath(kite)) {
+      if (!isWindowsExecutable(kite, 'either')) return undefined
+    }
     return (await $.fs.exists(kite)) ? kite : undefined
   } catch {
     return undefined
@@ -546,10 +549,16 @@ async function prepare($: Dollar, direction: Direction, thread?: string, isComma
   return endWords(h.line)
 }
 
+/** Match Python's spelling of the Windows transcript path. */
+async function transcriptOf($: Dollar): Promise<string> {
+  const { platform, transcriptPath } = await $.session.info()
+  return ['win32', 'windows'].includes(platform) && isWindowsPath(transcriptPath) ? transcriptPath.replace(/\//g, '\\') : transcriptPath
+}
+
 /** The command's `--prepare` for this session, validated and read into a card. Throws one of ERRORS. */
 async function check($: Dollar, h: Held, kite: string, direction: Direction, thread?: string): Promise<Card> {
   const sessionId = h.sessionId
-  const source = thread ?? (await $.session.info()).transcriptPath
+  const source = thread ?? await transcriptOf($)
   if (!source) throw new Error(CHANGED)
   const destination = direction === 'to-codex' ? 'Codex' : sessionId
   let provider: string | undefined
@@ -619,7 +628,7 @@ function cardWords(card: Card): string {
 }
 
 async function verifySession($: Dollar, h: Held, p: Prepared): Promise<void> {
-  const matches = p.direction === 'to-codex' ? (await $.session.info()).transcriptPath === p.source :
+  const matches = p.direction === 'to-codex' ? await transcriptOf($) === p.source :
     await currentProvider($) === p.provider && p.destination === h.sessionId
   const sessionId = await $.session.id()
   if (!matches || sessionId !== h.sessionId || held !== h) throw new Error(CHANGED)

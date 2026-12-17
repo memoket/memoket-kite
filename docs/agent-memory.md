@@ -133,10 +133,10 @@ registers, except Claude Code, which setup registers as `claude-code`.
 Run `claude mcp get kite_memory` or `codex mcp get kite_memory`, then open
 `/mcp` in that host. Other agents list MCP servers in their settings or with
 their own `mcp list` command. Look for `kite_memory` (`kite-memory` in Gemini
-CLI) with `overview`, `recall`, `request_access`, `remember` and `forget`.
-The host may prefix names, as in `mcp__kite_memory__recall`.
-Add `--read-only` to the server command to offer only `overview`, `recall`
-and `request_access`. This limits approvals to the current session.
+CLI) with `overview`, `recall`, `history`, `request_access`, `remember` and
+`forget`. The host may prefix names, as in `mcp__kite_memory__recall`.
+Add `--read-only` to the server command to offer only `overview`, `recall`,
+`history` and `request_access`. This limits approvals to the current session.
 
 From your project folder, try the same memory from the terminal:
 
@@ -152,7 +152,7 @@ ask the agent to recall the release decision. A shared note includes its id,
 source (when supplied) and writer. Notes you write at the terminal list
 `user` as the writer. Each server uses its registered `--agent` identity.
 
-Use `--json` on recall or overview to see your results as JSON.
+Use `--json` on recall, history or overview to see your results as JSON.
 `kite remember --topic` is repeatable. To write a preference that applies
 across projects, add `--kind preference --everywhere`. Add `--speaker other`
 when the note records what someone else said. The memory commands
@@ -192,16 +192,18 @@ keeping `everywhere` preferences, add this read rule to `$KITE_HOME/policy.json`
 ```
 
 <a id="the-four-tools"></a>
+<a id="mcp-tools"></a>
 
-## MCP tools
+## Memory tools
 
 | Tool | Input | Result |
 | --- | --- | --- |
 | `overview` | none | Up to eight newest visible notes, totals, policy status and, when any note is due, a review list. |
 | `recall` | Nonempty `query` (up to 2,000 UTF-16 units), optional `all_projects` and `limit` (1 to 50, default 8). | The best matching visible notes. |
+| `history` | One `note_id` and optional `all_projects`. | Visible revisions of the note, with each decision before its successor. |
 | `request_access` | 1 to 100 `ids` and a nonblank `reason` up to 300 characters. | Approved notes or `"granted": false`. |
-| `remember` | `notes`, a batch of 1 to 20. | Per-note results, similar earlier notes and the outcome of replacements. |
-| `forget` | 1 to 100 `ids`, optional `reason` (`wrong`, `outdated`, `private`, or the default `unspecified`). | `forgot`, `not_found` and guidance about existing copies. |
+| `remember` | `notes`, a batch of 1 to 20. | Per-note results, similar earlier notes and the ids of any superseded or removed notes. |
+| `forget` | 1 to 100 `ids`, optional `chain` (default false) and `reason` (`wrong`, `outdated`, `private`, or the default `unspecified`). | `forgot`, `not_found`, any `withdrawn` sources and guidance about existing copies. |
 
 ### Writing notes
 
@@ -213,7 +215,13 @@ keeping `everywhere` preferences, add this read rule to `$KITE_HOME/policy.json`
 | `source` | Optional quote, file reference or commit, up to 2,000 UTF-16 units. Blank means absent. |
 | `scope` | `project` by default. Use `everywhere` only for a preference that applies to every project. |
 | `speaker` | `self` (default) when the words are the writer's, `other` when the text quotes or closely paraphrases what someone else said. |
-| `replaces` | Ids this note supersedes. KITE checks that the writer can remove all targets before saving the replacement. |
+| `supersedes` | Up to 100 earlier note ids to keep as history when a decision changes. |
+| `valid_until` | Last day to include the note in recall and overview, in UTC. Use YYYY-MM-DD. |
+| `replaces` | Up to 100 earlier note ids to erase permanently when correcting a mistake. |
+
+Choose either `supersedes` or `replaces` for each note. KITE refuses a note
+that gives ids for both. If different notes in a batch try to supersede and
+erase the same id, KITE refuses both requests and processes unrelated notes.
 
 Most emoji count as two UTF-16 units. KITE screens text and source in note
 mode, and topics in both label and note mode. One match can mark the whole
@@ -245,25 +253,86 @@ Indices start at zero. A memory refusal names the index, deciding field,
 code (`invalid`, `secret`, `never`, `forgotten` or `policy`) and rule.
 For a secret, the notice suggests `kite secret add NAME` or reports a
 format, length or keychain problem. It never repeats the value.
-A retry returns the existing id when the normalized text matches a live note
-by the same agent in the same project, scope and speaker, even if the note is held.
-An agent repeating a note it may read in full, with the same source and
-speaker, also gets that note's id back. For `everywhere` preferences that holds across
-projects. A note by someone else that it may not read in full never matches.
-Session approval counts for duplicate and similarity checks. Terminal writes
-and separately approved [keychain offers](#keep-a-secret-in-the-system-keychain)
+
+A retry returns the existing id when the text matches a current note by
+the same agent in the same project, scope and speaker, even if the note is
+held. Superseded and expired notes cannot supply a match or a suggestion.
+This also applies to expired notes written earlier in the same batch.
+
+For plain sentences, KITE allows differences such as repeated spaces, a
+final period or exclamation point, and some changes in capitalization.
+Numbers, operators and punctuation inside names or dates stay significant.
+For example, `Set offset to -5.` and `Set offset to +5.` are separate
+statements. A close rewrite can still appear under `similar`.
+
+When another agent remembers the same text in that project, scope and
+speaker, KITE can add its name, date and source to the same note. This
+requires full read access without session approval and a successful write
+check on the new contribution. The existing note keeps its end date.
+KITE returns its id with `existing: true`. A retry adds nothing. Without a
+bound project, agents cannot merge or supersede one another's `everywhere`
+preferences.
+
+Other writers' notes must be fully readable to match. With session approval,
+an agent can retry another agent's note with the same text and source and get
+the existing id. Any listed source on a merged note can supply that match.
+It can also see similar notes. Session approval cannot
+authorize merging, replacing, superseding or forgetting a note.
+Terminal writes and separately approved [keychain offers](#keep-a-secret-in-the-system-keychain)
 each create their own notes.
 
 A newly stored note lists up to three `similar` notes the writer may read in
 full, newest first, when their text is nearly the same (the close-rewrite rule
 below), including notes stored earlier in the same call. The note is still
-stored. [Forget and replace](#forget-and-replace) applies to notes in the
-bound project and `everywhere` notes.
+stored. Use `supersedes` when a decision changes. Both `replaces` and
+`forget` reach the bound project and `everywhere` notes, within the limits
+in [Forget and replace](#forget-and-replace).
 
 The writer must be able to remove every replacement target. An id retried
 in the same batch is unavailable. KITE lists unavailable ids under `not_found`
 and refuses that draft under `kite.write.replaces` with field `replaces`.
 It leaves the targets in place and checks other drafts independently.
+
+### Change a decision
+
+Find the decision id with `kite recall` or `kite overview`. To move releases
+to Friday and keep the earlier decision in history, run
+
+```bash
+kite remember "Cut releases on Fridays." --kind decision --supersedes m20261205k3x9qaF1
+kite history m20261205k3x9qaF1
+```
+
+Repeat `--supersedes ID` to update several decisions together. Each id must
+belong to the bound project and the same scope as the new note, even for an
+`everywhere` preference. An agent can supersede a note it wrote or may read
+in full without session approval. For another writer's held note, it needs
+a saved grant. If any id is out of reach or already superseded, KITE reports it
+under `not_found` and skips that new note. A successful change lists the
+earlier ids under `superseded`.
+
+Recall and overview show only the latest decision. Use `kite history ID`
+with any id in the chain to see the earlier decisions, including expired ones.
+History checks the current policy, grants and session approval separately
+for each revision. Held revisions show cards. A withheld starting id returns
+no notes. When both ends of a link are visible, history lists the
+successor id in `superseded_by`, the writer in `superseded_by_agent` and the time
+in `superseded_at`. Use `--all-projects` and `--json` as for recall.
+When a chain exceeds the read limit, KITE gives priority to the requested
+revision and its neighbors. Run history on another visible id to see more.
+
+### Give a note an end date
+
+Run `kite remember "Freeze releases for the audit." --valid-until 2027-03-31`
+to show the note through March 31 UTC. At midnight on April 1 it leaves
+recall, overview and review. Recall reports the number of expired notes in
+`expired` and overview uses `totals.expired`. Both omit zero counts and
+exclude withheld notes.
+
+Run `kite memory check` to find expired ids. To extend a note, run
+`kite memory extend ID --valid-until 2027-04-30` in its project. The new date
+must be later than the old date and no earlier than today. Only the person
+can extend a note. A superseded decision stays in history.
 
 ### Reading notes
 
@@ -297,17 +366,28 @@ the hint says so. A `summary` rule returns a card without the marker.
 A grant or request cannot override `summary` or `withhold`.
 
 When standard input and standard output are both terminals, `kite recall`,
-`kite overview` and `kite memory review` show held notes in full under
+`kite history`, `kite overview` and `kite memory review` show held notes in full under
 `kite.read.person`. A withheld note stays hidden. If either stream is
 redirected, KITE applies the read rules for an agent named `cli` without
 using grants. These rules apply to JSON output too.
+
+A merged note appears once. When the policy shares it, `sources` lists every
+contributor's `by`, `at` and optional `source`. The first contribution also
+supplies the usual top-level fields. KITE checks each writer's original
+wording, source and topics under the current policy. It also applies the
+policy to the union of their classes. The most restrictive result governs
+the entire note, including which words can match a search. A held note
+shows no sources. Even the first writer can see a card if another
+contributor adds sensitive information. To release the note, one grant or
+session approval must cover every class that caused a hold across all
+contributions. Separate permissions do not combine.
 
 Recall ranks visible fields by keyword relevance, with double weight for
 labels and the last committed note first on ties. Hidden words cannot produce
 a match. After approval you can still search by a class shown on the card,
 such as `health`. Overview counts notes by kind and shows the 20 most frequent
 topics of shared notes and the 20 most frequent classes of held notes.
-Each `overview` or `recall` reply fits in 16,384
+Each `overview`, `recall` or `history` reply fits in 16,384
 bytes of UTF-8, including totals. A row that would exceed the budget is
 skipped and counted under `omitted`.
 
@@ -363,9 +443,9 @@ read another agent's note from another project: summary (kite.read.sensitive)
 `kite policy explain` shows how the rules apply when the agent reads its own
 note or another agent's note. It ignores grants. Both `kite policy explain -`
 and `kite remember -` accept standard input.
-An unreadable or invalid policy stops `recall`, `request_access` and
-`remember`. Run `kite policy
-check`, fix the file and retry. The server checks it on every operation.
+An unreadable or invalid policy stops `recall`, `history`, `request_access` and
+`remember`. Run `kite policy check`, fix the file and retry. The server checks
+the policy on every operation.
 Overview still reports the error count and forget still works. Rule order,
 recognition and overrides are described in the [policy specification](../governance/README.md).
 
@@ -383,9 +463,11 @@ the reason as the agent's words after removing control characters.
 | Allow for six months (`always`) | A saved grant for the same scope under `kite.read.granted`. A read-only server omits this choice. |
 | Don't allow | No text. Until the server process ends, KITE skips questions for this agent and project if any deciding class overlaps the refusal. Declining or cancelling has the same effect. |
 
-If a hold has no deciding class, approval and refusal cover only the
-requested notes while the notes and rule stay unchanged. KITE offers no
-six-month grant for a batch containing such a hold.
+For a merged note, the question lists the deciding classes from every
+source. If any source needs approval without a deciding class, you can
+allow only that revision. The approval expires if the revision or any
+contributing decision changes. A refusal also covers every deciding class.
+KITE offers no six-month grant for a batch containing such a hold.
 
 KITE returns already approved notes without asking. If a batch also needs
 new permission and you decline, the entire request returns `"granted": false`
@@ -411,7 +493,7 @@ kite grants revoke --all
 
 `kite grants` lists active grants and expiry dates. Adding or revoking
 requires a terminal for input and output. Use the printed id to revoke one
-grant. `--all` revokes grants across every project in this KITE folder.
+grant. `--all` revokes grants across every project in this memory for the current KITE home.
 
 Each grant lasts 182 days. One grant for this agent and project must cover
 every class that caused the hold. For example, a note held for health and
@@ -419,12 +501,11 @@ salary needs both in the same grant. Grants cannot release `everywhere`
 preferences, notes from another project or holds without a deciding class.
 KITE ignores expired grants and drops them on the next grant change.
 
-A damaged or unreadable `grants.json` gives no access. The file must fit in
-4 MiB and contain only valid grants. `kite grants` and `kite memory check`
-report problems.
+The local database stores grants. Damaged or unreadable grants give no
+access. Use `kite grants` or `kite memory check` to diagnose a problem.
 
 If `kite memory check` reports an interrupted change, retry with the same
-memory file. Affected grants give no access. Before the next change, KITE
+memory. Affected grants give no access. Before the next change, KITE
 cancels an unfinished grant or completes the revocation and writes missing
 receipts. Bulk revocation stays in effect while receipts are pending.
 
@@ -432,7 +513,8 @@ receipts. Bulk revocation stays in effect while receipts are pending.
 
 KITE refuses the original text containing a secret. Over MCP, `remember`
 can ask once per batch whether to keep the values. The prompt shows the
-agent and kinds of secrets without displaying their values.
+agent, project, classes, kinds of secrets and number of affected notes.
+It leaves out the values.
 
 With **Keep**, KITE stores each value in the system keychain, preserving
 line breaks. It generates a name from the agent, secret type and four
@@ -447,8 +529,8 @@ twice creates two keychain items and two notes with distinct ids.
 KITE refuses secrets if you decline or cancel, the client cannot ask, or
 the keychain is unavailable. Overlapping matches or more than three matches
 in a batch also prevent storage. Each repeated topic counts. KITE refuses
-any note that would retain a plain copy in its text, source, topics or
-replacement ids. Unrelated notes can still be stored.
+any note that would retain a plain copy in its text, source, topics,
+`replaces` or `supersedes` ids. Unrelated notes can still be stored.
 
 To keep a value out of the agent's conversation, enter it at a terminal.
 
@@ -464,10 +546,13 @@ kite secret remove staging
 
 All four commands require a terminal for input and output. Enter the value
 at the hidden prompt. KITE uses `/usr/bin/security` on macOS and `secret-tool`
-on Linux. Other platforms lack a backend. The keychain service is `memoket-kite`.
-The account uses the resolved memory path as spelled on disk and the secret
-name. To find an item indexed with different capitalization, pass the original
-spelling to `--memory`.
+on Linux. On Windows it uses Credential Manager. Credentials stay on this
+computer and can hold up to 2,560 UTF-8 bytes. Secret names are case-sensitive
+on all three platforms. The keychain service is `memoket-kite`.
+Each new item has a unique account tied to the memory and name. The `.xml` and
+`.sqlite3` paths for the same memory share a keychain account, so migration
+preserves existing accounts. To find an item indexed with different
+capitalization, pass the original spelling to `--memory`.
 
 The project note reads “A secret named staging is kept in the system keychain.”
 Its source is `keychain:staging`. KITE appends the optional note and screens
@@ -477,7 +562,22 @@ Forgetting it leaves the keychain item in place. The list marks a missing
 placeholder. Use `show` to display a value and `remove` to delete the keychain
 item and any remaining placeholder. When several names share a note,
 removing one deletes the note and leaves the other keychain items in place.
+The database records the name, memory id, placeholder id and creation time.
 Remove a name before reusing it.
+
+KITE first confirms that each new account is unused. It records the account
+identifiers and salted fingerprints of the exact values before writing the
+batch. These private records stay beside the receipt log, outside portable
+exports. Keep this folder with the database.
+An older account still uses the original memory prefix and name.
+
+SQLite commits each batch of names and placeholders together. Removal
+records the request when it erases the placeholder, even if the note is
+already gone. `kite memory check` reports interrupted changes. Run
+`kite memory repair` with the same memory and home. Repair keeps committed
+items and finishes pending removals or cleanup of incomplete writes.
+It verifies the account and exact fingerprint before deletion. A changed
+item or an uncertain lookup leaves the name reserved for another attempt.
 
 If the keychain confirms that the item is absent, removal clears the local
 records. If the result is uncertain, the name stays on the list even if
@@ -489,31 +589,61 @@ to clear the name and any remaining placeholder without changing the keychain.
 
 Run `kite forget ID --reason private` to remove a note and its unused sources
 and topics. You can forget any note of the bound project and any `everywhere`
-note. An agent can forget or replace notes it wrote or can read in full
-without session approval. For another writer's held note, it needs a saved
-grant. **Allow for this session** gives no permission to forget or replace.
+note. Add `--chain` to erase all linked decisions, including earlier ones.
+Forgetting one decision keeps the remaining links connected where possible.
+Forgetting the newest decision leaves the older ones in history.
 
-KITE keeps the id, time, writer, reason and salted fingerprints of the
-text and source in a tombstone. Agents cannot
-write the same text back in either field. Close rewrites are also blocked when
-at least three three-word runs (three-character runs in CJK text) match and
-cover at least 80% of the smaller fingerprint set. KITE does not detect
-paraphrases. A refusal with code `forgotten` does tell the writer that a
+An agent can forget or replace a note it wrote or may read in full
+without session approval. For another writer's held note, it needs a saved
+grant. On a merged note it can remove only its own contribution. If others
+remain, the note keeps its id and the result lists it under `withdrawn`.
+If the first writer leaves, the next writer's wording and source become
+the main entry. The last contributor removes the note.
+
+An agent must start a chain forget at a note it can erase or withdraw from.
+KITE follows links in both directions and checks each note separately.
+A readable note shared by other writers can connect two decisions the
+agent can erase. That shared note stays in place.
+At the terminal, `kite forget` removes the note and all its sources.
+
+KITE keeps a tombstone with the id, time, writer, reason and salted
+fingerprints of text and source. A source withdrawal has its own tombstone.
+Agents cannot write the same text back in either field. KITE also blocks
+close rewrites until it [prunes their fingerprints](#prune-fingerprints).
+At least three three-word runs (three-character runs in CJK text) must
+match and cover at least 80% of the smaller fingerprint set. KITE does not
+detect paraphrases. A refusal with code `forgotten` tells the writer that a
 forgotten note said nearly the same. A retry of a note that is still stored
 returns its id even when a forgotten note resembles it.
 
 Sources that simply point somewhere can be reused. Examples include
 `file:src/app.py`, `https://example.com/runbook`, `src/app.py`, `src/beacon/`
 and a 7 to 40 digit hex commit id such as `3f2a9c1`. Other sources, including
-quotes without spaces, are fingerprinted. Replacing a note leaves no
+quotes without spaces, are fingerprinted. Erasing a note with `replaces` leaves no
 fingerprints, so a correction can reuse its wording. You can also re-enter
 a forgotten note yourself with `kite remember`.
 
-A forget or replace also deletes every [snapshot](#snapshots-and-repair),
-every kept damaged file and any memory kept by an import before the new file is
-written, so the forgotten text stays nowhere in the memory's folder. Copies
-outside it, such as operating system backups, synced folders and exports you
-made, are out of KITE's reach.
+KITE validates a forget, source withdrawal or permanent replacement and records a pending erase in the
+same transaction. If clearing the record could affect notes, KITE tests
+that step before discarding any copies. A failed check leaves the database
+and [snapshots](#snapshots-and-repair) unchanged.
+
+Before committing, KITE removes snapshots, the recorded XML migration
+backup, damaged copies and backups kept by imports. If any removal fails,
+the database stays unchanged. Copies already removed stay deleted. Retry
+the operation after resolving the error.
+
+SQLite clears deleted content. KITE checkpoints the database and truncates
+the write-ahead log before clearing the erase record. If clearing it could
+change the memory, KITE validates the result again. The next snapshot
+contains the remaining notes. Transcripts, external backups, synced copies
+and exports you made may still contain the original text.
+
+An open query can delay the checkpoint. After five seconds, KITE reports
+that the change committed and the receipt was written, but erasure is
+incomplete. An interruption after commit can also leave an erase pending.
+Use `kite memory check` to see the repair command. Close the other query
+and run repair, or let the next write or import finish the erase.
 
 ## Keep the memory healthy
 
@@ -524,16 +654,25 @@ A note is due for review when it is:
 | --- | --- |
 | `similar` | The older of two near-identical notes in the same project and scope. Only notes the reader may see in full are compared, each with at most 2,000 notes that share its wording. |
 | `old-todo` | A todo older than 30 days. |
-| `unused` | Older than 90 days and not returned by any recall in 90 days. Listed only when the receipts reach back 90 days; after an import, they count from how far back the export's receipts recorded the use of its notes. |
+| `unused` | Older than the review interval with no recall or history result in that interval. The default is 90 days. |
 
 `overview` adds a `review` object with the count and up to five due notes.
 The skill asks agents to mention it and to forget a note only when you agree
 or when they have confirmed it is done or wrong.
 
+Set `KITE_UNUSED_DAYS` to a whole number from 1 to 365000 to change the
+interval. KITE requires continuous receipt history for the full interval.
+After a missing log, a damaged receipt or an incomplete line, KITE counts
+known reads but waits for a full interval of intact records before calling a
+note unused. Opening overview or review does not count as a read. Unused
+notes remain available.
+
 | Command | Use |
 | --- | --- |
 | `kite memory review` | List every due note with its reason and print `kite forget` commands, at most 100 ids each, for the due notes reachable from this folder. `--all-projects` widens the list. |
-| `kite memory check` | Check the file, its format, the salt, permissions, grants and the receipt logs, and print the note count, file size and number of snapshots. Exit 1 when something needs action. Changes nothing. |
+| `kite memory check` | Check the database, grants, secret names, salt, permissions and receipt logs. List expired and unused ids, note count, file size and number of snapshots. Expiry and inactivity alone leave the exit status at zero. |
+| `kite memory extend ID --valid-until YYYY-MM-DD` | Extend a dated note, including one that expired. |
+| `kite memory prune` | Retire eligible fingerprints for close rewrites. Add `--every-days N` to skip runs that are not due. |
 | `kite memory repair` | Restore a damaged or missing file from its newest good snapshot, and tidy the memory's folder. See [Snapshots and repair](#snapshots-and-repair). |
 | `kite memory export PATH` | Write the memory, its salt, its receipts and the policy file to one private file. `--jsonl` writes every note with its full text instead. See [Back up and move](#back-up-and-move). |
 | `kite memory import PATH` | Install an export. `--replace` replaces a memory that has notes and keeps it to go back to. `--accept-policy` installs an export made under other policy rules. |
@@ -543,6 +682,24 @@ or when they have confirmed it is done or wrong.
 A project's id comes from its folder path, so moving or renaming the folder
 starts a new project. Use `kite memory projects` and `kite memory move` to
 bring the notes along.
+
+### Prune fingerprints
+
+KITE keeps forgotten ids and salted digests for exact matches. After 365
+days, it can discard the larger sets of fingerprints used to detect close
+rewrites. A close rewrite may then pass the write check. Exact matches
+remain blocked. KITE checks snapshots and defers pruning if a copy could
+restore the text or cannot be checked. Kept archives, migration backups,
+damaged copies and unfinished erasures also delay pruning.
+
+Run `kite memory prune` once or let `kite memory repair` check for eligible
+fingerprints. For a scheduled check, have your scheduler call
+`kite memory prune --every-days 30` daily. KITE uses the last pruning receipt
+to skip calls until 30 days have passed. If that receipt rotates out of the
+log, KITE checks again. Each run has a unique id and records the number
+of tombstones it pruned or deferred. Use `--json` for the result, including
+whether KITE skipped the run. If receipt delivery is interrupted after
+pruning, the next pruning run or repair uses that id to finish delivery once.
 
 ## Receipts and the Memory Console
 
@@ -558,7 +715,9 @@ TIME                  AGENT        CALL                   PROJECT       RESULT
 ```
 
 Receipts record ids, actions, rules and counts, including requests that
-release no text. A read under `kite.read.granted` identifies the grant.
+release no text. A `remember` receipt lists the ids it superseded or merged.
+A `forget` receipt distinguishes source withdrawals from full erasures.
+A read under `kite.read.granted` identifies the grant.
 Grant and revocation receipts include the agent, classes, project id,
 decision method and grant id when applicable. The `how` field distinguishes
 session approval (`once`), a saved grant from a prompt (`ask`) and a terminal
@@ -566,11 +725,11 @@ grant (`cli`). Receipts omit text, topics, sources, queries, the agent's
 reason and paths. KITE flushes the receipt before returning data.
 If a write committed first and its receipt fails, the error says the memory
 was changed. The receipts command skips an incomplete final line and reports it.
-A receipt log that is a symbolic link, not a regular file or a file with a
-second name is refused: KITE does not append to it, move it or export it.
+KITE accepts only regular, single-link receipt logs. The same check applies
+to reads, appends, rotation, merges and exports.
 
 The [Claude Code Console](../plugins/kite/README.md) and [Codex Console](../plugins/kite-codex/README.md)
-show returned notes under **Shared memory**. A held note is tagged **Held**,
+show recall and overview results under **Shared memory**. A held note is tagged **Held**,
 with its rule in the detail view and no read alert. Newly stored notes show
 Shared memory as their destination without a send alert.
 
@@ -583,103 +742,184 @@ starting with `~/`. The memory commands and `kite mcp` accept `--home DIR`,
 | Default path under `$KITE_HOME` | Contents |
 | --- | --- |
 | `policy.json` | Optional policy changes. |
-| `grants.json` | Access grants on this machine. |
-| `grants.json.kite/pending.json` | The grant change and receipt details while a write is in progress. |
-| `secrets.json` | Names, memory ids, placeholder ids and creation times. Values stay in the keychain. |
-| `memory/agents.xml` | Notes, sources, topics and tombstones. |
+| `grants.json.lock` and `secrets.json.lock` | Locks for updates to local grants and keychain entries. |
+| `grants.json.kite/pending.json` | Details of a grant change while its receipts are pending. |
+| `memory/agents.xml.kite/pending-secrets.json` | Pending keychain accounts during a write or recovery. |
+| `memory/agents.xml.kite/account-*.json` | Local account identifiers and salted fingerprints for committed items. |
+| `memory/agents.sqlite3` | Notes, revision history, sources, topics, projects, tombstones, memory metadata, access grants and the index of secret names. Secret values stay in the system keychain. |
+| `memory/agents.sqlite3-wal` and `memory/agents.sqlite3-shm` | SQLite's write-ahead log and shared memory index while in use. |
 | `memory/agents.xml.kite/` | Writer lock, fingerprint salt, `receipts.jsonl` with up to three rotated logs and their lock file, `snapshots/`, any damaged file kept by a repair, any memory replaced by an import and, while an import is cut short, its record `import.json`. |
 | `kite.json` | The path of the `kite` command, written by `kite setup` for the Console plugins. |
 | `kite-memory.zip` | The skill packed for upload in Claude Desktop, written by `kite setup claude-desktop`. |
 | `handoffs.jsonl` | [Handoff](handoff.md) receipts, rotated the same way, beside `handoffs.1.jsonl` to `handoffs.3.jsonl` and `handoffs.jsonl.lock`. |
 
-Receipt logs rotate at 4 MiB and keep three older logs, so together they stay
-near 16 MiB. `kite receipts` reads them all. The XML carries a format version.
-A file written by a newer KITE is refused until you upgrade.
+Use `--memory FILE` to choose a database or set `KITE_MEMORY` to an absolute
+path. A relative `--memory` path starts in the current folder. Both
+`--memory shared.xml` and `--memory shared.sqlite3` use `shared.sqlite3`
+and the same `shared.xml.kite/` folder for the salt, receipts, lock and
+snapshots. Other filenames select the database directly and use the full
+filename plus `.kite` for the folder beside it. On Unix the folder that holds the
+memory may be a symbolic link to a folder, as `~/Dropbox` is on macOS. KITE
+opens the folder it leads to and keeps its files there.
 
-`KITE_MEMORY` or `--memory` selects another XML file. `$KITE_MEMORY` must be
-an absolute path; a relative `--memory` is read from the current folder. Its sidecar directory is
-the full filename plus `.kite`, beside the file. KITE creates private
-directories (0700) and data files (0600). Writers lock, verify the staged XML
-with KITE, then atomically replace the file. Before each write, KITE removes
-the staged copies a killed writer left, and only those, and flushes the
-sidecar; a sidecar it cannot list or flush stops the write, so a forget never
-commits beside a staged copy of the note. A sidecar or lock that is a symbolic
-link or junction, or that belongs to another account, stops writes. So does a
-memory file that is a symbolic link, not a regular file or not a shared agent
-memory, before anything in the sidecar changes and on a write that would
-change nothing: point `KITE_MEMORY` at the file itself. Reads take no lock on
-the file and never wait for the writer lock.
-Their receipts take only the receipt log's own lock, which receipt writes,
-an export and the receipt merge of an import hold briefly. A missing or
-mismatched salt for forgotten fingerprints, or an unknown tombstone version,
-stops writes.
+On a case-insensitive filesystem, `shared.SQLITE3`, `shared.XML` and
+`shared.sqlite3` share a database, lock, salt, receipt log and snapshots.
+On a case-sensitive filesystem, `shared.SQLITE3` is a separate database.
 
-The memory file must be UTF-8 and have the structure KITE writes: one
-vocabulary of topics, one timeline of sessions holding sources and notes, and
-one list of forgotten notes. Every source line in a session is the source of
-exactly one note there, so a forget removes it with its note. A forget also
-removes every topic that no remaining note uses, apart from the root topic
-`notes`, whatever its parents. Any other element, such as a
-second timeline, a line that no note or two notes cite, or a note that is also
-listed as forgotten, makes the file damaged.
-Every note must stay within the limits a write enforces, such as 2,000 UTF-16
-units of text. A note with a longer field, as from a file edited by hand, is
-withheld from every read, since recognition reads only that much of a field,
-and `kite memory check` counts it.
+SQLite reserves the suffixes `-wal`, `-shm` and `-journal` beside the
+database. If you have a database named `research`, avoid naming another
+memory `research-journal`. KITE refuses to use those paths for another
+memory and reports any unrelated nonempty file in those locations.
+These checks follow the filesystem's case rules.
+
+### Migration from XML
+
+When KITE finds `agents.xml` and no database, the first process to open the
+memory takes the writer lock, validates the XML and imports it in one
+transaction. Other processes wait for that migration. KITE records a
+`migrate` receipt and keeps the original as a private backup beside the
+database, for example `agents.xml.migrated-20261206T093000Z`, and records
+its name in the database. Subsequent opens use the database. The next
+forget or note replacement removes the recorded XML backup.
+`kite memory check` reports a backup that other users can read, and
+`kite memory repair` makes it private.
+
+KITE looks for `grants.json` and `secrets.json` in `$KITE_HOME` and beside
+the database. It records a migration receipt and keeps a private, timestamped
+backup. Each memory imports only its own keychain names. KITE leaves the
+other entries in a private `secrets.json` for their memories to import.
+The database keeps grants and secret names separate for each KITE home.
+It retains the original XML filename for keychain lookups, including the
+case of the extension. Secret values stay in the keychain.
+
+If an index is damaged or conflicts with a previous migration, `kite memory
+check` names the file. Move it aside and review it before writing again.
+KITE leaves existing notes readable. Repair stops at the conflict and
+preserves the live database. If the database itself has damaged access
+rows, repair restores just the affected tables from a valid snapshot
+and keeps the live notes.
+
+You can keep using an existing `--memory` or `KITE_MEMORY` path ending in
+`.xml`. KITE migrates the file at that path. If the XML is damaged, KITE
+leaves it in place and reports the [repair command](#snapshots-and-repair).
+KITE also imports notes outside the write limits. Reads withhold them,
+`kite memory check` counts them and you can forget them.
+
+KITE recognizes `.xml` paths for migration, including `.XML` on file systems
+that ignore case. Other names select the database directly. If a KITE 0.2
+XML memory has another extension, KITE leaves the file in place and suggests
+a new name. Rename the file and its `.kite` folder together, for example
+`team-memory.xml` and `team-memory.xml.kite`, then use the new path.
+
+If a database and an unrelated XML memory share the same base name,
+`kite memory check` reports the conflict. Move the XML file aside before
+using the database.
+
+### Storage and access
+
+KITE uses SQLite in write-ahead logging mode with full synchronization.
+Writers take the sidecar lock to coordinate database transactions, snapshots
+and imports. Readers see a consistent committed version without taking that
+lock. Receipt appends use a separate lock. The JSON lines log rotates at
+4 MiB and retains up to three older logs, about 16 MiB in all.
+`kite receipts` reads the current log and its archives.
+
+On systems with Unix permissions, KITE creates private folders (0700) and
+files (0600), including the database, SQLite's auxiliary files and snapshots.
+Databases and logs must be regular files with a single hard link. Point
+`KITE_MEMORY` at the file itself.
+KITE rejects sidecars and locks that are symbolic links, junctions or owned
+by another account. It checks the path, file format and any neighboring XML
+memory before creating the sidecar folder or changing permissions.
+
+KITE uses schema version 3. It upgrades a version 1 or 2 database in one
+transaction when an agent first reads or writes it. A memory check reads
+the existing schema without upgrading it. Existing notes start with one writer each and
+no end date or successor. KITE can restore snapshots from either version.
+Upgrade KITE if it reports a newer schema.
+
+A missing or mismatched salt for forgotten fingerprints or
+an unknown tombstone version stops writes. A note with a field longer than
+the write limit is withheld from every read and counted by `kite memory check`.
+Missing or non-text values in required text fields stop reads and writes.
+The error includes a repair command.
 
 ### Snapshots and repair
 
-Every write keeps a copy of the file it wrote in `snapshots/` inside the
-sidecar folder. The three newest copies are kept, so the extra disk use stays
-within three times the file, and a damaged newest copy still leaves two. Each
-copy is written to a staging file and moved into place in one step, with the
-same private modes as the rest of the folder. A forget or replace deletes
-every copy first and then keeps the new file, which holds no forgotten text.
-It removes only files whose names KITE gives its copies, and it stops before
-writing anything when a folder it clears is a symbolic link or junction or
-cannot be listed, or when a copy cannot be removed. On Windows, a copy another
-program holds open, as backup and indexing tools briefly do, is retried for
-about a second first.
-A write still succeeds when its snapshot cannot be kept, as on a full disk.
-`kite memory check` then says that no snapshot holds the current file, and the
-next write keeps one.
+Before a write commits, KITE runs SQLite's `PRAGMA integrity_check` and
+`PRAGMA foreign_key_check`. It validates the grants and secret names and
+checks that KITE can load the codebook generated from the database.
+If validation fails, KITE rolls back the write and keeps the snapshots.
+The error includes the repair command.
 
-A memory file that cannot be read as a shared memory, such as one cut short
-or edited into invalid XML, stops all five MCP tools for every agent.
-So does a missing file while snapshots of it remain. KITE
-never repairs it on its own. The error names the command:
+At the start of an edit, KITE checks every note against the loader's rules.
+For a UTF-8 database with KITE's own schema, KITE can load just the added
+notes and the entire forgotten list when it can account for every change.
+KITE reads back the exact rows it inserted and checks for matching note
+or source line IDs in the original rows. If any check is inconclusive,
+the full loader decides whether the write can proceed. Changing history,
+source contributions or an existing end date, moving notes to another
+project or using the edit's SQLite connection directly also
+requires a full load. Migration, import, export, repair and
+`kite memory check` always load the whole memory.
 
-```text
-$ kite recall "release day"
-kite: the memory file /home/you/.local/share/kite/memory/agents.xml is not valid XML: unclosed token: line N, column M. To restore its newest good snapshot, run: kite memory repair --memory /home/you/.local/share/kite/memory/agents.xml --home /home/you/.local/share/kite
+After each committed change, KITE uses SQLite's backup API to create a
+private snapshot in `snapshots/` inside the sidecar folder. It checks the
+copy for database integrity and broken references, moves it into place
+under a name such as `000001.sqlite3` and keeps up to three snapshots.
+A copy that fails the check never replaces an older snapshot. If the disk
+fills up and a snapshot cannot be saved, the committed change stands.
+`kite memory check` compares the newest snapshot with the database,
+including the access tables and migration records for every KITE home.
+The next write or `kite memory repair` creates a missing current snapshot.
+
+`kite memory check` reports symbolic links and extra hard links to
+snapshots. Repair and ordinary snapshot rotation remove only the managed
+name. An extra hard link blocks a forget, source withdrawal or permanent replacement because the other
+name would retain the forgotten text.
+
+Before writing, KITE removes staged copies left by an interrupted writer.
+Cleanup touches only names KITE assigns to its files and the migration
+backup the database records. On systems with directory descriptors, KITE
+checks and opens the folder once and removes files relative to that
+descriptor. A forget or note replacement stops before commit if KITE cannot
+list a folder, an old copy has a second name or KITE cannot remove one. On
+Windows, KITE retries for about a second if another program holds a copy
+open.
+
+When creating or restoring a database, KITE removes stale SQLite files so
+the new database cannot replay an old journal or write-ahead log. If the
+target appears or disappears while KITE prepares the replacement, KITE
+stops without replacing it.
+
+A damaged database or a missing database with snapshots blocks normal use.
+Run the repair command printed in the error. These commands check and
+repair the default memory.
+
+```bash
+kite memory check
+kite memory repair
 ```
 
-The command names the KITE folder when the memory lives in one, so repair
-makes that folder private again too. To start an empty memory instead of
-restoring a missing file, remove its `.kite` folder as well, which deletes
-the salt, the receipts and the snapshots.
+Repair looks for the newest usable snapshot. SQLite snapshots must pass
+`PRAGMA integrity_check` and KITE's checks on notes, projects, forgotten
+fingerprints, grants and secret names. Repair also accepts older XML
+snapshots. It skips damaged snapshots and stops if a snapshot is inaccessible
+or requires a newer version of KITE. If none passes, the database stays as
+it is. Restore an export with `kite memory import` in that case.
 
-`kite memory repair` restores the newest snapshot that loads and whose
-forgotten notes match the salt. A snapshot that cannot be read, or that a
-newer KITE wrote, may hold the newest notes, so repair then stops and replaces
-nothing; only a damaged snapshot is passed over. It keeps the damaged file as
-`damaged-TIME.xml` (0600) in the sidecar folder and reports the snapshot, its
-note count and the note entries found in the damaged file. It also removes
-leftover staging files, finishes a receipt rotation or merge that was cut short
-and makes the memory's files private again. It changes the mode only of files
-whose names KITE uses and refuses one that is a symbolic link. A whole file is
-left as it is. When no
-snapshot passes the checks, repair says so and replaces nothing. Restore the
-file from a backup instead. A file written by a newer KITE is never replaced;
-upgrade KITE to read it. A file that reads but fails KITE's validation still
-serves reads while every write fails; the write error and `kite memory check`
-name the repair command, and repair restores it the same way. The next forget
-or replace deletes the damaged copy, so copy out anything you want from it
-first.
+When repair restores a snapshot, it reports the snapshot and note count and
+keeps a private copy of the damaged file as `damaged-TIME.sqlite3` or
+`damaged-TIME.xml` in the sidecar folder. The next forget or note
+replacement removes that copy. Repair also removes abandoned staging
+files, completes interrupted receipt rotations and merges, finishes an erase
+that another program's open read held up, and restores private permissions
+on KITE's files. It also [prunes eligible fingerprints](#prune-fingerprints)
+in a healthy database.
 
 Forgotten notes keep fingerprints of their text and source that only the salt
-can match. A note replaced by a newer one keeps none. If the salt is lost
-while a forgotten note keeps a fingerprint, every write stops. When there is
+can match. If the salt is lost while a forgotten note keeps a fingerprint,
+every write stops. When there is
 no backup of the salt, and no salt an import kept matches, `kite memory
 repair --drop-fingerprints` removes the fingerprints and keeps each tombstone's
 id, time, writer and reason, so writes work again. Agents can then write the
@@ -697,100 +937,113 @@ to is ended instead, and the memory stays as it is.
 
 ### Back up and move
 
-Exports include receipts and placeholders. Grants, secret indexes and
-keychain values stay on the machine. Import leaves local permissions and
-keychain items intact. Grant access again on a new machine.
+Exports include receipts and placeholder notes. Grants, the index of secret
+names and keychain values stay on this computer. Import preserves the
+destination's local permissions and keychain items. On another computer,
+grant access again.
 
-Use `kite secret list` to find unindexed placeholder ids. If another KITE
-folder manages the item, use that folder. On a new machine, move notes
-with `kite memory move` first if the project path changed. In the placeholder's
-project, run `kite forget ID --reason private`, then `kite secret add NAME`
-and enter the value at the prompt.
+Use `kite secret list` to find placeholders without a local entry. If a
+different KITE home manages the item, use that home. On another computer,
+move the notes with `kite memory move` if the project path changed. In the
+placeholder's project, run `kite forget ID --reason private`, then
+`kite secret add NAME` and enter the value at the prompt.
 
-`kite memory export PATH` writes one gzip-compressed tar file, a single file
-that is easy to copy to another computer, written and read with Python's
-standard library. It holds the memory file, the salt, the receipt logs, the
-`policy.json` of the KITE folder when there is one, and a `manifest.json` with
-the export and memory format versions, the fingerprint version, the counts of
-notes and forgotten notes, the SHA-256 of the policy in effect, the size and
-SHA-256 of each file, the time of the export and the KITE version. It holds the
-salt and the full text of every note, so keep it as private as the memory
-itself. Export refuses a memory that an import would refuse: one that fails
-KITE's checks, or whose salt cannot match its forgotten notes. The error names
-`kite memory repair`.
+`kite memory export PATH` writes a private gzip-compressed tar archive.
+KITE generates `agents.xml` from the database in KITE's governed XML
+format. It includes every revision, including expired notes. Optional
+attributes on each fact carry the end date, successor, time and writer of
+the change and additional sources. The archive also contains the
+fingerprint salt when present, receipt logs, the KITE folder's `policy.json`
+when present and `manifest.json`.
+The manifest lists the format versions, note and tombstone counts, policy
+fingerprint, file sizes and SHA-256 checksums, export time and KITE version.
+Keep the archive private because it contains the full text of every note.
+Export checks the memory and salt against the same requirements as import
+and reports the repair command if validation fails.
 
-The export is created only if its path is free, so it never replaces an
-existing file, also one another export creates at the same moment. It is
-written there with mode 0600 and flushed, and removed if it cannot be written
-whole; no other copy of it is made. An export cut short by a crash stays at its
-path, where import refuses it as incomplete: import reads every export to its
-end and checks the gzip checksum and length there. An export holds at most 64 MiB of
-memory file, 8 MiB per receipt log and 128 MiB in all. Parsing the memory file
-takes memory for every tag and attribute, so it may hold at most 4,194,304 `<`
-and `=` characters, and at most eight for every byte of the export, far more
-than the notes KITE writes need. Export and import refuse anything larger, a
-memory file in another encoding than UTF-8, and one with a document type
-declaration, comment or CDATA section, none of which KITE writes. Import
-checks the field limits of every note before KITE indexes them, and refuses
-an entry that is not a plain file, such as
-an extended tar header, before it reads the entry.
+Export creates an archive with mode 0600 on Unix or owner-only access on
+Windows. It refuses to overwrite existing files. KITE flushes the archive
+and removes it if writing fails.
+A crash can leave a partial archive behind. Import reads the entire gzip
+stream and checks the final checksum and length to detect incomplete files.
+
+An archive can contain up to 64 MiB of XML, 8 MiB per receipt log and
+128 MiB in total. Export and import limit the combined number of `<` and
+`=` characters in the XML to 4,194,304 and at most eight per byte of
+the compressed archive. KITE requires UTF-8 XML without document type
+declarations, comments or CDATA sections. Import accepts only plain file
+entries, rejects extended tar headers and checks every note's field limits
+before indexing it.
 
 `kite memory export notes.jsonl --jsonl` writes every note with its full text
 as JSON lines instead: one object per note with `id`, `kind`, `text`, `topics`,
-`source`, `scope`, `project`, `project_name`, `by`, `at`, `origin`, `speaker`
-and `trust`. This is your view of the file, so read rules do not apply and held
-notes are included. Recall returns at most 50 notes and overview eight; the
-export has no limit.
+`source`, `scope`, `project`, `project_name`, `by`, `at`, `origin`, `speaker`,
+`trust`, `valid_until`, `superseded_by`, `superseded_at`,
+`superseded_by_agent` and `sources`. Here the main fields describe the first
+contribution and `sources` holds any additional ones. This is your view of
+the file, so read rules do not apply and held notes are included. The
+export has no limit on the number of notes.
 
-`kite memory import PATH` checks the manifest, the size of every part before
-it reads it, every checksum, that the memory file has KITE's structure, loads
-and keeps every note within the limits of a write, that its forgotten notes
-match its salt, and that it was made under the policy rules in effect here
-(see below). A memory without notes or forgotten notes takes the export
-directly, and the import is recorded in `import.json` in the sidecar folder
-until it finishes, with the SHA-256 of the export file. Over a memory with
-notes, import refuses unless you add
-`--replace`. It then first writes the current memory as one export,
-`replaced-TIME.tar.gz` in the sidecar folder, with its salt beside it as
-`replaced-TIME.salt`, flushes both and reads the export back. Next it records
-the import in `import.json` there. Only then does it delete the current
-memory's snapshots, damaged copies and older kept exports, and install the
-export. It never deletes the export it reads, so importing a kept copy keeps
-that copy until the memory is back. When the
-current file is damaged, missing or fails KITE's checks, the kept export holds
-its newest snapshot that is not damaged, with a salt KITE keeps that matches
-it, and a damaged file is also kept as `damaged-TIME.xml`. Import replaces
-nothing while the file or any snapshot cannot be read or was written by a
-newer KITE, since that copy may hold the newest notes. When no copy that can
-be imported again can be kept, as when the newest snapshot holds fingerprints
-that only a lost salt matches, import replaces nothing and names `kite memory
-repair`, with `--drop-fingerprints` if the salt is gone.
+`kite memory import PATH` accepts current archives and archives from KITE
+0.2 with `memory.xml`. Import checks the manifest, sizes, checksums, XML
+structure, field limits, fingerprint salt and policy. The XML must contain
+one timeline. It can also include one topic vocabulary and one list of
+forgotten notes. Each
+source line belongs to exactly one note in its session. A note cannot also
+be listed as forgotten. KITE validates the scope, project id and UTC
+timestamps in the archive. Older notes without a scope or timestamp
+default to project scope and the session date. History links must stay in
+one scope and project and cannot form a cycle. Linked project notes need
+a project id. Each additional spelling must match the shared statement.
 
-One case is replaced although no export of it can be kept: a damaged file
-without any snapshot, since importing an export is how such a file is
-restored. Import keeps that file as
-`damaged-TIME.xml` and its salt as `replaced-TIME.salt`, and prints no
-command to go back. Copy the damaged file out of the sidecar folder before the
-next forget or replace deletes it.
+Before replacing a memory, KITE checks every incoming revision and source
+against the local forgotten ids and fingerprints. It refuses an archive
+that would restore them. An archive using the same salt must also preserve
+the local protection against rewrites. Replacing the memory with an independent
+one that has its own salt selects that memory's forget history after the
+check.
+
+KITE installs the notes and tombstones in one database transaction. It
+records the archive's SHA-256 in the sidecar's `import.json` until the
+import finishes. If the memory contains notes or tombstones, add `--replace`.
+KITE first saves the current memory as `replaced-TIME.tar.gz` in the
+sidecar folder, saves its salt as `replaced-TIME.salt` when present, flushes
+the files and reads back the archive to verify it. After recording the
+import, KITE removes old snapshots, damaged copies and older kept exports.
+It preserves the archive it reads.
+
+If the database is missing or damaged, KITE uses its newest valid snapshot
+and a matching salt to create the backup. It also saves any damaged database
+as `damaged-TIME.sqlite3` or damaged legacy file as `damaged-TIME.xml`.
+If KITE cannot read a file or snapshot, finds a newer format or cannot
+match forgotten fingerprints to a salt, it stops before replacing anything.
+
+If a damaged database has no snapshots, import can restore an export but
+cannot offer an undo command. It keeps the damaged file and any salt. Copy
+them elsewhere before the next forget or replacement removes them.
 
 To go back, run the `kite memory import --replace` command that import prints.
-Ordinary writes leave the kept export in place. It holds the replaced memory's
-full text, including any note the export lists as forgotten, so the next forget
-or replace deletes it like every snapshot. Copy it elsewhere first to keep it
-longer.
+Once the import finishes, KITE checks that kept copy like any other archive.
+It refuses to restore a note or source that the current memory records as
+forgotten. Ordinary writes leave the kept export in place. It holds the
+old memory's full text, so the next forget, source withdrawal or
+permanent replacement deletes it like every snapshot. Copy it elsewhere
+first to keep it longer.
 
-If an import is cut short, writes and exports stop until it is finished or
-undone, and their error names both commands. Running an import of the same
-export again, also from another path, finishes it with the copy it kept the
-first time; importing that copy with `--replace` goes back to the memory it
-replaced. Import compares the SHA-256 of the file it reads with the one in
-`import.json` and refuses any other export until then. `kite memory check` and
-`kite memory repair` print the same commands. An import over a memory whose
-file already is that export, as when one finished just before it was stopped,
-replaces nothing and keeps every copy, with or without `--replace`. When the
-salt in use cannot match the file, it puts the export's salt in place and keeps
-a whole salt it replaces as `damaged-TIME.salt`. It merges the receipts and
-prints the command to go back to the newest kept export.
+An interrupted import blocks writes and exports. Run the same import again
+to finish it, or import the kept copy with `--replace` to go back. KITE
+checks the SHA-256 recorded in `import.json`, so a copy of the same archive
+at a different path works. It refuses unrelated archives until the import
+finishes. `kite memory check` and `kite memory repair` print the available
+commands.
+
+If the exported notes and tombstones match the local memory, KITE keeps the
+database and backups, even with `--replace`, and skips the import receipt.
+The comparison uses stored content, so it also works for KITE 0.2 archives.
+KITE merges receipts, finishes pending erasures and restores the exported
+salt if needed. It saves any intact salt it replaces as `damaged-TIME.salt`.
+Merging older receipts can document earlier reads. It cannot extend the
+period of continuous local receipt history.
 
 Two memories are never merged: import one and add notes from the other with
 `kite remember`. The export's receipts are merged with the memory's own by
@@ -802,12 +1055,14 @@ before they replace the logs, and the next receipt write finishes a merge that
 was cut short. A merged log stays in that folder until it is in place, and the
 merge counts as done only when every log matches the size and SHA-256 it was
 written with. Cleaning up a merge that was not whole removes only the names a
-merge gives its files. Each run of an import is a receipt that `kite receipts`
-shows. It records how far back the export's receipts show the use of its
-notes: their oldest receipt, or what the newest import among them recorded, so
-the date stays the same over several moves. It is written before the notes are
-installed. Review counts the use of imported notes from that date, so they are
-not called unused before 90 days of their history exist.
+merge gives its files.
+
+Before installing notes, KITE writes one import receipt. Resuming a
+partially completed import reuses that receipt. The receipt records how far
+back the export's history of note use reaches. This date carries through
+successive imports. When imports share a timestamp, KITE uses the latest
+start date among them. Review waits for a full interval of recorded history
+before calling an imported note unused.
 
 Policy rules live in `policy.json` in the KITE folder, not in the memory, and
 import leaves the rules of the new folder as they are. Import compares the
@@ -833,36 +1088,65 @@ then run `kite memory import PATH`. A project's id comes from its folder path.
 If a project lives at another path on the new computer, run
 `kite memory projects` and `kite memory move ID` from its folder.
 
-A backup tool that copies files instead must copy the XML file together with
-its whole `.kite` folder. The salt in that folder is the only key to the
-fingerprints of forgotten notes. A memory file restored without it stops
-writes as soon as a forgotten note keeps a fingerprint; a note replaced by a
-newer one keeps none. `kite memory repair` lets writes resume when a salt an
-import kept matches the file. Otherwise only `kite memory repair
---drop-fingerprints` does.
+For a backup while agents are running, use `kite memory export`. To make
+a file-level backup, first stop all processes using the memory and copy the
+whole memory folder, including the database, any SQLite auxiliary files and
+the sidecar folder. A committed change may still be in the write-ahead log.
+A file-level backup includes the grants and secret name index. Keep the
+salt with the database so KITE can check forgotten fingerprints.
 
-On Windows, KITE sets no access rules. The memory, its folder and every export
-take the rules of the folder they are in, and export says so; keep them in a
-folder only you can open. `kite memory check` and repair check file modes only
-on other systems.
+### Windows
 
-The commands that KITE prints for you to run are quoted for PowerShell on
-Windows and for a POSIX shell elsewhere.
+Use a local drive with Windows access controls, such as NTFS. KITE grants
+only your account access to its memory folder, database, receipts, snapshots,
+migration backup and exports. New files and subfolders inherit that rule,
+including SQLite's write-ahead log and shared memory index. `kite memory check`
+reports broader access and `kite memory repair` restores the rule on managed
+files and folders. For a custom database in an existing folder, give only
+your account full access to that folder and its children. KITE leaves that
+folder's permissions to you.
 
-Governance guards against accidental disclosure to agents through KITE's
-tools. The memory file is plaintext under your user account. Any process running as you,
-including an agent with shell access, can read or change it. KITE governs
-access through the memory tools. The host controls filesystem sandboxing.
+KITE takes separate exclusive locks for writes and receipts. It retries
+blocked file moves and removals for about a second. Close other readers
+before retrying a blocked operation. KITE clears the read-only attribute
+just before removing or replacing a file it owns. It flushes files and
+skips directory fsync, which Windows does not provide.
+
+Before replacing a database, repair lists the original files in
+`recovery-*.json` in the sidecar folder and moves them to `displaced-*.bak`.
+After installing the replacement, repair renames the record to
+`published-*.json` and removes the copies and the record. If an interruption
+leaves either record, KITE blocks writes and reports the files.
+Keep the whole folder together. The record lists the replacement's volume
+and file ID and maps each copy to its original path. Check which database
+is in place before restoring any files. Never put an old WAL beside a new
+database. Move the recovery files aside only after verifying the database.
+
+KITE refuses reparse points, including junctions, at managed file and folder
+names. It holds the folder open during cleanup and checks its identity.
+Windows lacks descriptor-relative removal, and SQLite opens files by path.
+Keep parent folders under your control and avoid moving them during use.
+
+`kite setup` finds `kite.exe` and prints commands for PowerShell. The hooks
+and server use separate arguments or environment variables to pass paths.
+On Unix, printed commands use POSIX shell quoting.
+
+### Access limits
+
+The database stores note text without encryption. Any process running as you,
+including an agent with shell access, can read or change it. Governance
+guards against accidental disclosure through KITE's tools. The host
+controls filesystem sandboxing.
 Recognition covers listed terms and formats.
 Forgetting reaches the memory file and its folder only. Existing transcripts,
 model contexts, exports and other backups can still contain the original text.
 
 Use [the shared memory Python API](api.md#shared-agent-memory) for the same policy checks as the CLI.
 `Memory.load`, `memoket_kite.research.Codebook.load` and the [legacy server](mcp.md)
-refuse a governed file, checking the `governed` marker in the same read that
+refuse a governed XML file, checking the `governed` marker in the same read that
 loads it. Its notes reach a reader only through paths that apply the policy:
-`kite recall`, `kite overview` and `kite memory review`, the `kite_memory` MCP
-server, and the `recall`, `overview` and `review` methods of the shared memory
+`kite recall`, `kite overview`, `kite history` and `kite memory review`, the `kite_memory` MCP
+server, and the `recall`, `overview`, `history` and `review` methods of the shared memory
 Python API.
 
 ## Remove it
@@ -892,20 +1176,54 @@ folder is the shared one. For Claude Desktop, remove the skill in Customize >
 Skills. The plugins are removed with `claude plugin uninstall kite@memoket`
 and `codex plugin remove kite@memoket`.
 
-Disconnecting an agent keeps the data. To discard grants and keychain items,
-run `kite grants revoke --all` and use `kite secret remove NAME` for each name
-before deleting the indexes and their lock files. To erase the shared memory for all hosts,
-remove its XML file and its matching `.kite` directory, including the salt and
-receipts. Remove `policy.json`, `kite.json`, `kite-memory.zip` and every
-`handoffs*.jsonl` file with `handoffs.jsonl.lock` separately if you also want
+Disconnecting an agent keeps the data. To discard grants and keychain
+items, run `kite grants revoke --all` and `kite secret remove NAME` for each
+name before deleting the database.
+
+To erase the shared memory for all hosts, stop all agents using it. Remove
+the database, its `-wal` and `-shm` files if present, any legacy XML or JSON
+files and migration backups, and the matching `.kite` folder with its
+snapshots, salt and receipts. Remove `grants.json.kite/`, `grants.json.lock`
+and `secrets.json.lock` if no other memory uses them. Remove `policy.json`,
+`kite.json`, `kite-memory.zip` and every `handoffs*.jsonl` file with
+`handoffs.jsonl.lock` separately if you also want
 to discard your rules, the plugins' link to `kite`, the packed skill and the
 handoff receipts.
 
 ## Code layout
 
-`memoket_kite.agent` exposes the Python API. `memory.py` defines `AgentMemory`
-and `mcp.py` serves it over MCP.
+Start in `src/memoket_kite/agent/`. The package exports the public Python
+API. Follow a call from `commands.py` (CLI) or `mcp.py` (MCP) to
+`AgentMemory` in `memory.py`. Public inputs and limits live in `notes.py`.
 
-- `storage/` stores notes and receipts, checks integrity and repairs memory.
-- `access/` manages grants, secret names and offers to save secrets in the keychain.
-- `hosts/` resolves projects, configures agents and includes the skill that `kite setup` installs.
+- **Read or write a note.** In `operations/`, `screening.py` checks drafts,
+  `writes.py` applies a batch and `recall.py` ranks results and selects
+  notes for review.
+- **Check access.** In `access/`, `reader.py` applies read rules,
+  `grants.py` manages permissions and `secret_names.py` tracks which
+  notes refer to keychain items. `secrets.py` coordinates keychain changes.
+  `wincred.py` connects to Windows Credential Manager.
+- **Set up a host.** In `hosts/`, `catalog.py` lists supported agents and
+  `agents.py` plans setup. `setup.py` installs the skill from `skill/SKILL.md`.
+  `shell.py` quotes commands for PowerShell and POSIX shells.
+
+For persistence, start at `storage/store.py`.
+`store.MemoryFile` coordinates transactions, XML migration and erasure.
+`files.py` manages paths, snapshots and interrupted imports. `database.py`
+opens and checks SQLite files, and `schema.py` defines the tables and migrations.
+
+- `storage/notes/` holds stored records and field checks in `records.py`.
+  `rows.py` reads SQLite rows, `edit.py` writes them and `write_check.py`
+  decides when to load a full codebook. `codebook.py` validates portable XML.
+  `revisions.py` validates sources and follows links between revisions.
+- `storage/accounts/` keeps grants and secret names local. `location.py`
+  connects a home, memory or edit to the tables. `index.py` resolves account
+  IDs and manages the indexes. `rows.py` decodes their entries.
+- `storage/receipts.py` defines receipts and measures history coverage.
+  `storage/receipt_log.py` reads, writes, rotates and merges logs.
+  `storage/dates.py` parses and formats the UTC dates used across memory.
+- `storage/maintenance/` contains `health.py` for checks and `recovery.py`
+  for repair, import and export. `backups.py` manages local copies and
+  `archive.py` handles portable archives.
+- `storage/erasure/` uses `fingerprint.py` and `salt.py` to recognize
+  forgotten text. `retention.py` checks imports and prunes fingerprints.

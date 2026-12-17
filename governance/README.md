@@ -111,7 +111,7 @@ A saved grant can release a note held by `ask` only for the named agent in the b
 
 One grant must cover all classes that caused the hold. A `class` condition selects matching classes. A `tier` condition selects all classes at that tier. By default, a note about health and salary needs both classes in one grant. A hold without a deciding class cannot use a grant.
 
-Run `kite grants add --agent codex --class health` from the project to grant access for 182 days. Use [`kite grants`](../docs/agent-memory.md#grant-access-to-sensitive-notes) to list or revoke grants. KITE removes expired entries from `$KITE_HOME/grants.json` on the next change. A damaged file gives no access. Grants stay local to the machine.
+Run `kite grants add --agent codex --class health` from the project to grant access for 182 days. Use [`kite grants`](../docs/agent-memory.md#grant-access-to-sensitive-notes) to list or revoke grants. KITE stores grants in the local memory database and drops expired entries on the next change. Damaged grants give no access. Exports include receipts but omit grants.
 
 When both input and output are terminals, the owner can read held notes under `kite.read.person`. Redirecting either stream applies the `cli` rules without grants.
 
@@ -127,7 +127,7 @@ When both input and output are terminals, the owner can read held notes under `k
 | Allow for six months (`always`) | `kite.read.granted` uses a saved grant. Read-only servers omit this choice. |
 | Don't allow (`no`), decline or cancel | KITE returns `"granted": false` and no notes, even if part of the batch already had approval. Existing approvals still apply to later reads. |
 
-A single approval must cover all deciding classes. The server remembers refusals until the process ends. It skips questions for the same agent and project when any deciding class overlaps a refusal. If a hold has no deciding class, approval and refusal cover only the requested notes while they and the rule stay unchanged. Such a batch cannot create a saved grant.
+A single approval must cover all deciding classes. The server remembers refusals until the process ends. It skips questions for the same agent and project when any deciding class overlaps a refusal. If any source has a hold without a deciding class, the question still lists the classes that caused other holds. Consent covers only that revision while all contributing decisions stay unchanged. Such a batch cannot create a saved grant.
 
 Concurrent requests for the same classes share one question. KITE rechecks the notes before releasing them. A refusal applies to the original question even if the notes change. Unanswered local prompts close after five minutes, on disconnect or when a new prompt would exceed the limit of 64. KITE records the interruption without inferring a decision.
 
@@ -135,9 +135,9 @@ If the client cannot ask, KITE returns no notes and suggests a terminal command 
 
 ### Secrets
 
-Use [`kite secret add NAME`](../docs/agent-memory.md#keep-a-secret-in-the-system-keychain) at a terminal to store a value in the macOS or Linux system keychain. The placeholder has source `keychain:NAME`. KITE screens the placeholder and any `--note` text. `$KITE_HOME/secrets.json` records names, memory and placeholder ids and timestamps. Forgetting a placeholder leaves the keychain item in place.
+Use [`kite secret add NAME`](../docs/agent-memory.md#keep-a-secret-in-the-system-keychain) at a terminal to store a value in the system keychain on macOS, Linux or Windows. The placeholder has source `keychain:NAME`. KITE screens the placeholder and any `--note` text. The local database records names, memory and placeholder ids and timestamps. Exports include placeholders but omit this index. Forgetting a placeholder leaves the keychain item in place.
 
-The write policy refuses the original text containing a secret. Over MCP, `remember` can ask once per batch. The prompt names the agent and kind of secret without displaying the value.
+The write policy refuses the original text containing a secret. Over MCP, `remember` can ask once per batch. The prompt names the agent, project, classes, kinds of secrets and number of affected notes without displaying the values.
 
 **Keep** preserves line breaks and assigns each value a name of the form `<agent>-<kind>-<4 hex>`. KITE replaces the value with `[secret NAME in the system keychain]` in the text or source. A redacted topic moves into the text because the placeholder contains spaces. In login prose the placeholder must end the field or precede whitespace, optionally after sentence punctuation.
 

@@ -5,6 +5,71 @@ import { homedir } from "node:os";
 import { isAbsolute as isAbsolute3, join as join5, resolve, sep as sep2 } from "node:path";
 import { fileURLToPath } from "node:url";
 
+// ../kite/hooks/paths.ts
+var WINDOWS_ROOT = /^(?:[A-Za-z]:[\\/]|[\\/]{2}[^\\/]+[\\/][^\\/]+)/;
+function isWindowsPath(path) {
+  return WINDOWS_ROOT.test(path);
+}
+function isAbsolutePath(path) {
+  return path.startsWith("/") || isWindowsPath(path);
+}
+function normalizePath(p, windows = true) {
+  const volume = windows ? WINDOWS_ROOT.exec(p)?.[0] : void 0;
+  const root = volume ? volume.replace(/\\/g, "/") : p.startsWith("/") ? "/" : "";
+  if (volume) p = p.slice(volume.length).replace(/\\/g, "/");
+  const parts = [];
+  for (const seg of p.split("/")) {
+    if (seg === "" || seg === ".") continue;
+    if (seg === "..") {
+      if (parts.length > 0) parts.pop();
+      continue;
+    }
+    parts.push(seg);
+  }
+  if (root && !root.endsWith("/") && parts.length) return root + "/" + parts.join("/");
+  return root + parts.join("/") || ".";
+}
+function resolvePath(p, cwd, home) {
+  let s = p.trim();
+  const windows = isWindowsPath(cwd) || isWindowsPath(home);
+  if (windows) s = s.replace(/\\/g, "/");
+  if (s === "~") s = home;
+  else if (s.startsWith("~/")) s = home + s.slice(1);
+  else if (s === "$HOME" || s === "${HOME}") s = home;
+  else if (s.startsWith("$HOME/")) s = home + s.slice(5);
+  else if (s.startsWith("${HOME}/")) s = home + s.slice(7);
+  if (s.startsWith("file://")) {
+    s = s.slice(7);
+    if (windows) {
+      if (/^\/[A-Za-z]:\//.test(s)) s = s.slice(1);
+      else if (!isWindowsPath(s) && !s.startsWith("/")) s = "//" + s;
+    }
+  }
+  if (!s.startsWith("/") && !(windows && isWindowsPath(s))) s = (cwd.endsWith("/") ? cwd : cwd + "/") + s;
+  return normalizePath(s, windows);
+}
+function displayPath(abs, home) {
+  if (!home || home === "/") return abs;
+  if (isWindowsPath(home)) {
+    home = normalizePath(home).replace(/\/$/, "");
+    abs = normalizePath(abs);
+    if (isUnder(abs, home)) return "~" + abs.slice(home.length);
+  }
+  if (abs === home) return "~";
+  if (abs.startsWith(home + "/")) return "~" + abs.slice(home.length);
+  return abs;
+}
+function isUnder(p, dir) {
+  if (!dir) return false;
+  if (isWindowsPath(dir)) {
+    if (!isWindowsPath(p)) return false;
+    p = normalizePath(p).toLowerCase();
+    dir = normalizePath(dir).toLowerCase();
+  }
+  if (dir === "/") return p.startsWith("/");
+  return p === dir || p.startsWith(dir.endsWith("/") ? dir : dir + "/");
+}
+
 // ../kite/hooks/model.ts
 var LEVEL_RANK = { ordinary: 0, private: 1, high: 2 };
 function isHeldNote(item) {
@@ -2921,41 +2986,6 @@ var RULES = {
   itemNameCap: 12,
   itemMaxPerCall: 200
 };
-function normalizePath(p) {
-  const abs = p.startsWith("/");
-  const parts = [];
-  for (const seg of p.split("/")) {
-    if (seg === "" || seg === ".") continue;
-    if (seg === "..") {
-      if (parts.length > 0) parts.pop();
-      continue;
-    }
-    parts.push(seg);
-  }
-  return (abs ? "/" : "") + parts.join("/") || (abs ? "/" : ".");
-}
-function resolvePath(p, cwd, home) {
-  let s = p.trim();
-  if (s === "~") s = home;
-  else if (s.startsWith("~/")) s = home + s.slice(1);
-  else if (s === "$HOME" || s === "${HOME}") s = home;
-  else if (s.startsWith("$HOME/")) s = home + s.slice(5);
-  else if (s.startsWith("${HOME}/")) s = home + s.slice(7);
-  if (s.startsWith("file://")) s = s.slice(7);
-  if (!s.startsWith("/")) s = (cwd.endsWith("/") ? cwd : cwd + "/") + s;
-  return normalizePath(s);
-}
-function displayPath(abs, home) {
-  if (!home || home === "/") return abs;
-  if (abs === home) return "~";
-  if (abs.startsWith(home + "/")) return "~" + abs.slice(home.length);
-  return abs;
-}
-function isUnder(p, dir) {
-  if (!dir) return false;
-  if (dir === "/") return p.startsWith("/");
-  return p === dir || p.startsWith(dir.endsWith("/") ? dir : dir + "/");
-}
 var GLOB_CHARS = /[*?[]/;
 function hasGlob(p) {
   return GLOB_CHARS.test(p);
@@ -3004,8 +3034,13 @@ function globToRegExp(glob) {
   return out;
 }
 function matchGlob(glob, abs, home) {
+  if (isWindowsPath(abs)) {
+    home = normalizePath(home).toLowerCase();
+    abs = abs.replace(/\\/g, "/").toLowerCase();
+    glob = glob.replace(/\\/g, "/").toLowerCase();
+  }
   if (glob.startsWith("~/")) return globToRegExp(home + glob.slice(1)).test(abs);
-  if (glob.startsWith("/") || glob.startsWith("**/")) {
+  if (glob.startsWith("/") || glob.startsWith("**/") || isWindowsPath(abs) && isWindowsPath(glob)) {
     if (glob.startsWith("**/")) return globToRegExp(glob).test(abs.replace(/^\//, "")) || globToRegExp(glob).test(abs);
     return globToRegExp(glob).test(abs);
   }
@@ -5926,11 +5961,15 @@ function decision(h, isOutbound = false) {
   return { ...h, isOutbound };
 }
 function isHomeOrAbove(dir, home) {
-  return dir === "/" || dir === home || home.startsWith(dir.endsWith("/") ? dir : dir + "/");
+  return dir === "/" || dir === home || isUnder(home, dir);
 }
 function isPersonalRoot(dir, home, rules) {
   const d = dir.replace(/\/+$/, "");
-  return (rules.personalFileDirs ?? RULES.personalFileDirs).some((root) => typeof root === "string" && d === `${home.replace(/\/+$/, "")}/${root.replace(/^\/+|\/+$/g, "")}`);
+  return (rules.personalFileDirs ?? RULES.personalFileDirs).some((root) => {
+    if (typeof root !== "string") return false;
+    const path = `${home.replace(/\/+$/, "")}/${root.replace(/^\/+|\/+$/g, "")}`;
+    return d === path || isWindowsPath(d) && isUnder(d, path) && isUnder(path, d);
+  });
 }
 function personalOrInbound(abs, home, rules) {
   let best;
@@ -5945,7 +5984,7 @@ function personalOrInbound(abs, home, rules) {
 function safeRepoOf(ctx, abs, rules = RULES) {
   try {
     const r = typeof ctx.repoOf === "function" ? ctx.repoOf(abs) : void 0;
-    if (typeof r !== "string" || !r.startsWith("/")) return void 0;
+    if (typeof r !== "string" || !isAbsolutePath(r)) return void 0;
     return rules.toolRepoRoots.some((g) => matchGlob(g, r.replace(/\/+$/, ""), ctx.home)) ? void 0 : r;
   } catch {
     return void 0;
@@ -5973,7 +6012,7 @@ function isInstruction(abs, ctx, rules) {
 function realOf(ctx, abs) {
   try {
     const real = typeof ctx.realOf === "function" ? ctx.realOf(abs) : void 0;
-    return typeof real === "string" && real.startsWith("/") ? real : void 0;
+    return typeof real === "string" && isAbsolutePath(real) ? real : void 0;
   } catch {
     return void 0;
   }
@@ -6031,6 +6070,7 @@ function sharedMemoryOp(tool) {
   switch (tool) {
     case "mcp__kite_memory__request_access":
     case "mcp__kite_memory__recall":
+    case "mcp__kite_memory__history":
     case "mcp__kite_memory__overview":
       return "read";
     case "mcp__kite_memory__remember":
@@ -8090,9 +8130,13 @@ var PERSONAL_SOURCE = {
 function isAgentMemory(abs, home, rules = RULES) {
   return (rules.agentMemoryPaths ?? RULES.agentMemoryPaths).some((glob) => matchGlob(glob, abs, home));
 }
+function isInstructionName(abs) {
+  return (isWindowsPath(abs) ? /[\\/](?:CLAUDE|AGENTS)\.md$/i : /\/(?:CLAUDE|AGENTS)\.md$/).test(abs);
+}
 function isInstructionFile(abs, ctx, rules = RULES) {
-  if (abs === ctx.home + "/.claude/CLAUDE.md") return true;
-  if (!/\/(?:CLAUDE|AGENTS)\.md$/.test(abs) || rules.agentHomes.some((dir) => isUnder(abs, ctx.home + "/" + dir))) return false;
+  if (!isInstructionName(abs)) return false;
+  if (isWindowsPath(abs) ? matchGlob("~/.claude/CLAUDE.md", abs, ctx.home) : abs === ctx.home + "/.claude/CLAUDE.md") return true;
+  if (rules.agentHomes.some((dir) => isUnder(abs, ctx.home + "/" + dir))) return false;
   if (isToolingFile(abs, false, rules)) return false;
   const category = classifyPath(abs, ctx, "read", rules).category;
   return category === "instructions" || category === "project" || category === "other_project";
@@ -8636,7 +8680,7 @@ function capped(items, rules) {
   return out;
 }
 function whereOf(d, home, rules) {
-  if (home === void 0 || d.source !== "files" && d.source !== "docs" && d.source !== "photos" || d.ref === void 0 || !d.ref.startsWith("/")) return void 0;
+  if (home === void 0 || d.source !== "files" && d.source !== "docs" && d.source !== "photos" || d.ref === void 0 || !isAbsolutePath(d.ref)) return void 0;
   const root = personalRoots(home.replace(/\/+$/, ""), rules).find((r) => isUnder(d.ref, r));
   if (root === void 0) return void 0;
   const inner = d.ref.slice(root.length).split("/").filter((part) => part !== "");
@@ -8717,7 +8761,7 @@ function extractItems(call, judgement, ctx, rules = RULES, evidence) {
     }
     drafts.unshift(...keys);
     for (const d of drafts) {
-      if (!d.origin && d.ref?.startsWith("/")) d.origin = fileOrigin(d, ctx.home, isInstructionFile(d.ref, ctx, rules), rules);
+      if (!d.origin && d.ref && isAbsolutePath(d.ref)) d.origin = fileOrigin(d, ctx.home, isInstructionFile(d.ref, ctx, rules), rules);
     }
     return drafts.length === 0 ? [] : finalize(drafts, call, rules, ctx.home, evidence);
   } catch {
@@ -8781,8 +8825,8 @@ function ownPart(item, text2) {
 }
 function fileOrigin(item, home, instructions = false, rules = RULES) {
   if (instructions) return { label: "your instructions" };
-  const prefix = (home ?? "").replace(/\/+$/, "") + "/";
-  const relative = prefix !== "/" && item.ref?.startsWith(prefix) ? item.ref.slice(prefix.length).split("/") : [];
+  const path = item.ref && isAbsolutePath(item.ref) ? displayPath(item.ref, (home ?? "").replace(/\/+$/, "")) : "";
+  const relative = path.startsWith("~/") ? path.slice(2).split("/") : [];
   if (item.source === "memory") {
     const agents = { ".claude": "by Claude", ".codex": "by Codex", ".gemini": "by Gemini" };
     return { label: agents[relative[0] ?? ""] ?? "agent memory" };
@@ -9518,7 +9562,7 @@ async function gitRemote(cwd, alias) {
 }
 async function assessCall(call, ctx, at, rules = RULES) {
   const workdir = call.tool === "Bash" ? call.input.workdir : void 0;
-  const effective = typeof workdir === "string" && workdir.startsWith("/") ? { ...ctx, cwd: workdir } : ctx;
+  const effective = typeof workdir === "string" && isAbsolutePath(workdir) ? { ...ctx, cwd: workdir } : ctx;
   const judgement = await judge(call, effective, rules);
   const take = await takeOf(call, judgement, effective, { id: call.id ?? "call", at, gitRemote }, rules);
   if (call.isError) delete take.payloads;

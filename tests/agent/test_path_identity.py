@@ -1,7 +1,8 @@
-"""Local identities use the spelling on disk, including across XML replacements."""
+"""Local identities use the spelling on disk, including across migrations."""
 
 import hashlib
 import os
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -9,16 +10,18 @@ import pytest
 from memoket_kite.agent import PERSON, Caller, NoteInput, open_memory
 from memoket_kite.agent.access import keychain, secret_names
 from memoket_kite.agent.hosts.project import find_project
+from memoket_kite.agent.storage.accounts import index as access_index
 from memoket_kite.agent.storage.store import MemoryFile
 
+from .helpers import FakeKeychain
 from .helpers import terminal as terminal
 
 
 @pytest.fixture(params=["atlasCafé", "AtlasCafe\u0301"], ids=["case", "nfd"])
-def spellings(tmp_path, request):
-    project = tmp_path / "AtlasCafé"
+def spellings(private_parent, request):
+    project = private_parent / "AtlasCafé"
     project.mkdir()
-    return project, tmp_path / request.param
+    return project, private_parent / request.param
 
 
 @pytest.mark.usefixtures("home")
@@ -47,36 +50,51 @@ def test_aliases_share_a_project_only_when_they_name_the_same_directory(spelling
         assert reader.recall("health", all_projects=True)["notes"][0]["held"] == "ask"
 
 
-def test_index_and_account_follow_memory_through_atomic_replacement(home, spellings):
+def test_xml_and_database_share_a_keychain_account(home, spellings):
     folder, alternate = spellings
     path = folder / f"{folder.name}.xml"
-    alias = alternate / f"{alternate.name}.xml"
+    alias = alternate / f"{alternate.name}.sqlite3"
     owner = open_memory(PERSON, memory=path, project=folder, interactive=True)
-    prefix = keychain.memory_id(path)
-    items = {}
-    owner.add_secret("staging", "fixture", "", SimpleNamespace(put=items.__setitem__))
-    assert items == {"staging": "fixture"}
+    prefix = access_index.memory_id(path)
+    store = FakeKeychain()
+    owner.add_secret("staging", "fixture", "", store)
+    items = store.values
+    (target,) = items
+    assert target.endswith(".staging") and items[target] == "fixture"
     if not alias.exists():
         alias.parent.mkdir(exist_ok=True)
         alias.touch()
-        assert keychain.memory_id(alias) != prefix
+        assert access_index.memory_id(alias) != prefix
         return
-    assert path.samefile(alias)
-    assert keychain.memory_id(alias) == prefix
-    assert keychain.memory_id(alias.with_name("future.xml")) == keychain.memory_id(
+    assert owner.path.samefile(alias)
+    assert access_index.memory_id(alias) == prefix
+    assert access_index.memory_id(alias.with_name("future.xml")) == access_index.memory_id(
         folder / "future.xml"
     )
     other = open_memory(PERSON, memory=alias, project=folder, interactive=True)
     other.remember([NoteInput("Run tests before publishing.")])
     for spelling in (alias, path):
-        assert keychain.memory_id(spelling) == prefix
+        assert access_index.memory_id(spelling) == prefix
         assert keychain.Keychain(spelling, None)._account("staging") == f"{prefix}/staging"
         (item,) = secret_names.list_secrets(home, MemoryFile(spelling))
         assert item[0].name == "staging" and item[1]
 
 
+def test_database_resolution_keeps_the_supplied_xml_name(tmp_path, monkeypatch):
+    database = tmp_path.resolve() / "Notes.sqlite3"
+    database.touch()
+    supplied = database.with_name("notes.sqlite3")
+    current = access_index.memory_id(database)
+    legacy = hashlib.sha256(os.fsencode(supplied.with_suffix(".xml"))).hexdigest()[:24]
+    assert current != legacy
+
+    monkeypatch.setattr(Path, "resolve", lambda path: database if path == supplied else path)
+    assert access_index.memory_ids(supplied) == (current, legacy)
+
+
+@pytest.mark.usefixtures("private_parent")
 def test_supplied_spelling_keeps_legacy_grants_notes_and_accounts(
-    home, tmp_path, monkeypatch, terminal
+    home, tmp_path, monkeypatch, terminal, observer
 ):
     project = tmp_path / "Beacon"
     project.mkdir()
@@ -88,14 +106,18 @@ def test_supplied_spelling_keeps_legacy_grants_notes_and_accounts(
     owner = open_memory(PERSON, memory=path, project=project, interactive=True)
     owner.remember([NoteInput("My dentist is available on Friday.")])
     grant = owner.add_grant("reader", ["health"])
-    owner.add_secret("staging", "fixture", "", SimpleNamespace(put=lambda *_: None))
+    owner.add_secret("staging", "fixture", "", FakeKeychain())
 
     legacy_project = hashlib.sha256(str(alias.resolve()).encode()).hexdigest()[:12]
     legacy_memory = hashlib.sha256(os.fsencode(supplied.resolve())).hexdigest()[:24]
-    for file in (path, home / "grants.json"):
-        file.write_text(file.read_text().replace(grant.project, legacy_project))
-    index = home / "secrets.json"
-    index.write_text(index.read_text().replace(keychain.memory_id(path), legacy_memory))
+    with observer(owner.path) as db:
+        db.execute("BEGIN")
+        db.execute("PRAGMA defer_foreign_keys=ON")
+        db.execute("UPDATE projects SET id=?", (legacy_project,))
+        db.execute("UPDATE notes SET project=?", (legacy_project,))
+        db.execute("UPDATE grants SET project=?", (legacy_project,))
+        db.execute("UPDATE secret_names SET memory=?", (legacy_memory,))
+        db.execute("COMMIT")
 
     reader = open_memory(Caller.agent("reader"), memory=supplied, project=alias)
     assert reader.project.id == grant.project
@@ -104,7 +126,7 @@ def test_supplied_spelling_keeps_legacy_grants_notes_and_accounts(
     items = {(legacy_memory, "staging"): "fixture"}
 
     def backend(memory, *, legacy=False):
-        prefix = legacy_memory if legacy else keychain.memory_id(memory)
+        prefix = legacy_memory if legacy else access_index.memory_id(memory)
         return SimpleNamespace(
             available=lambda: True,
             get=lambda name: items[prefix, name],
@@ -116,4 +138,4 @@ def test_supplied_spelling_keeps_legacy_grants_notes_and_accounts(
     code, out, _ = terminal("secret", "show", *args)
     assert code == 0 and out == "fixture\n"
     assert terminal("secret", "remove", *args)[0] == 0
-    assert not items and not secret_names.load(home)
+    assert not items and not secret_names.load(MemoryFile(supplied, home=home))

@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import re
 import tempfile
+from contextlib import suppress
 from pathlib import Path
 from typing import Final, NamedTuple
+
+from memoket_kite import _platform
+from memoket_kite._durable import remove_own_file, replace_file
 
 _PRIMITIVE = re.compile(r"-?\d[\d.eE+-]*|true|false|null")
 # Widely used JSONC readers end a line comment, and refuse a string, at a bare CR as at LF.
@@ -773,17 +778,18 @@ def _unquote(raw: str) -> str | None:
 
 
 def write_atomically(path: Path, text: str, *, expected: str | None = None) -> None:
-    """Replace the file through a staged copy beside it, keeping its mode and any symlink.
-
-    With `expected`, the file is read again just before the replacement and kept as it is,
-    raising ChangedMeanwhile, when it no longer holds that text ("" for a file that did not
-    exist), so an agent that saved its settings meanwhile keeps its change. A file that did
-    not exist is linked into place, which fails rather than replace one created since.
-    """
+    """Preserve settings permissions and refuse a concurrent change to the expected text."""
+    windows = _platform.windows()
     target = path.resolve() if path.is_symlink() else path
     target.parent.mkdir(parents=True, exist_ok=True)
     try:
         mode = target.stat().st_mode & 0o7777
+        if windows and _platform.read_only(os.lstat(target)):
+            raise PermissionError(
+                errno.EACCES,
+                "is read-only; clear its read-only attribute (attrib -r) and run kite setup again",
+                str(target),
+            )
     except FileNotFoundError:
         mode = 0o600
     handle, staged = tempfile.mkstemp(
@@ -792,29 +798,47 @@ def write_atomically(path: Path, text: str, *, expected: str | None = None) -> N
     try:
         with open(handle, "w", encoding="utf-8", newline="") as file:
             file.write(text)
-        os.chmod(staged, mode)
-        if expected is not None:
-            absent = not os.path.lexists(target)
+        if not windows:
+            os.chmod(staged, mode)
+
+        def check_expected() -> None:
             try:
                 current: str | None = read_text(path)
             except UnicodeDecodeError:
                 current = None
             if current != expected:
                 raise ChangedMeanwhile("the file changed while setup was editing it")
+
+        if expected is not None:
+            absent = not os.path.lexists(target)
+            if windows and not absent:
+                # The agent can save in place between attempts without changing the file ID.
+                replace_file(Path(staged), target, before_attempt=check_expected)
+                return
+            check_expected()
             if absent and _link_new(staged, target):
                 return
         # No portable rename checks what it replaces, so a save landing after the read is lost.
-        os.replace(staged, target)
+        replace_file(Path(staged), target)
     finally:
-        Path(staged).unlink(missing_ok=True)
+        if windows:
+            with suppress(OSError):
+                remove_own_file(Path(staged))
+        else:
+            Path(staged).unlink(missing_ok=True)
 
 
 def _link_new(staged: str, target: Path) -> bool:
-    """Link the staged copy in where no file was; False where hard links are unsupported."""
+    """Publish a new file without replacing a concurrent save where supported."""
     try:
-        os.link(staged, target)
+        if _platform.windows():
+            _platform.rename(Path(staged), target)
+        else:
+            os.link(staged, target)
     except FileExistsError as error:
         raise ChangedMeanwhile("the file changed while setup was editing it") from error
     except OSError:
+        if _platform.windows():
+            raise
         return False
     return True

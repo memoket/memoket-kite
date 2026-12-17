@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { chmod, mkdir, mkdtemp, rm, symlink, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, normalize } from 'node:path'
 import test from 'node:test'
 import { importSource } from './source.mjs'
 
@@ -20,8 +20,8 @@ test('an absolute KITE_HOME selects the policy file and legacy words stay under 
     ['/srv/kite', '/srv/kite/policy.json'], ['~/kite-data', '/home/reader/kite-data/policy.json'],
     [undefined, '/home/reader/.local/share/kite/policy.json'], ['', '/home/reader/.local/share/kite/policy.json'],
     ['relative/kite', undefined], ['~', '/home/reader/policy.json'], ['~reader/kite', undefined], ['~/', '/home/reader/policy.json'],
-  ]) assert.equal(policyPath({ KITE_HOME: value }, home), path, value)
-  assert.equal(legacyRulesPath(home), '/home/reader/.local/share/kite/console/rules.json')
+  ]) assert.equal(policyPath({ KITE_HOME: value }, home), path && normalize(path), value)
+  assert.equal(legacyRulesPath(home), normalize('/home/reader/.local/share/kite/console/rules.json'))
 })
 
 for (const relative of [false, true]) {
@@ -124,7 +124,7 @@ test('a byte order mark, truncated UTF-8 or empty file is one policy error', asy
   }
 })
 
-test('an unreadable file or parent is an error and a later read retries it', async t => {
+test('an unreadable file or parent is an error and a later read retries it', { skip: process.platform === 'win32' && 'chmod cannot deny Windows reads' }, async t => {
   const { dir, path } = await files(t)
   for (const locked of [dir, path]) {
     await writeFile(path, JSON.stringify({ alerts: { send: locked === dir ? 'high' : 'private' } }))

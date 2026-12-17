@@ -7,6 +7,7 @@ import { LISTED_CHECKS } from './items'
 import type { QueueItem } from './capture'
 import { judge, targetsOf } from './classify'
 import { type StateWrite, watchCapture } from './fixtures/capture'
+import { fixturePath } from './fixtures/paths'
 import {
   AGENT,
   AGENT_ID,
@@ -171,8 +172,8 @@ function world(
     sets.push(e)
     if (e.key === 'scan' && ['done', 'failed', 'interrupted'].includes((e.value as { value: { status: string } }).value.status)) scanEnd?.()
   }, options.usage)
-  on('fs.read', (_, e) => wrap(() => fs.read(e.path, e.as, e.offset, e.length)) as never)
-  on('fs.stat', (_, e) => wrap(() => fs.stat(e.path, e.resolve === true)) as never)
+  on('fs.read', (_, e) => wrap(() => fs.read(fixturePath(e.path), e.as, e.offset, e.length)) as never)
+  on('fs.stat', (_, e) => wrap(() => fs.stat(fixturePath(e.path), e.resolve === true)) as never)
   const commands: string[][] = []
   const gitEnvs: Record<string, string>[] = []
   on('process.run', (_, e) => {
@@ -181,9 +182,9 @@ function world(
     const isList = e.argv[0] === 'ls'
     return { value: { exitCode: 0, stdout: isList ? `drwx------  5 tester  staff  160 Nov 25 12:00 ${e.argv.at(-1) ?? ''}\n` : '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
   })
-  on('fs.list', (_, e) => wrap(() => fs.list(e.path)) as never)
-  on('fs.exists', (_, e) => ({ value: fs.exists(e.path) }))
-  on('fs.write', (_, e) => ({ value: fs.write(e.path, e.text) }))
+  on('fs.list', (_, e) => wrap(() => fs.list(fixturePath(e.path))) as never)
+  on('fs.exists', (_, e) => ({ value: fs.exists(fixturePath(e.path)) }))
+  on('fs.write', (_, e) => ({ value: fs.write(fixturePath(e.path), e.text) }))
   on('session.cwd', () => ({ value: REPO }))
   let sessionId = LIVE_SESSION
   on('session.id', () => (options.noSessionId ? { deny: 'no id here' } : { value: sessionId }))

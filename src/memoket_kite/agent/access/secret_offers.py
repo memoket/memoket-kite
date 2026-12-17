@@ -3,18 +3,20 @@
 from __future__ import annotations
 
 import secrets
+import sqlite3
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import TYPE_CHECKING
 
 from memoket_kite.agent.access import keychain, secret_names
-from memoket_kite.agent.storage.store import Draft, MemoryFile
+from memoket_kite.agent.storage.accounts.rows import placeholder
+from memoket_kite.agent.storage.notes.edit import Edit
+from memoket_kite.agent.storage.notes.records import Draft
 from memoket_kite.errors import ConfigurationError, KiteError, StorageError
 from memoket_kite.governance.secrets import note_secret_spans
 
 if TYPE_CHECKING:
-    from memoket_kite.agent.memory import _ScreenedNote
+    from memoket_kite.agent.operations.screening import ScreenedNote
 
 UNAVAILABLE_NOTICE = "The system keychain is unavailable."
 
@@ -69,7 +71,7 @@ class Offer:
                 name = _new_name(agent, span.kind, taken)
                 value = parts[span.position]
                 items[name] = value[span.start : span.end]
-                marker = secret_names.placeholder(name)
+                marker = placeholder(name)
                 parts[span.position] = value[: span.start] + marker + value[span.end :]
                 if span.position >= 2:
                     moved.add(span.position)
@@ -82,7 +84,7 @@ class Offer:
         return public, values
 
 
-def detect(checked: Sequence[tuple[int, _ScreenedNote]], rejected: Sequence[str]) -> Offer:
+def detect(checked: Sequence[tuple[int, ScreenedNote]], rejected: Sequence[str]) -> Offer:
     """Find secrets and flag drafts that repeat a value outside a recognized span."""
     values = {text[start:end] for text in rejected for start, end, _ in note_secret_spans(text)}
     if not values and not any("secret" in draft.classes for _, draft in checked):
@@ -104,6 +106,9 @@ def detect(checked: Sequence[tuple[int, _ScreenedNote]], rejected: Sequence[str]
                 previous = max(previous, end)
             parts.append((name, text[previous:]))
         parts.extend(("replaces", note_id) for note_id in draft.replaces)
+        parts.extend(("supersedes", note_id) for note_id in draft.supersedes)
+        if draft.valid_until:
+            parts.append(("valid_until", draft.valid_until))
 
     copies = {}
     for index, parts in residual.items():
@@ -112,7 +117,7 @@ def detect(checked: Sequence[tuple[int, _ScreenedNote]], rejected: Sequence[str]
                 copies[index] = name
                 break
     # A batch that cannot be offered still needs protection against plaintext copies.
-    if overlap or len(spans) > 3:
+    if overlap or len(spans) > secret_names.MAX_ITEMS:
         return Offer([], {}, copies)
     spans = [span for span in spans if span.index not in copies]
     offered = {span.index for span in spans}
@@ -123,85 +128,65 @@ class StoreFailed(KiteError):
     """The keychain write failed and all changes were rolled back."""
 
 
-def _remove(
-    backend: keychain.Keychain, entries: list[secret_names.SecretName]
-) -> list[secret_names.SecretName]:
-    """Return the names whose removal could not be confirmed."""
-    remaining = []
-    for entry in entries:
-        try:
-            backend.delete(entry.name)
-        except keychain.ItemNotFound:
-            pass
-        except (KiteError, OSError):
-            remaining.append(entry)
-    return remaining
-
-
-def _recovery(entries: list[secret_names.SecretName]) -> str:
-    names = ", ".join(entry.name for entry in entries)
-    return f"Check kite secret list and the system keychain for {names}."
-
-
-def store(
-    home: Path,
+def commit(
+    edit: Edit,
     backend: keychain.Keychain,
     before: list[secret_names.SecretName],
     items: list[tuple[secret_names.SecretName, str]],
-) -> None:
-    """Keep an index entry for each value that survives a failed write."""
-    if not items:
-        return
-    saved = []
-    with secret_names.changing(home, before, [*before, *(entry for entry, _ in items)]):
-        try:
-            for entry, value in items:
-                backend.put(entry.name, value)
-                saved.append(entry)
-        except (KiteError, OSError) as error:
-            remaining = _remove(backend, saved)
-            if not remaining:
-                if isinstance(error, ConfigurationError):
-                    raise StoreFailed(
-                        "A secret has an unsupported format or length for the system keychain."
-                    ) from None
-                raise StoreFailed(UNAVAILABLE_NOTICE) from None
-        else:
-            return
-    # If this save fails, the full index still identifies every attempted item.
-    try:
-        secret_names.save(home, [*before, *remaining])
-    except (StorageError, OSError):
-        raise StorageError(f"Could not restore the names index. {_recovery(remaining)}") from None
-    raise StorageError(f"A keychain write could not be rolled back. {_recovery(remaining)}")
-
-
-def reconcile(
-    home: Path,
-    file: MemoryFile,
-    backend: keychain.Keychain,
-    before: list[secret_names.SecretName],
-    items: list[tuple[secret_names.SecretName, str]],
-) -> bool:
-    """Remove items whose placeholders did not survive a failed replacement."""
+) -> Exception | None:
+    """Commit names with their placeholders. Return any error that followed the commit."""
+    file = edit.memory
+    secret_names.check_pending(file)
     entries = [entry for entry, _ in items]
+    secret_names.check_accounts(edit, entries)
+    secret_names.save(edit, [*before, *entries])
+    accounts = [secret_names.Account.create(entry, value) for entry, value in items]
+    for account in accounts:
+        try:
+            secret_names.read_value(backend, account.target)
+        except keychain.ItemNotFound:
+            continue
+        except (KiteError, OSError):
+            raise StoreFailed(UNAVAILABLE_NOTICE) from None
+        raise StoreFailed("The keychain account is already in use.")
+    secret_names.reserve(edit, accounts)
+    attempted = []
     try:
-        presence = secret_names.check_placeholders(file, entries)
-    except (StorageError, OSError):
-        raise CommittedError(f"Could not verify the placeholders. {_recovery(entries)}") from None
-    kept = []
-    missing = []
-    for entry, present in presence:
-        (kept if present else missing).append(entry)
-    if not missing:
-        return True
-    remaining = _remove(backend, missing)
+        for account, (_, value) in zip(accounts, items):
+            attempted.append(account)
+            backend.put(account.target, value)
+    except ConfigurationError:
+        secret_names.cleanup(file, attempted[:-1], backend)
+        raise StoreFailed(
+            "A secret has an unsupported format or length for the system keychain."
+        ) from None
+    except (KiteError, OSError):
+        secret_names.cleanup(file, attempted, backend)
+        raise StoreFailed(UNAVAILABLE_NOTICE) from None
+
+    failure = None
     try:
-        secret_names.save(home, [*before, *kept, *remaining])
+        edit.commit()
+    except (StorageError, OSError, sqlite3.Error) as error:
+        failure = error
+
+    try:
+        recorded = set(secret_names.committed(file))
     except (StorageError, OSError):
-        raise CommittedError(f"Could not restore the names index. {_recovery(entries)}") from None
-    if kept:
-        raise CommittedError(f"Only some placeholders were found. {_recovery(entries)}")
-    if remaining:
-        raise StorageError(f"Could not remove every keychain item. {_recovery(remaining)}")
-    return False
+        raise CommittedError(
+            f"Could not verify the keychain write. Run {file.sidecar.repair_command}"
+        ) from None
+    missing = [item for item in accounts if item.entry not in recorded]
+    if missing:
+        if failure is None:
+            raise CommittedError(
+                f"Missing keychain names after commit. Run {file.sidecar.repair_command}"
+            )
+        secret_names.cleanup(file, missing, backend)
+        raise failure
+    try:
+        secret_names.publish(file, accounts)
+        secret_names.record_pending(file, [])
+    except StorageError as error:
+        return error
+    return failure

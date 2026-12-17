@@ -6,49 +6,14 @@ import hashlib
 import os
 import re
 import subprocess
-import unicodedata
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from memoket_kite._durable import disk_spelling, same_entry
+
 # ${workspaceFolder}, ${env:NAME}, ${COPILOT_SESSION_CWD} and the like, left as written.
 PLACEHOLDER = re.compile(r"\$\{[^{}]*\}")
-
-
-def _fold_name(name: str) -> str:
-    return unicodedata.normalize("NFD", name).casefold()
-
-
-def _same_entry(left: Path, right: Path) -> bool:
-    if str(left) == str(right):
-        return True
-    if _fold_name(left.name) != _fold_name(right.name):
-        return False
-    try:
-        return os.path.samestat(left.lstat(), right.lstat())
-    except OSError:
-        return False
-
-
-def disk_spelling(path: Path) -> Path:
-    """Use on-disk names where possible, preserving exact matches between hard links."""
-    result = Path(path.anchor)
-    parts = path.parts[1:] if path.anchor else path.parts
-    for part in parts:
-        try:
-            names = os.listdir(result)
-            if part not in names:
-                # Case and Unicode aliases must also identify the same file.
-                folded = _fold_name(part)
-                for name in names:
-                    if _fold_name(name) == folded and _same_entry(result / part, result / name):
-                        part = name
-                        break
-        except OSError:
-            # The path can still be usable without permission to list its parent.
-            pass
-        result /= part
-    return result
 
 
 def _project_id(root: Path) -> str:
@@ -107,7 +72,7 @@ def find_project(directory: str | os.PathLike[str], home: Path | None = None) ->
         return None
     root = start
     for folder in (start, *start.parents):
-        if _same_entry(folder, home):
+        if same_entry(folder, home):
             break
         marker = folder / ".git"
         if marker.is_dir():
@@ -116,7 +81,7 @@ def find_project(directory: str | os.PathLike[str], home: Path | None = None) ->
         if marker.is_file():
             root = _main_worktree(marker) or folder
             break
-    return None if _same_entry(root, home) or root == Path(root.anchor) else Project(root)
+    return None if same_entry(root, home) or root == Path(root.anchor) else Project(root)
 
 
 def _main_worktree(marker: Path) -> Path | None:

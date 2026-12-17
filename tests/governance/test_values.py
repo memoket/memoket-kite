@@ -403,6 +403,10 @@ def test_value_patterns_take_linear_time_on_long_inputs(assert_linear):
         # Secret detection must also scale beyond the word matching limit.
         assert_linear(holds_note_secret, line, (crafted * 10)[:20000])
 
+    for prefix in ("|a", "name,pin\nx,1"):
+        small, large = (prefix + '"' * (size - len(prefix) - 1) + "z" for size in (1000, 4000))
+        assert_linear(note, small, large)
+
 
 def test_value_scans_do_not_retry_each_suffix(assert_linear):
     # The full recognition cost can hide a slow individual scan.

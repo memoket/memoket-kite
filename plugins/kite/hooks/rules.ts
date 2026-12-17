@@ -2,6 +2,7 @@
 // A person can extend or trim any list with a JSON override (mergeRules).
 
 import type { ItemSource } from './model'
+import { isUnder, isWindowsPath, normalizePath } from './paths'
 import { withLegacyLexicons } from './policy'
 import { DEFAULT_POLICY, type Policy } from './policy-data'
 
@@ -904,50 +905,7 @@ export function mergeRules(base: Rules, user: unknown): Rules {
 }
 
 // ---------------------------------------------------------------------------
-// Path helpers
-
-/** Joins and normalises an absolute POSIX path. */
-function normalizePath(p: string): string {
-  const abs = p.startsWith('/')
-  const parts: string[] = []
-  for (const seg of p.split('/')) {
-    if (seg === '' || seg === '.') continue
-    if (seg === '..') {
-      if (parts.length > 0) parts.pop()
-      continue
-    }
-    parts.push(seg)
-  }
-  return (abs ? '/' : '') + parts.join('/') || (abs ? '/' : '.')
-}
-
-/** Resolves `~`, `$HOME` and relative paths against cwd. */
-export function resolvePath(p: string, cwd: string, home: string): string {
-  let s = p.trim()
-  if (s === '~') s = home
-  else if (s.startsWith('~/')) s = home + s.slice(1)
-  else if (s === '$HOME' || s === '${HOME}') s = home
-  else if (s.startsWith('$HOME/')) s = home + s.slice(5)
-  else if (s.startsWith('${HOME}/')) s = home + s.slice(7)
-  if (s.startsWith('file://')) s = s.slice(7)
-  if (!s.startsWith('/')) s = (cwd.endsWith('/') ? cwd : cwd + '/') + s
-  return normalizePath(s)
-}
-
-/** Shows home as `~`. */
-export function displayPath(abs: string, home: string): string {
-  if (!home || home === '/') return abs
-  if (abs === home) return '~'
-  if (abs.startsWith(home + '/')) return '~' + abs.slice(home.length)
-  return abs
-}
-
-/** True when `p` is `dir` or inside it. */
-export function isUnder(p: string, dir: string): boolean {
-  if (!dir) return false
-  if (dir === '/') return p.startsWith('/')
-  return p === dir || p.startsWith(dir.endsWith('/') ? dir : dir + '/')
-}
+// Glob matching
 
 const GLOB_CHARS = /[*?[]/
 
@@ -1004,8 +962,13 @@ function globToRegExp(glob: string): RegExp {
 
 /** Matches a glob of the three forms (name, `~/path`, absolute) against an absolute path. */
 export function matchGlob(glob: string, abs: string, home: string): boolean {
+  if (isWindowsPath(abs)) {
+    home = normalizePath(home).toLowerCase()
+    abs = abs.replace(/\\/g, '/').toLowerCase()
+    glob = glob.replace(/\\/g, '/').toLowerCase()
+  }
   if (glob.startsWith('~/')) return globToRegExp(home + glob.slice(1)).test(abs)
-  if (glob.startsWith('/') || glob.startsWith('**/')) {
+  if (glob.startsWith('/') || glob.startsWith('**/') || (isWindowsPath(abs) && isWindowsPath(glob))) {
     if (glob.startsWith('**/')) return globToRegExp(glob).test(abs.replace(/^\//, '')) || globToRegExp(glob).test(abs)
     return globToRegExp(glob).test(abs)
   }

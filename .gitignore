@@ -235,6 +235,9 @@ node_modules/
 plugins/kite/.claude-plugin/types/
 plugins/kite/.claude-plugin/marketplace.json
 
-# Local shared agent memory and its lock, salt and receipts
+# Local agent memory, migration backups and sidecar files
 **/memory/agents.xml
+**/memory/agents.sqlite3
+**/memory/agents.sqlite3-*
+**/memory/agents.xml.migrated-*
 *.xml.kite/

@@ -1,0 +1,480 @@
+"""Apply a batch of governed notes under one writer lock."""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+
+from memoket_kite.agent.access import secret_names, secret_offers
+from memoket_kite.agent.access.reader import Reader
+from memoket_kite.agent.hosts.project import Project
+from memoket_kite.agent.notes import (
+    NO_PROJECT,
+    PERSON,
+    Caller,
+    NoteError,
+    NoteInput,
+)
+from memoket_kite.agent.operations import recall
+from memoket_kite.agent.operations.screening import FieldClasses, ScreenedNote, screen_batch
+from memoket_kite.agent.storage.accounts import index as access_index
+from memoket_kite.agent.storage.erasure.fingerprint import Fingerprint, canonical, note_fingerprints
+from memoket_kite.agent.storage.notes.edit import Edit
+from memoket_kite.agent.storage.notes.records import Draft, Note, Source, Writer, expired
+from memoket_kite.agent.storage.notes.revisions import linked_notes
+from memoket_kite.agent.storage.receipts import Receipt
+from memoket_kite.governance import Decision, NoteFacts, Policy, Request
+from memoket_kite.governance.policy import FORGOTTEN, place_of
+
+FORGOTTEN_RULE = "kite.write.forgotten"
+INVALID = "kite.write.invalid"
+REPLACES = "kite.write.replaces"
+SECRET_NOTICE = (
+    "KITE did not store a secret. The person can keep it in the system keychain with: "
+    "kite secret add NAME"
+)
+
+
+def _policy_refusal(
+    index: int, fields: FieldClasses, decision: Decision, repeated: str | None
+) -> dict[str, object]:
+    if FORGOTTEN in decision.decided_by and repeated is not None:
+        field = repeated
+    else:
+        field = next((name for name, classes in fields if classes & decision.decided_by), "note")
+    if decision.rule == "kite.write.secret":
+        secret = any(name == field and "secret" in classes for name, classes in fields)
+        code = "secret" if secret else "never"
+    elif decision.rule == FORGOTTEN_RULE:
+        code = "forgotten"
+    else:
+        code = "policy"
+    refused = _refused(index, field, code, decision.rule)
+    if "secret" in decision.decided_by:
+        refused["notice"] = SECRET_NOTICE
+    return refused
+
+
+def _refused(index: int, field: str, code: str, rule: str) -> dict[str, object]:
+    return {"index": index, "field": field, "code": code, "rule": rule}
+
+
+Key = tuple[str, ...]
+
+
+def match_key(note: Note | ScreenedNote) -> Key:
+    """Keep the writer's words distinct from quotations."""
+    whose = "other" if note.speaker == "other" else "self"
+    return (whose, note.scope, canonical(note.text))
+
+
+@dataclass
+class _Matches:
+    own: dict[Key, str] = field(default_factory=dict)
+    shared: dict[Key, Note] = field(default_factory=dict)
+    session: dict[tuple[Key, str | None], str] = field(default_factory=dict)
+
+    def resolve_match(
+        self, draft: ScreenedNote, receipt: Receipt
+    ) -> tuple[str | None, Note | None]:
+        """Return an existing ID and the note that needs a new contribution, if any."""
+        key = match_key(draft)
+        found = self.own.get(key)
+        if found is None and not draft.supersedes and not draft.replaces:
+            found = self.session.get((key, draft.source))
+        if found is not None:
+            return (found, None) if found not in receipt.superseded else (None, None)
+        shared = self.shared.get(key)
+        if shared is None or shared.id in receipt.superseded:
+            return None, None
+        return shared.id, None if shared.id in receipt.merged else shared
+
+
+def _known(
+    reader: Reader,
+    current: Sequence[Note],
+    readable: Sequence[tuple[Note, str]],
+    key: Callable[[Note], Key],
+) -> _Matches:
+    known = _Matches()
+    if reader.caller.origin != "agent":
+        return known
+    shared = {note.id: rule for note, rule in readable}
+    for note in current:
+        if note.origin != "agent" or note.project != reader.project_id:
+            continue
+        if _owns(reader.caller, note):
+            known.own[key(note)] = note.id
+        elif reader.project and note.id in shared:
+            match = key(note)
+            if shared[note.id] == "kite.read.once":
+                for source in note.contributors:
+                    known.session.setdefault((match, source.source), note.id)
+            else:
+                known.shared.setdefault(match, note)
+    return known
+
+
+@dataclass(frozen=True)
+class _WriteContext:
+    edit: Edit
+    at: str
+    known: _Matches
+    eligible: frozenset[str]
+    reserved: set[str]
+    predecessors: dict[str, Note]
+
+
+@dataclass(frozen=True)
+class _Stored:
+    index: int
+    draft: ScreenedNote
+    id: str
+    rule: str
+    existing: bool
+    readable: bool
+
+
+def _suggestions(
+    stored: Sequence[_Stored],
+    receipt: Receipt,
+    readable: Sequence[tuple[Note, str]],
+    fingerprint: Callable[[Note], Fingerprint],
+    retired: set[str],
+) -> list[dict[str, object]]:
+    """Compare each new note only to live notes and earlier readable drafts."""
+    rows = []
+    batch: list[tuple[str, Draft]] = []
+    for item in stored:
+        row: dict[str, object] = {"index": item.index, "id": item.id}
+        rows.append(row)
+        if item.existing:
+            row["existing"] = True
+            receipt.disclosed(item.id, "existing", item.rule)
+            continue
+        similar = recall.similar(fingerprint, item.draft, readable, batch, retired)
+        if similar:
+            row["similar"] = [note_id for note_id, _ in similar]
+            for note_id, rule in similar:
+                if rule is not None:
+                    receipt.disclosed(note_id, "share", rule)
+        if item.readable:
+            batch.append((item.id, item.draft))
+        receipt.disclosed(item.id, "store", item.rule)
+    return rows
+
+
+class Batch:
+    """One request, screened before the transaction and applied to its original snapshot."""
+
+    def __init__(
+        self,
+        reader: Reader,
+        notes: Sequence[NoteInput],
+        path: Path,
+        values: dict[int, dict[str, str]],
+        copies: dict[int, str] | None,
+    ) -> None:
+        self.reader = reader
+        self.receipt = reader.receipt
+        self.path = path
+        self.values = values
+        self.items: list[tuple[secret_names.SecretName, str]] = []
+        self.refused: list[dict[str, object]] = []
+        self.missing: dict[str, None] = {}
+        self.checked, invalid, rejected = screen_batch(notes, reader.policy)
+        for index, invalid_field in invalid.items():
+            self.receipt.decided(INVALID)
+            self.refused.append(_refused(index, invalid_field, "invalid", INVALID))
+        if reader.project is None and any(note.scope == "project" for _, note in self.checked):
+            raise NoteError(NO_PROJECT)
+        self.copies = (
+            secret_offers.detect(self.checked, rejected).copies if copies is None else copies
+        )
+        self.replacements = {old for _, note in self.checked for old in note.replaces}
+        self.predecessors = {old for _, note in self.checked for old in note.supersedes}
+        self.conflicts = self.replacements & self.predecessors
+
+    def _protect_retries(self, known: _Matches, today: str) -> set[str]:
+        reserved = set()
+        for index, note in self.checked:
+            if index in self.values or index in self.copies or expired(note, today):
+                continue
+            found, _ = known.resolve_match(note, self.receipt)
+            if found is not None:
+                reserved.add(found)
+        return reserved
+
+    def _check_targets(
+        self,
+        index: int,
+        note: ScreenedNote,
+        retry: str | None,
+        context: _WriteContext,
+    ) -> bool:
+        unavailable = [
+            old
+            for old in note.replaces
+            if old not in context.eligible or (old in context.reserved and old != retry)
+        ]
+        if unavailable:
+            self.missing.update(dict.fromkeys(unavailable))
+            self.receipt.decided(REPLACES)
+            self.refused.append(_refused(index, "replaces", "policy", REPLACES))
+            return False
+        if note.supersedes:
+            targets = _predecessors(context.predecessors, note, self.reader)
+            missing = [
+                old
+                for old in note.supersedes
+                if old not in targets or old in self.receipt.superseded
+            ]
+            if missing:
+                self.missing.update(dict.fromkeys(missing))
+                return False
+        return True
+
+    def _apply_draft(
+        self,
+        index: int,
+        note: ScreenedNote,
+        rule: str,
+        context: _WriteContext,
+        found: str | None,
+        existing: Note | None,
+    ) -> _Stored:
+        edit, at = context.edit, context.at
+        caller = self.reader.caller
+        readable = False
+        if found is not None:
+            note_id = found
+            if existing is not None:
+                source = Source(
+                    caller.name,
+                    at,
+                    note.source,
+                    caller.writer.trust,
+                    note.topics,
+                    note.kind,
+                    text=note.text if note.text != existing.text else None,
+                )
+                edit.merge(existing, source)
+                self.receipt.merged.append(found)
+        else:
+            note_id = edit.add(
+                note, writer=_writer(caller, note), project=self.reader.project, at=at
+            )
+            for name, value in self.values.get(index, {}).items():
+                item = secret_names.SecretName(access_index.memory_id(self.path), name, note_id, at)
+                self.items.append((item, value))
+            if not expired(note, at[:10]):
+                if caller.origin == "agent":
+                    context.known.own[match_key(note)] = note_id
+                facts = _draft_facts(caller, self.reader.project_id, note, by=caller.name)
+                readable = self.reader.decide(facts).action == "share"
+        for old in note.supersedes:
+            if old != note_id:
+                edit.supersede(context.predecessors[old], note_id, by=caller.name, at=at)
+                self.receipt.superseded.append(old)
+        return _Stored(index, note, note_id, rule, found is not None, readable)
+
+    def apply(
+        self,
+        edit: Edit,
+        candidates: Sequence[Note],
+        at: str,
+        key: Callable[[Note], Key],
+        fingerprint: Callable[[Note], Fingerprint],
+    ) -> dict[str, list[object]]:
+        today = at[:10]
+        reader, receipt = self.reader, self.receipt
+        current = [
+            note for note in candidates if note.superseded_at is None and not expired(note, today)
+        ]
+        readable = reader.readable(current)
+        known = _known(reader, current, readable, key)
+        targets = (
+            {n.id: n for n in candidates if n.id in self.predecessors} if self.predecessors else {}
+        )
+        removable_notes = removable(candidates, self.replacements, reader.caller, reader)
+        eligible = frozenset(removable_notes)
+        reserved = self._protect_retries(known, today) if eligible else set()
+        context = _WriteContext(edit, at, known, eligible, reserved, targets)
+        stored = []
+        for index, note in self.checked:
+            if index in self.copies:
+                receipt.decided("kite.write.secret")
+                self.refused.append(
+                    _refused(index, self.copies[index], "secret", "kite.write.secret")
+                    | {"notice": SECRET_NOTICE}
+                )
+                continue
+            if self.conflicts.intersection(note.replaces or note.supersedes):
+                field = "replaces" if note.replaces else "supersedes"
+                receipt.decided(INVALID)
+                self.refused.append(_refused(index, field, "invalid", INVALID))
+                continue
+            decision, repeated = decide_write(
+                reader.caller, reader.project_id, note, edit, reader.policy
+            )
+            found, existing = (None, None)
+            if not expired(note, today) and index not in self.values:
+                found, existing = known.resolve_match(note, receipt)
+            retry = found if existing is None else None
+            if decision.action != "store" and not (retry and decision.rule == FORGOTTEN_RULE):
+                receipt.decided(decision.rule)
+                self.refused.append(_policy_refusal(index, note.fields, decision, repeated))
+                continue
+            accepted = self._check_targets(index, note, retry, context)
+            if accepted or note.supersedes:
+                receipt.decided(decision.rule)
+            if accepted:
+                stored.append(
+                    self._apply_draft(index, note, decision.rule, context, found, existing)
+                )
+        _rebind_links(edit, reader.project, stored)
+        kept = {item.id for item in stored}
+        replaced = {old for item in stored for old in item.draft.replaces} - kept
+        gone = [n for ident, n in removable_notes.items() if ident in replaced]
+        retired = remove(edit, gone, reader.caller, "replaced", at, receipt)
+        retired.update(receipt.superseded)
+        self.refused.sort(key=lambda entry: entry["index"])
+        receipt.refused = len(self.refused)
+        result = {
+            "stored": _suggestions(stored, receipt, readable, fingerprint, retired),
+            "refused": self.refused,
+            "forgot": receipt.forgot,
+            "not_found": list(self.missing),
+        }
+        if receipt.superseded:
+            result["superseded"] = receipt.superseded
+        if receipt.withdrawn:
+            result["withdrawn"] = receipt.withdrawn
+        return result
+
+
+def _rebind_links(edit: Edit, project: Project | None, stored: Sequence[_Stored]) -> None:
+    if not project or len(project.ids) <= 1:
+        return
+    linked = set()
+    for item in stored:
+        for old in item.draft.supersedes:
+            if old != item.id:
+                linked.update((old, item.id))
+    if linked:
+        aliases = [n for n in linked_notes(edit.snapshot.notes, linked) if n.project != project.id]
+        if aliases:
+            edit.rebind(aliases, project)
+
+
+def _owns(caller: Caller, note: Note) -> bool:
+    return note.origin == "agent" and (
+        note.by == caller.name
+        or bool(note.sources and any(item.by == caller.name for item in note.sources))
+    )
+
+
+def _writable_ids(notes: Sequence[Note], reader: Reader | None) -> set[str]:
+    """A session approval only permits reading."""
+    if reader is None:
+        return set()
+    return {n.id for n, rule in reader.readable(notes) if rule != "kite.read.once"}
+
+
+def _predecessors(candidates: dict[str, Note], draft: ScreenedNote, reader: Reader) -> set[str]:
+    """Find eligible predecessors in this project, including expired notes."""
+    possible = [
+        note
+        for old in draft.supersedes
+        if (note := candidates.get(old)) is not None
+        and note.project == reader.project_id
+        and note.scope == draft.scope
+        and note.superseded_at is None
+    ]
+    shared = _writable_ids(possible, reader) if reader.project else set()
+    return {
+        note.id
+        for note in possible
+        if reader.caller == PERSON or _owns(reader.caller, note) or note.id in shared
+    }
+
+
+def removable(
+    candidates: Sequence[Note],
+    ids: set[str],
+    caller: Caller,
+    reader: Reader | None,
+    *,
+    chain: bool = False,
+) -> dict[str, Note]:
+    """A readable shared note can link revisions even if it cannot be erased."""
+    if not ids:
+        return {}
+    possible = [note for note in candidates if chain or note.id in ids]
+    protected: set[str] = set()
+    if caller.origin == "agent":
+        shared = _writable_ids(possible, reader)
+        possible = [note for note in possible if _owns(caller, note) or note.id in shared]
+        protected = {
+            note.id for note in possible if note.sources is not None and not _owns(caller, note)
+        }
+    if chain:
+        possible = linked_notes(possible, ids - protected)
+    return {note.id: note for note in possible if note.id not in protected}
+
+
+def remove(
+    edit: Edit, targets: Sequence[Note], caller: Caller, reason: str, at: str, receipt: Receipt
+) -> set[str]:
+    gone = []
+    for note in targets:
+        if note.sources and caller.origin == "agent":
+            edit.withdraw(note, by=caller.name, at=at, reason=reason)
+            receipt.withdrawn.append(note.id)
+        else:
+            gone.append(note)
+            receipt.forgot.append(note.id)
+    if gone:
+        edit.forget(gone, by=caller.name, at=at, reason=reason)
+    return set(receipt.forgot) | set(receipt.withdrawn)
+
+
+def decide_write(
+    caller: Caller, project_id: str | None, note: ScreenedNote, edit: Edit, policy: Policy
+) -> tuple[Decision, str | None]:
+    repeated = None
+    if edit.snapshot.tombstones:
+        prints = note_fingerprints(note.text, note.source, edit.salt)
+        for tombstone in edit.snapshot.tombstones:
+            repeated = tombstone.repeated_in(prints)
+            if repeated:
+                break
+    facts = _draft_facts(caller, project_id, note, forgotten=repeated is not None)
+    return policy.decide_write(facts, Request(caller.name)), repeated
+
+
+def _writer(caller: Caller, note: ScreenedNote) -> Writer:
+    """Keep the caller as writer when quoting another speaker."""
+    writer = caller.writer
+    return replace(writer, speaker="other") if note.speaker == "other" else writer
+
+
+def _draft_facts(
+    caller: Caller,
+    project_id: str | None,
+    note: ScreenedNote,
+    *,
+    forgotten: bool = False,
+    by: str | None = None,
+) -> NoteFacts:
+    writer = _writer(caller, note)
+    return NoteFacts(
+        classes=note.classes,
+        place=place_of(note.scope, project_id, project_id),
+        speaker=writer.speaker,
+        origin=writer.origin,
+        trust=writer.trust,
+        forgotten=forgotten,
+        by=by,
+    )

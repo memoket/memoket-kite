@@ -1,54 +1,31 @@
-"""Writer locks and durable replacement shared by KITE's two memory stores.
-
-The conversation memory (`memoket_kite.storage`) and the shared agent memory
-(`memoket_kite.agent.storage.store`) keep a sidecar folder beside each memory file,
-named after the full filename plus `.kite`. It holds the writer lock and the
-staged copy of each write, so a writer that is killed leaves its copy there,
-where the next write removes it, rather than beside the user's file.
-
-Everything here is checked before it is used. A managed folder or lock that
-is a symbolic link or a junction is refused, and so is one that belongs to an
-account other than this one or one the caller trusts, since that account could
-change what the folder holds. A folder that another account keeps is used
-only when it lets no more accounts change it than the caller asks for, and
-one open to a group only when that is the caller's group. Folder and lock
-permissions change through an open descriptor, so a link put in their place
-cannot pass a change on to another file, and every change of mode or group is
-checked before the write goes on.
-Cleanup lists a folder with `os.scandir`, removes only entries whose whole name
-matches a pattern KITE creates, flushes the folder after removing any, and
-raises `StorageError` when the folder cannot be listed or flushed or an entry
-cannot be removed.
-"""
+"""Writer locks, private staging and durable replacement for both memory stores."""
 
 from __future__ import annotations
 
 import errno
+import json
 import os
 import re
 import stat
+import string
 import sys
-import time
+import unicodedata
 import xml.etree.ElementTree as ET
 from collections.abc import Callable, Collection, Container, Iterator
-from contextlib import contextmanager, suppress
+from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 from typing import BinaryIO
 
+from memoket_kite import _platform
 from memoket_kite.errors import StorageError
 
 STAGING = "staging-"
 STAGED = re.compile(r"staging-[a-z0-9_]{8}\.xml")
-"""The whole name of a staged copy, as this module and earlier versions create it."""
 
 _LETTERS = "abcdefghijklmnopqrstuvwxyz0123456789_"
 _NO_FOLLOW = getattr(os, "O_NOFOLLOW", 0)
 _FOLDER = getattr(os, "O_DIRECTORY", 0)
-_BINARY = getattr(os, "O_BINARY", 0) | getattr(os, "O_NOINHERIT", 0)
 _NO_WAIT = getattr(os, "O_NONBLOCK", 0)  # opening a pipe in a file's place returns at once
-_NAME_SURROGATE = 0x20000000  # Windows reparse tags that redirect a name: links and junctions
-_SHARING = (5, 32)  # ERROR_ACCESS_DENIED and ERROR_SHARING_VIOLATION
-_REPLACE_PAUSES = (0.01, 0.02, 0.05, 0.1, 0.2, 0.4)  # seconds, about 0.8 in all
 
 
 class FolderNotFlushed(OSError):
@@ -59,31 +36,104 @@ class UnsafeLocation(OSError):
     """A managed folder or file is a link, a junction, or not the kind of entry KITE made."""
 
 
-def _windows() -> bool:
-    return sys.platform == "win32"
-
-
 def sidecar_folder(path: Path) -> Path:
     """The folder beside `path` that holds its lock and staged writes."""
     return path.with_name(f"{path.name}.kite")
 
 
-def is_link(status: os.stat_result) -> bool:
-    """Whether an `os.lstat` result is a symbolic link or a Windows junction."""
-    return stat.S_ISLNK(status.st_mode) or bool(
-        getattr(status, "st_reparse_tag", 0) & _NAME_SURROGATE
-    )
+_PC_CASE_SENSITIVE = 11  # macOS pathconf constant
+_ASCII_CASE = str.maketrans(string.ascii_letters, string.ascii_letters.swapcase())
+
+
+def folds_case(folder: Path) -> bool:
+    """Check whether the filesystem ignores case, assuming it matters if the probe fails."""
+    folder = Path(os.path.abspath(folder))
+    while not os.path.lexists(folder) and folder.parent != folder:
+        folder = folder.parent
+    if sys.platform == "darwin":
+        with suppress(OSError, ValueError, OverflowError):
+            return os.pathconf(folder, _PC_CASE_SENSITIVE) == 0
+    names: list[str] = []
+    with suppress(OSError):
+        with os.scandir(folder) as entries:
+            names = [entry.name for entry in entries]
+    candidates = [folder / name for name in names]
+    if folder.parent != folder:
+        candidates.append(folder)
+    for path in candidates:
+        other = path.name.translate(_ASCII_CASE)
+        if other == path.name:
+            continue
+        try:
+            return os.path.samestat(os.lstat(path), os.lstat(path.with_name(other)))
+        except FileNotFoundError:
+            return False
+        except OSError:
+            continue
+    return False
+
+
+def _folded(name: str) -> str:
+    return unicodedata.normalize("NFD", name).casefold()
+
+
+def same_entry(left: Path, right: Path) -> bool:
+    """Accept case and Unicode aliases only for the same directory entry."""
+    if str(left) == str(right):
+        return True
+    if _folded(left.name) != _folded(right.name):
+        return False
+    try:
+        return os.path.samestat(left.lstat(), right.lstat())
+    except OSError:
+        return False
+
+
+def stored_name(path: Path) -> str:
+    """Preserve an exact match even when other names link to the same file."""
+    try:
+        names = os.listdir(path.parent)
+    except OSError:
+        return path.name
+    if path.name not in names:
+        folded = _folded(path.name)
+        for name in names:
+            if _folded(name) == folded and same_entry(path, path.with_name(name)):
+                return name
+    return path.name
+
+
+def disk_spelling(path: Path) -> Path:
+    """Use the spelling on disk for each accessible path component."""
+    result = Path(path.anchor)
+    for part in path.parts[1:] if path.anchor else path.parts:
+        result /= stored_name(result / part)
+    return result
+
+
+def same_folder(first: Path, second: Path, *, resolve_missing: bool = False) -> bool:
+    """Compare directories, optionally resolving missing host paths through parent links."""
+    try:
+        if resolve_missing:
+            if os.path.realpath(first) == os.path.realpath(second):
+                return True
+        elif first == second:
+            return True
+        return os.path.samefile(first, second)
+    except (OSError, ValueError):
+        return False
+
+
+def suffix_stem(path: Path, suffix: str) -> str | None:
+    """Strip a matching suffix using the directory's case rules. Reject empty stems."""
+    stem, tail = path.name[: -len(suffix)], path.name[-len(suffix) :]
+    if not stem or _folded(tail) != suffix:
+        return None
+    return stem if tail == suffix or folds_case(path.parent) else None
 
 
 def writable_target(path: Path) -> Path:
-    """The file a write to `path` replaces, with every link and `..` in `path` resolved.
-
-    Replacing a link itself would leave the file it leads to behind, so each
-    name would grow its own memory. A `..` is resolved after the folder before
-    it, as the file system does, so a path through a folder link names the file
-    that was read. Resolved, every name for one file shares one sidecar folder
-    and one lock. A link that leads nowhere raises `OSError`.
-    """
+    """Resolve links before replacement so all aliases share one writer lock."""
     try:
         os.lstat(path)
     except FileNotFoundError:
@@ -92,30 +142,22 @@ def writable_target(path: Path) -> Path:
 
 
 def check_target(path: Path) -> None:
-    """Refuse a file to be replaced that is a link, a junction or not a regular file.
-
-    A missing `path` passes. Raises `UnsafeLocation`; a link is written at the
-    file it leads to, found with `writable_target`.
-    """
+    """Accept only missing paths or regular files without links."""
     try:
         status = os.lstat(path)
     except FileNotFoundError:
         return
-    if is_link(status):
+    if _platform.is_link(status):
         raise UnsafeLocation(errno.ELOOP, "is a link; write the file it leads to", str(path))
     if not stat.S_ISREG(status.st_mode):
         raise UnsafeLocation(errno.EINVAL, "is not a regular file", str(path))
 
 
-def open_regular(path: Path) -> int:
-    """A descriptor for reading the regular file `path`, opened without following a link.
-
-    Raises `FileNotFoundError` when there is no such file, `UnsafeLocation`
-    when it is not a regular file, and `OSError` when it is a link or cannot
-    be opened. Where links cannot be refused on open, check `path` with
-    `check_target` first.
-    """
-    descriptor = os.open(path, os.O_RDONLY | _NO_FOLLOW | _NO_WAIT | _BINARY)
+def open_regular(path: Path, *, repair: bool = False) -> int:
+    """Open a regular file for reading without following a symlink or junction."""
+    descriptor = _platform.open_file(
+        path, os.O_RDONLY | _NO_FOLLOW | _NO_WAIT | _platform.BINARY, repair=repair
+    )
     try:
         if not stat.S_ISREG(os.fstat(descriptor).st_mode):
             raise UnsafeLocation(errno.EINVAL, "is not a regular file", str(path))
@@ -132,7 +174,7 @@ def check_managed_folder(path: Path) -> os.stat_result:
     and `OSError` if it cannot be read.
     """
     status = os.lstat(path)
-    if is_link(status):
+    if _platform.is_link(status) or _platform.junction(path):
         raise UnsafeLocation(
             errno.ELOOP, "is a link or junction, not a folder KITE made", str(path)
         )
@@ -143,7 +185,7 @@ def check_managed_folder(path: Path) -> os.stat_result:
 
 def fsync_directory(path: Path) -> None:
     """Flush new directory entries on platforms with directory descriptors."""
-    if _windows():
+    if _platform.windows():
         return
     descriptor = os.open(path, os.O_RDONLY)
     try:
@@ -153,11 +195,7 @@ def fsync_directory(path: Path) -> None:
 
 
 def private_directory(path: Path, *, follow: bool = False) -> None:
-    """Set the managed directory to 0700 and flush new directories into their parents.
-
-    `follow` lets `path` be a link to a folder, whose target is set instead,
-    as for a folder of the person's that KITE keeps files in.
-    """
+    """Create or repair a private directory, flushing new entries to disk."""
     managed_directory(path, 0o700, repair=True, follow=follow)
 
 
@@ -170,28 +208,17 @@ def managed_directory(
     follow: bool = False,
     owners: Container[int] = (),
 ) -> None:
-    """Create `path` and its missing parents with `mode`, flushing each into its parent.
-
-    `path` itself must be a real folder, not a link or a junction, unless
-    `follow` is set, and must belong to this account or one of `owners`.
-    `repair` also sets `mode` on an existing `path`, which fails on a folder
-    another account owns. Without it, an existing folder keeps its mode unless
-    this account owns it, and one another account keeps is refused with
-    `UnsafeLocation` if it lets accounts that `mode` leaves out change it, or
-    a group other than `group`. A folder that `mode` opens to its group keeps the
-    set-group-ID bit it inherited and takes `group`; if this account cannot
-    give it `group`, `PermissionError` is raised and the folder stays closed
-    to its group. A new `path` is made open to this account only until then,
-    so the lock and staged copies made in it belong to `group`.
-    """
+    """Create and flush missing directories, enforcing ownership and group access."""
     missing = []
     directory = path
     while not os.path.lexists(directory):
+        if directory.parent == directory:
+            raise FileNotFoundError(errno.ENOENT, "the drive or share is not available", str(path))
         missing.append(directory)
         directory = directory.parent
     for directory in reversed(missing):
         try:
-            directory.mkdir(mode=mode & 0o700 if directory == path else mode)
+            _platform.mkdir(directory, mode & 0o700 if directory == path else mode)
         except FileExistsError:
             continue
         fsync_directory(directory.parent)
@@ -209,8 +236,8 @@ def _set_folder(
 ) -> None:
     if not follow:
         check_managed_folder(path)
-    if _windows():  # no folder descriptors; chmod sets only the read-only flag there
-        os.chmod(path, mode)
+    if _platform.windows():
+        _set_windows_folder(path, mode, follow=follow)
         return
     descriptor = os.open(path, os.O_RDONLY | _FOLDER | (0 if follow else _NO_FOLLOW))
     try:
@@ -228,6 +255,21 @@ def _set_folder(
         if repair or stat.S_IMODE(status.st_mode) != mode:
             os.fchmod(descriptor, mode)  # mkdir's mode passes through the umask
         _check_access(descriptor, mode, shared, path)
+    finally:
+        os.close(descriptor)
+
+
+def _set_windows_folder(path: Path, mode: int, *, follow: bool) -> None:
+    """Apply inheritable owner-only access for private folders."""
+    if mode & 0o077:
+        return
+    descriptor = _platform.open_folder(path, follow=follow, repair=True)
+    try:
+        if not stat.S_ISDIR(os.fstat(descriptor).st_mode):
+            raise UnsafeLocation(errno.ENOTDIR, "is not a folder", str(path))
+        if not _platform.owned(descriptor):
+            raise UnsafeLocation(errno.EPERM, "belongs to another account", str(path))
+        _platform.protect(descriptor, folder=True)
     finally:
         os.close(descriptor)
 
@@ -283,11 +325,8 @@ def _require_group(descriptor: int, status: os.stat_result, group: int | None, p
 
 
 def _check_access(descriptor: int, mode: int, group: int | None, path: Path) -> None:
-    """Raise `PermissionError` unless an open entry has the permissions of `mode` and `group`.
-
-    Windows keeps no such permissions, so nothing is checked there.
-    """
-    if _windows():
+    """Verify POSIX mode and group. Windows checks the original handle in protect()."""
+    if _platform.windows():
         return
     status = os.fstat(descriptor)
     if stat.S_IMODE(status.st_mode) & 0o777 != mode & 0o777:
@@ -297,17 +336,11 @@ def _check_access(descriptor: int, mode: int, group: int | None, path: Path) -> 
 
 
 def set_lock(descriptor: int, *, acquire: bool) -> None:
-    """Take or release the exclusive lock on an open lock file."""
-    if _windows():
-        import msvcrt
-
-        # LK_LOCK retries for up to 10 seconds. Both operations target byte zero.
-        os.lseek(descriptor, 0, os.SEEK_SET)
-        msvcrt.locking(descriptor, msvcrt.LK_LOCK if acquire else msvcrt.LK_UNLCK, 1)
+    """Acquire or release the exclusive file lock."""
+    if acquire:
+        _platform.lock(descriptor)
     else:
-        import fcntl
-
-        fcntl.flock(descriptor, fcntl.LOCK_EX if acquire else fcntl.LOCK_UN)
+        _platform.unlock(descriptor)
 
 
 @contextmanager
@@ -319,28 +352,24 @@ def exclusive_lock(
     group: int | None = None,
     owners: Container[int] = (),
 ) -> Iterator[None]:
-    """Hold the exclusive lock on the lock file `path`, created with `mode` if missing.
-
-    A lock that is a link, a junction or not a regular file, or that belongs
-    to neither this account nor one of `owners`, is refused with
-    `UnsafeLocation`. `repair` sets `mode` on an existing lock file too;
-    without it, only a lock file this account owns is set. A lock with more
-    than one name keeps its mode, since another name may be someone's file.
-    When `mode` opens the lock to its group, it is given `group`, and
-    `PermissionError` is raised if this account cannot give it. Opening,
-    setting or locking the file raises `OSError` before the body runs.
-    """
+    """Lock a regular file with a trusted owner, repairing permissions when requested."""
     with suppress(FileNotFoundError):
-        if is_link(os.lstat(path)):
+        if _platform.is_link(os.lstat(path)):
             raise UnsafeLocation(
                 errno.ELOOP, "is a link or junction, not a lock KITE made", str(path)
             )
-    descriptor = os.open(path, os.O_RDWR | os.O_CREAT | _NO_FOLLOW | _BINARY, mode & 0o600)
-    with os.fdopen(descriptor, "r+b") as lock:
+    descriptor, writable = _platform.open_lock(path, mode, _NO_FOLLOW | _platform.BINARY)
+    with os.fdopen(descriptor, "r+b" if writable else "rb") as lock:
         status = os.fstat(lock.fileno())
         if not stat.S_ISREG(status.st_mode):
             raise UnsafeLocation(errno.EINVAL, "is not a regular file", str(path))
         _check_owner(status, owners, path)
+        if _platform.windows() and not mode & 0o077:
+            # A hard link could make the writer block on its own receipt lock.
+            if status.st_nlink != 1:
+                raise UnsafeLocation(errno.EINVAL, "lock has another hard link", str(path))
+            if not _platform.owned(lock.fileno()):
+                raise UnsafeLocation(errno.EPERM, "belongs to another account", str(path))
         if status.st_nlink == 1 and (repair or _owns(status)):
             shared = group if mode & 0o070 else None
             if shared is not None:
@@ -355,64 +384,130 @@ def exclusive_lock(
 
 
 def change_mode(descriptor: int, path: Path, mode: int) -> None:
-    """Set `mode` on the open file `path` through its descriptor where the platform allows."""
-    if _windows():  # the path was checked; chmod sets only the read-only flag there
-        os.chmod(path, mode)
-    else:
+    """Set permissions by descriptor, using the owner-only rule on Windows."""
+    if not _platform.windows():
         os.fchmod(descriptor, mode)
+    elif not mode & 0o077:
+        _platform.protect(descriptor)
 
 
-def list_managed(folder: Path, pattern: re.Pattern[str] = STAGED) -> list[str]:
-    """The names in the managed `folder` that `pattern` matches in full, sorted.
+def _folder_status(folder: Path, follow: bool) -> os.stat_result:
+    """Only user-selected directories may be symlinks."""
+    if not follow:
+        return check_managed_folder(folder)
+    status = os.stat(folder)
+    if not stat.S_ISDIR(status.st_mode):
+        raise UnsafeLocation(errno.ENOTDIR, "is not a folder", str(folder))
+    return status
 
-    A folder that does not exist holds nothing. One that is a link or cannot
-    be listed raises `StorageError`, a listing that fails because the folder
-    went away included, so a caller never takes a failed listing for an
-    empty folder.
-    """
+
+@contextmanager
+def _open_folder(
+    folder: Path, expected: os.stat_result, *, follow: bool = False
+) -> Iterator[int | None]:
+    """Hold the expected folder open throughout cleanup."""
+    if _platform.windows():
+        pinned = _platform.open_folder(folder, follow=follow, pin=True)
+        try:
+            if not os.path.samestat(expected, os.fstat(pinned)):
+                raise UnsafeLocation(errno.EINVAL, "folder changed during cleanup", str(folder))
+            _same_folder(folder, expected, follow)
+            yield None
+        finally:
+            os.close(pinned)
+        return
+    descriptor = os.open(folder, os.O_RDONLY | _FOLDER | (0 if follow else _NO_FOLLOW))
     try:
-        check_managed_folder(folder)
+        if not os.path.samestat(expected, os.fstat(descriptor)):
+            raise UnsafeLocation(errno.EINVAL, "folder changed during cleanup", str(folder))
+        yield descriptor
+    finally:
+        os.close(descriptor)
+
+
+def _same_folder(folder: Path, expected: os.stat_result, follow: bool) -> None:
+    if not os.path.samestat(expected, _folder_status(folder, follow)):
+        raise UnsafeLocation(errno.EINVAL, "folder changed during cleanup", str(folder))
+
+
+def _windows_names(folder: Path, names: set[str], pattern: re.Pattern[str]) -> Iterator[str]:
+    """Yield canonical names only if they refer to the same entries."""
+    for name in names:
+        if pattern.fullmatch(name):
+            yield name
+            continue
+        # KITE writes lowercase names except for T and Z in UTC timestamps.
+        canonical = re.sub(r"([0-9]{8})t([0-9]{6})z", r"\1T\2Z", _folded(name))
+        if canonical in names or not pattern.fullmatch(canonical):
+            continue
+        # A Windows folder may be case-sensitive.
+        with suppress(FileNotFoundError):
+            if os.path.samestat(os.lstat(folder / name), os.lstat(folder / canonical)):
+                yield canonical
+
+
+@contextmanager
+def _entries(
+    folder: Path, pattern: re.Pattern[str], *, follow: bool = False
+) -> Iterator[tuple[int | None, list[str], Callable[[], None] | None]]:
+    """Yield the open folder, matching names and Windows identity check."""
+    try:
+        status = _folder_status(folder, follow)
     except FileNotFoundError:
-        return []
+        yield None, [], None
+        return
     except OSError as error:
         raise StorageError(f"cannot list the folder {folder}: {error}") from error
-    try:
-        with os.scandir(folder) as entries:
-            return sorted(entry.name for entry in entries if pattern.fullmatch(entry.name))
-    except OSError as error:
-        raise StorageError(f"cannot list the folder {folder}: {error}") from error
+    with ExitStack() as stack:
+        try:
+            descriptor = stack.enter_context(_open_folder(folder, status, follow=follow))
+            with os.scandir(folder if descriptor is None else descriptor) as entries:
+                if descriptor is None:
+                    names = sorted(_windows_names(folder, {item.name for item in entries}, pattern))
+                else:
+                    names = sorted(item.name for item in entries if pattern.fullmatch(item.name))
+        except OSError as error:
+            raise StorageError(f"cannot list the folder {folder}: {error}") from error
+        same = (lambda: _same_folder(folder, status, follow)) if _platform.windows() else None
+        yield descriptor, names, same
+
+
+def list_managed(
+    folder: Path, pattern: re.Pattern[str] = STAGED, *, follow: bool = False
+) -> list[str]:
+    """List matching names in order. Only a missing directory counts as empty."""
+    with _entries(folder, pattern, follow=follow) as (_, names, _):
+        return names
 
 
 def remove_managed(
-    folder: Path, pattern: re.Pattern[str] = STAGED, *, keep: Collection[str] = ()
+    folder: Path,
+    pattern: re.Pattern[str] = STAGED,
+    *,
+    keep: Collection[str] = (),
+    reject_links: bool = False,
+    follow: bool = False,
 ) -> list[str]:
-    """Remove the files in the managed `folder` whose whole name `pattern` matches.
-
-    Names in `keep` stay, and so does anything else in the folder, including a
-    folder with such a name. On Windows, a read-only file is made writable
-    before it is removed. After a removal the folder is flushed, so the removal
-    lasts through a crash. A failure raises `StorageError`, so a caller stops
-    before it commits. Returns the names removed.
-    """
-    removed = [name for name in list_managed(folder, pattern) if name not in keep]
-    for name in removed:
-        remove_file(folder / name)
-    if removed:
-        try:
-            fsync_directory(folder)
-        except OSError as error:
-            raise StorageError(f"cannot flush the folder {folder}: {error}") from error
-    return removed
+    """Remove matching files except those in keep, flush the folder and return removed names."""
+    with _entries(folder, pattern, follow=follow) as (descriptor, names, same):
+        removed = [name for name in names if name not in keep]
+        for name in removed:
+            try:
+                _remove_at(folder / name, descriptor, reject_links=reject_links, same=same)
+            except OSError as error:
+                raise StorageError(f"cannot remove {folder / name}: {error}") from error
+        if removed and descriptor is not None:
+            try:
+                os.fsync(descriptor)
+            except OSError as error:
+                raise StorageError(f"cannot flush the folder {folder}: {error}") from error
+        return removed
 
 
-def remove_file(path: Path) -> None:
-    """Remove the file KITE made at `path`, if any; a folder there is left alone.
-
-    A link at `path` is removed itself, never the file it leads to. A failure
-    raises `StorageError`.
-    """
+def remove_file(path: Path, *, follow: bool = False, reject_links: bool = False) -> None:
+    """Remove one managed file without following links to its target."""
     try:
-        _remove_file(path)
+        _remove_file(path, follow=follow, reject_links=reject_links)
     except OSError as error:
         raise StorageError(f"cannot remove {path}: {error}") from error
 
@@ -422,45 +517,59 @@ def remove_staged(folder: Path) -> None:
     remove_managed(folder, STAGED)
 
 
-def _remove_file(path: Path) -> None:
+def _remove_file(
+    path: Path,
+    folder: os.stat_result | None = None,
+    *,
+    follow: bool = False,
+    reject_links: bool = False,
+) -> None:
+    with suppress(FileNotFoundError):
+        expected = folder or _folder_status(path.parent, follow)
+        with _open_folder(path.parent, expected, follow=follow) as descriptor:
+            same = (
+                (lambda: _same_folder(path.parent, expected, follow))
+                if _platform.windows()
+                else None
+            )
+            _remove_at(path, descriptor, reject_links=reject_links, same=same)
+
+
+def _remove_at(
+    path: Path,
+    descriptor: int | None,
+    *,
+    reject_links: bool = False,
+    same: Callable[[], None] | None = None,
+) -> None:
+    """Remove a file or link without following it."""
     try:
-        status = os.lstat(path)
+        status = os.lstat(path) if descriptor is None else os.lstat(path.name, dir_fd=descriptor)
     except FileNotFoundError:
         return
-    if stat.S_ISDIR(status.st_mode):
+    link = _platform.is_link(status)
+    if stat.S_ISDIR(status.st_mode) and not link:
         return  # KITE stages files, never folders
+    if reject_links and (link or status.st_nlink != 1):
+        raise UnsafeLocation(errno.EINVAL, "is a link or has more than one hard link", str(path))
+    if same is not None:
+        same()
     try:
-        _unlink(path, status)
+        _unlink(path, status, descriptor)
     except FileNotFoundError:
         return
     except PermissionError:
-        if is_link(status) or not _read_only(status):
+        if _platform.windows() or link or status.st_nlink != 1 or not _platform.read_only(status):
             raise
         os.chmod(path, stat.S_IREAD | stat.S_IWRITE)
-        _unlink(path, status)
+        _unlink(path, status, descriptor)
 
 
-def _unlink(path: Path, status: os.stat_result) -> None:
-    """`os.unlink`, retried on Windows while another process holds `path` open.
-
-    Backup and indexing tools open files briefly without sharing their removal.
-    A read-only file is refused at once, so the caller can make it writable.
-    """
-    for pause in (*_REPLACE_PAUSES, None):
-        try:
-            os.unlink(path)
-            return
-        except PermissionError as error:
-            code = getattr(error, "winerror", None)
-            held = code == _SHARING[1] or (code == _SHARING[0] and not _read_only(status))
-            if pause is None or not _windows() or not held:
-                raise
-        time.sleep(pause)
-
-
-def _read_only(status: os.stat_result) -> bool:
-    """Whether Windows marks the entry read-only, which blocks removing or replacing it."""
-    return bool(getattr(status, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_READONLY)
+def _unlink(path: Path, status: os.stat_result, descriptor: int | None) -> None:
+    if descriptor is not None:
+        os.unlink(path.name, dir_fd=descriptor)
+    else:
+        _platform.unlink(path, status, ours=True)
 
 
 def stage(folder: Path, data: bytes) -> Path:
@@ -469,8 +578,8 @@ def stage(folder: Path, data: bytes) -> Path:
     Its name matches `STAGED`, so if the caller is killed before it moves the
     copy into place, `remove_staged` removes it. Any error removes the copy.
     """
-    check_managed_folder(folder)
-    descriptor, staged = _new_staged(folder)
+    status = check_managed_folder(folder)
+    descriptor, staged = _new_staged(folder, private=True)
     try:
         with os.fdopen(descriptor, "wb") as handle:
             handle.write(data)
@@ -478,60 +587,154 @@ def stage(folder: Path, data: bytes) -> Path:
             os.fsync(handle.fileno())
     except BaseException:
         with suppress(OSError):
-            _remove_file(staged)
+            _remove_file(staged, status)
         raise
     return staged
 
 
 def place(staged: Path, target: Path, *, keep: bool = False) -> None:
-    """Move the copy `staged` to `target` in one step, then flush the folder holding `target`.
-
-    A `target` that is a link or a junction is refused. On Windows, a replace
-    that another process's open handle blocks is retried for about a second.
-    The staged copy is removed in every case, unless `keep` is set: then a copy
-    that could not be moved stays where it is, for the caller to move again.
-    """
+    """Publish a staged copy atomically and flush its parent directory."""
+    status = check_managed_folder(staged.parent)
     try:
         with suppress(FileNotFoundError):
-            if is_link(os.lstat(target)):
+            if _platform.is_link(os.lstat(target)):
                 raise UnsafeLocation(errno.ELOOP, "is a link or junction", str(target))
-        _replace(staged, target)
+        replace_file(staged, target, ours=True)
     finally:
         if not keep:
             with suppress(OSError):
-                _remove_file(staged)  # gone already after a successful replace
+                _remove_file(staged, status)
     fsync_directory(target.parent)
 
 
-def private_file(path: Path, mode: int = 0o600) -> bool:
-    """Set `mode` on the file KITE made at `path`; whether it changed anything.
-
-    A link, a junction or anything but a regular file is refused with
-    `UnsafeLocation`, and the mode changes through an open descriptor, so a
-    link put in its place cannot pass the change on to another file. On
-    Windows, where modes set only the read-only flag, nothing changes.
-    """
+def private_file(path: Path, mode: int = 0o600, *, expected: os.stat_result | None = None) -> bool:
+    """Protect the open file and report whether its permissions changed."""
     status = os.lstat(path)
-    if is_link(status) or not stat.S_ISREG(status.st_mode):
+    if _platform.is_link(status) or not stat.S_ISREG(status.st_mode) or status.st_nlink != 1:
         raise UnsafeLocation(errno.EINVAL, "is not a file KITE made", str(path))
-    if _windows() or stat.S_IMODE(status.st_mode) == mode:
+    if expected is not None and not os.path.samestat(expected, status):
+        raise UnsafeLocation(errno.EINVAL, "file changed during publication", str(path))
+    if not _platform.windows() and stat.S_IMODE(status.st_mode) == mode:
         return False
-    descriptor = open_regular(path)
+    descriptor = open_regular(path, repair=True)
     try:
+        opened = os.fstat(descriptor)
+        if opened.st_nlink != 1 or not os.path.samestat(status, opened):
+            raise UnsafeLocation(errno.EINVAL, "is not a file KITE made", str(path))
+        if _platform.windows():
+            return _platform.protect(descriptor)
         change_mode(descriptor, path, mode)
     finally:
         os.close(descriptor)
     return True
 
 
-def _new_staged(folder: Path) -> tuple[int, Path]:
-    """Create an empty staged copy in `folder` that only this account can read."""
-    flags = os.O_RDWR | os.O_CREAT | os.O_EXCL | _NO_FOLLOW | _BINARY
+def read_regular(path: Path) -> bytes:
+    """Read a checked file, rejecting swapped links on Windows."""
+    if not _platform.windows():
+        return path.read_bytes()
+    with os.fdopen(open_regular(path), "rb") as handle:
+        return handle.read()
+
+
+def check_files(expected: dict[Path, os.stat_result | None]) -> None:
+    """Verify each file or absence against the publication plan."""
+    for path, before in expected.items():
+        current = _platform.file_status(path)
+        if before is current:
+            continue
+        if (
+            before is None
+            or current is None
+            or not _platform.same_file(before, current)
+            or _platform.is_link(current)
+            or before.st_size != current.st_size
+            or before.st_mtime_ns != current.st_mtime_ns
+        ):
+            raise StorageError(f"{path} changed during publication. Try again")
+
+
+def _recovery_name(sidecar: Path, prefix: str, suffix: str) -> Path:
+    letters = "".join(_LETTERS[b % len(_LETTERS)] for b in os.urandom(8))
+    return sidecar / f"{prefix}-{letters}.{suffix}"
+
+
+@contextmanager
+def retire_for_replace(
+    paths: Collection[Path],
+    sidecar: Path,
+    expected: dict[Path, os.stat_result | None],
+    target: Path,
+    replacement: Path,
+) -> Iterator[None]:
+    """Record displaced originals before publication and restore them on failure."""
+    if not paths:
+        yield
+        return
+
+    plan = {path: _recovery_name(sidecar, "displaced", "bak") for path in paths}
+    record = _recovery_name(sidecar, "recovery", "json")
+    new = expected[replacement]
+    assert new is not None
+    data = json.dumps(
+        {
+            "database": str(target),
+            "replacement": {"volume": new.st_dev, "file_id": new.st_ino},
+            "originals": {temporary.name: str(path) for path, temporary in plan.items()},
+        }
+    )
+    staged = stage(sidecar, data.encode("utf-8"))
+    try:
+        _platform.rename(staged, record)
+    finally:
+        remove_file(staged)
+    moved = {}
+    try:
+        for path, temporary in plan.items():
+            check_files(expected)
+            original = expected[path]
+            if original is None:
+                raise StorageError(f"{path} went away during publication")
+            private_file(path, expected=original)
+            _platform.rename(path, temporary, before_attempt=lambda: check_files(expected))
+            moved[path] = (temporary, original)
+            expected[path] = None
+        yield
+    except BaseException:
+        failures = []
+        for path, (temporary, original) in reversed(moved.items()):
+            try:
+                _platform.rename(
+                    temporary,
+                    path,
+                    before_attempt=lambda t=temporary, o=original: check_files({t: o}),
+                )
+            except (OSError, StorageError) as error:
+                failures.append(f"restore {temporary} to {path} ({error})")
+        if failures:
+            raise StorageError("Before running KITE again, " + ", ".join(failures)) from None
+        remove_file(record, reject_links=True)
+        raise
+
+    # Leave the record for inspection if post-commit cleanup fails.
+    published = record.with_name(record.name.replace("recovery-", "published-"))
+    with suppress(OSError, StorageError):
+        _platform.rename(record, published)
+        for temporary, original in moved.values():
+            check_files({temporary: original})
+            remove_file(temporary, reject_links=True)
+        remove_file(published, reject_links=True)
+
+
+def _new_staged(folder: Path, *, private: bool = False) -> tuple[int, Path]:
+    """Create an empty staging file with optional private Windows permissions."""
+    flags = os.O_RDWR | os.O_CREAT | os.O_EXCL | _NO_FOLLOW | _platform.BINARY
+    opener = _platform.open_file if private else os.open
     for _ in range(100):
         letters = "".join(_LETTERS[byte % len(_LETTERS)] for byte in os.urandom(8))
         path = folder / f"{STAGING}{letters}.xml"
         try:
-            return os.open(path, flags, 0o600), path
+            return opener(path, flags, 0o600), path
         except FileExistsError:
             continue
     raise FileExistsError(errno.EEXIST, "found no free name for a staged copy", str(folder))
@@ -540,8 +743,8 @@ def _new_staged(folder: Path) -> tuple[int, Path]:
 def replace_bytes(
     target: Path, data: bytes, *, staging: Path, check: Callable[[Path], object]
 ) -> None:
-    """`replace_durably` for a file whose bytes the caller already holds."""
-    _replace_staged(target, lambda handle: handle.write(data), staging, check, None, None)
+    """Publish a private file from bytes."""
+    _replace_staged(target, lambda handle: handle.write(data), staging, check, 0o600, None)
 
 
 def replace_durably(
@@ -553,20 +756,9 @@ def replace_durably(
     mode: int | None = None,
     group: int | None = None,
 ) -> None:
-    """Replace `target` with `tree`, written and flushed in `staging` and passed by `check`.
+    """Validate and flush staged XML with the target permissions before replacement.
 
-    Until the replace, `target` is unchanged and any error propagates: `OSError`
-    from the file system or whatever `check` raises. A `target` that is a link
-    or not a regular file is refused; pass a link through `writable_target`
-    first. `mode`, when given, is set on the staged copy before it is flushed.
-    When `mode` gives the group other access than everyone else, the staged
-    copy is also given `group`. Both changes must succeed and are checked
-    before the replace, so a failure raises `PermissionError` with `target`
-    unchanged. On Windows, a read-only `target` is refused before anything is
-    staged, and a replace that another process's open handle blocks is retried
-    for about a second. The staged copy is removed in every case.
-    `FolderNotFlushed` means `target` was replaced but the folder holding it
-    could not be flushed.
+    FolderNotFlushed means the replacement succeeded but the directory flush failed.
     """
 
     def write(handle: BinaryIO) -> None:
@@ -585,10 +777,12 @@ def _replace_staged(
 ) -> None:
     check_target(target)
     with suppress(FileNotFoundError):
-        if _windows() and _read_only(os.lstat(target)):
+        if _platform.windows() and _platform.read_only(os.lstat(target)):
             raise PermissionError(errno.EACCES, "is read-only", str(target))
-    check_managed_folder(staging)
-    descriptor, temporary = _new_staged(staging)
+    status = check_managed_folder(staging)
+    descriptor, temporary = _new_staged(
+        staging, private=_platform.windows() and mode is not None and not mode & 0o077
+    )
     try:
         with os.fdopen(descriptor, "wb") as handle:
             shared = group if mode is not None and (mode >> 3) & 0o7 != mode & 0o7 else None
@@ -602,23 +796,34 @@ def _replace_staged(
             if mode is not None:
                 _check_access(handle.fileno(), mode, shared, temporary)
         check(temporary)
-        _replace(temporary, target)
+        _platform.replace(temporary, target)
     finally:
         with suppress(OSError):
-            _remove_file(temporary)  # gone already after a successful replace
+            _remove_file(temporary, status)
     try:
         fsync_directory(target.parent)
     except OSError as error:
         raise FolderNotFlushed(str(error)) from error
 
 
-def _replace(source: Path, target: Path) -> None:
-    """`os.replace`, retried on Windows while another process holds `target` open."""
-    for pause in (*_REPLACE_PAUSES, None):
-        try:
-            os.replace(source, target)
-            return
-        except PermissionError as error:
-            if pause is None or not _windows() or getattr(error, "winerror", None) not in _SHARING:
-                raise
-        time.sleep(pause)
+def replace_file(
+    source: Path,
+    target: Path,
+    *,
+    ours: bool = False,
+    before_attempt: Callable[[], None] | None = None,
+) -> None:
+    """Replace a staged file. Only KITE's own targets may lose read-only."""
+    with _platform.removing(target, ours=ours):
+        if before_attempt is None:
+            _platform.replace(source, target)
+        else:
+            _platform.replace(source, target, before_attempt=before_attempt)
+
+
+def remove_own_file(path: Path) -> None:
+    """Remove a verified KITE file outside the sidecar, such as an unedited skill."""
+    if _platform.windows():
+        _remove_at(path, None, reject_links=True)
+    else:
+        os.unlink(path)

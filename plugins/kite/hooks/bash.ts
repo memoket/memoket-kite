@@ -2,7 +2,8 @@
 // whether it fetches a key, whether it sends something out, and whether it pulls in
 // text other people wrote. Pure: no I/O, no `$`. Never runs anything.
 
-import { displayPath, isSecretName, resolvePath, RULES, secretDirRule, secretFileRule } from './rules'
+import { displayPath, resolvePath } from './paths'
+import { isSecretName, RULES, secretDirRule, secretFileRule } from './rules'
 import type { ReadSpec, Rules } from './rules'
 import { DYN, VAR_OPEN, VAR_RE, lex } from './shell-lexer'
 import type { ShellToken, ShellWord as Word } from './shell-lexer'

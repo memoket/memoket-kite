@@ -9,19 +9,16 @@ from pathlib import Path
 
 import pytest
 
-from memoket_kite.agent import PERSON
+from memoket_kite.agent import PERSON, NoteInput
 from memoket_kite.agent.mcp import SERVER_NAME, create_server
-from memoket_kite.agent.memory import (
-    FORGET_REASONS,
-    NOTE_KINDS,
-    NOTE_SPEAKERS,
-    PAYLOAD_LIMIT,
-    POLICY_BROKEN,
-)
+from memoket_kite.agent.memory import POLICY_BROKEN
+from memoket_kite.agent.notes import FORGET_REASONS, NOTE_KINDS, NOTE_SPEAKERS
+from memoket_kite.agent.operations.recall import PAYLOAD_LIMIT
 from memoket_kite.cli import main
 from memoket_kite.governance.conformance import generated_key
 
-from .helpers import HOLD_QUOTES, assert_absent_from_files, secret_refusal
+from .helpers import HOLD_QUOTES, answer_with, assert_absent_from_files, secret_refusal
+from .helpers import anyio_backend as anyio_backend
 
 pytest.importorskip("mcp")
 from mcp import Client  # noqa: E402
@@ -29,11 +26,6 @@ from mcp.client.stdio import StdioServerParameters  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 pytestmark = pytest.mark.anyio
-
-
-@pytest.fixture
-def anyio_backend():
-    return "asyncio"
 
 
 @pytest.fixture
@@ -51,17 +43,15 @@ def _json(result) -> dict:
 
 async def test_read_only_servers_offer_access_requests_but_no_writes(open_as, client):
     tools = {tool.name: tool for tool in (await client.list_tools()).tools}
-    assert set(tools) == {"overview", "recall", "remember", "forget", "request_access"}
+    reads = {"overview", "recall", "history", "request_access"}
+    assert set(tools) == reads | {"remember", "forget"}
     assert tools["recall"].annotations.read_only_hint is True
+    assert tools["history"].annotations.read_only_hint is True
     assert tools["forget"].annotations.destructive_hint is True
     read_only = create_server(open_as(), read_only=True)
     assert read_only.name == SERVER_NAME == "kite_memory"
     async with Client(read_only) as reader:
-        assert {tool.name for tool in (await reader.list_tools()).tools} == {
-            "overview",
-            "recall",
-            "request_access",
-        }
+        assert {tool.name for tool in (await reader.list_tools()).tools} == reads
         rejected = await reader.call_tool("remember", {"notes": [{"text": "Beacon uses 7070."}]})
         assert rejected.is_error and "Unknown tool: remember" in rejected.content[0].text
 
@@ -74,10 +64,126 @@ async def test_tool_schemas_advertise_limits_and_leave_identity_to_the_host(clie
     assert tuple(note["kind"]["enum"]) == NOTE_KINDS
     assert (tuple(note["speaker"]["enum"]), note["speaker"]["default"]) == (NOTE_SPEAKERS, "self")
     assert note["text"]["maxLength"] == 2000 and note["topics"]["maxItems"] == 8
+    assert note["supersedes"]["maxItems"] == 100 and "valid_until" in note
+    assert tools["forget"].input_schema["properties"]["chain"]["default"] is False
     assert tools["remember"].input_schema["properties"]["notes"]["maxItems"] == 20
     assert tuple(tools["forget"].input_schema["properties"]["reason"]["enum"]) == FORGET_REASONS
     assert tools["recall"].input_schema["properties"]["limit"]["maximum"] == 50
     assert "only when the person asks" in tools["recall"].description
+
+
+async def test_read_only_history_applies_policy_before_chain_forget(client, open_as, write_policy):
+    async def save(**note):
+        result = _json(await client.call_tool("remember", {"notes": [note]}))
+        return result["stored"][0]["id"]
+
+    old = await save(text="The lighthouse tour begins on Friday.")
+    new = await save(
+        text="The lighthouse tour begins on Sunday.", supersedes=[old], valid_until="2099-12-31"
+    )
+    (current,) = _json(await client.call_tool("recall", {"query": "lighthouse"}))["notes"]
+    assert (current["id"], current["valid_until"]) == (new, "2099-12-31")
+    async with Client(create_server(open_as("cursor"), read_only=True)) as reader:
+        result = _json(await reader.call_tool("history", {"note_id": old}))
+        assert [row["id"] for row in result["notes"]] == [old, new]
+        assert result["notes"][0]["superseded_by"] == new
+        write_policy({"classes": {"friday": {"tier": "never", "words": ["Friday"]}}})
+        result = _json(await reader.call_tool("history", {"note_id": new}))
+        assert [row["id"] for row in result["notes"]] == [new]
+        assert old not in json.dumps(result)
+    result = _json(await client.call_tool("forget", {"ids": [new], "chain": True}))
+    assert set(result["forgot"]) == {old, new}
+
+
+async def test_mcp_forget_preserves_other_contributors(client, open_as):
+    text = "Inspect the lighthouse every morning."
+    saved = await client.call_tool("remember", {"notes": [{"text": text, "source": "file:a"}]})
+    note_id = _json(saved)["stored"][0]["id"]
+    async with Client(create_server(open_as("cursor"))) as other:
+        merged = await other.call_tool("remember", {"notes": [{"text": text, "source": "file:b"}]})
+        assert _json(merged)["stored"][0]["id"] == note_id
+        (row,) = _json(await client.call_tool("overview", {}))["notes"]
+        assert {x["by"]: x["source"] for x in row["sources"]} == {
+            "codex": "file:a",
+            "cursor": "file:b",
+        }
+        result = _json(await client.call_tool("forget", {"ids": [note_id]}))
+        assert result["withdrawn"] == [note_id] and not result["forgot"]
+        (row,) = _json(await other.call_tool("recall", {"query": "lighthouse"}))["notes"]
+        assert row["by"] == "cursor" and "file:a" not in json.dumps(row)
+
+
+@pytest.mark.parametrize("read_only", [False, True])
+async def test_mcp_session_approval_is_read_only(open_as, read_only):
+    writer = open_as("cursor")
+    old = NoteInput("My dentist appointment is on Friday.", source="calendar")
+    first = writer.remember([old])["stored"][0]["id"]
+    current = NoteInput(
+        "My dentist appointment is on Monday.", source="calendar", supersedes=[first]
+    )
+    last = writer.remember([current])["stored"][0]["id"]
+    server = create_server(open_as(), read_only=read_only)
+    questions = []
+    args = {"note_id": last}
+    async with Client(server, elicitation_callback=answer_with(questions, "once")) as reader:
+        held = _json(await reader.call_tool("history", args))["notes"]
+        assert [row["id"] for row in held] == [first, last]
+        assert all(
+            row["held"] == "ask" and "text" not in row and "source" not in row for row in held
+        )
+        request = {"ids": [last], "reason": "Plan around the appointment."}
+        assert _json(await reader.call_tool("request_access", request))["granted"]
+        shown = _json(await reader.call_tool("history", args))["notes"]
+        assert [row["text"] for row in shown] == [old.text, current.text]
+        assert all(row["rule"] == "kite.read.once" for row in shown)
+        if not read_only:
+            update = {"text": "The appointment moved to Tuesday.", "supersedes": [last]}
+            denied = _json(await reader.call_tool("remember", {"notes": [update]}))
+            assert not denied["stored"] and denied["not_found"] == [last]
+            copy = {"text": current.text, "source": "chat"}
+            separate = _json(await reader.call_tool("remember", {"notes": [copy]}))
+            assert separate["stored"][0]["id"] != last
+            deletion = _json(await reader.call_tool("forget", {"ids": [last], "chain": True}))
+            assert not deletion["forgot"] and deletion["not_found"] == [last]
+            assert _json(await reader.call_tool("history", args))["notes"] == shown
+    assert len(questions) == 1
+    async with Client(server) as reader:
+        assert _json(await reader.call_tool("history", args))["notes"] == held
+
+
+async def test_saved_grant_covers_expired_history_after_reconnect(open_as):
+    writer = open_as("cursor")
+    old = NoteInput("My dentist appointment was on Friday.", valid_until="2026-12-01")
+    active = NoteInput("My dentist appointment is on Monday.")
+    expired, current = [item["id"] for item in writer.remember([old, active])["stored"]]
+    questions = []
+    async with Client(
+        create_server(open_as()), elicitation_callback=answer_with(questions, "always")
+    ) as reader:
+        result = _json(await reader.call_tool("recall", {"query": "health"}))
+        assert result["expired"] == 1 and [row["id"] for row in result["notes"]] == [current]
+        request = {"ids": [current], "reason": "Check the calendar."}
+        assert _json(await reader.call_tool("request_access", request))["granted"]
+    async with Client(create_server(open_as(), read_only=True)) as reader:
+        result = _json(await reader.call_tool("history", {"note_id": expired}))
+        (row,) = result["notes"]
+        assert row["rule"] == "kite.read.granted" and row["text"] == old.text
+        assert row["valid_until"] == old.valid_until
+
+
+async def test_held_source_restricts_merged_history(open_as):
+    text = "Reserve the meeting room on Monday."
+    writer = open_as("cursor")
+    note_id = writer.remember([NoteInput(text, source="file:agenda.md")])["stored"][0]["id"]
+    private = "My dentist appointment is on Monday."
+    joined = open_as("codex").remember([NoteInput(text, source=private)])
+    assert joined["stored"][0]["id"] == note_id
+    async with Client(create_server(open_as("claude-code"), read_only=True)) as reader:
+        result = _json(await reader.call_tool("history", {"note_id": note_id}))
+        (card,) = result["notes"]
+        assert card["held"] == "ask" and card["requestable"]
+        assert {"source", "sources", "text", "topics"}.isdisjoint(card)
+        assert private not in json.dumps(result)
 
 
 async def test_other_agents_can_recall_the_writer_and_forget_the_note(client, open_as):
@@ -113,7 +219,7 @@ async def test_schema_violations_reject_the_whole_call(client, memory_file, inva
 
 
 async def test_a_quote_rule_can_hold_notes_even_from_the_writer(
-    client, open_as, memory_file, write_policy
+    client, open_as, exported_xml, write_policy
 ):
     quote = "Mira said the lantern demo slips to Friday."
     notes = [{"text": quote, "speaker": "other"}, {"text": "The lantern demo runs from main."}]
@@ -121,7 +227,7 @@ async def test_a_quote_rule_can_hold_notes_even_from_the_writer(
         entry["id"]
         for entry in _json(await client.call_tool("remember", {"notes": notes}))["stored"]
     )
-    facts = {fact.get("id"): fact for fact in ET.parse(memory_file).getroot().iter("fact")}
+    facts = {fact.get("id"): fact for fact in ET.parse(exported_xml()).getroot().iter("fact")}
     assert [facts[note].get("speaker") for note in (quoted, own)] == ["other", "agent"]
     assert facts[quoted].get("origin") == "agent" and facts[quoted].get("by") == "codex"
 
@@ -189,10 +295,11 @@ async def test_a_running_server_applies_policy_changes_and_reports_errors(client
 
 async def test_every_tool_refuses_a_damaged_file_and_names_the_repair(client, memory_file):
     stored = _json(await client.call_tool("remember", {"notes": [{"text": "Beacon uses 7070."}]}))
-    memory_file.write_bytes(memory_file.read_bytes()[:-40])
+    memory_file.write_bytes(b"damaged database")
     calls = {
         "overview": {},
         "recall": {"query": "beacon"},
+        "history": {"note_id": stored["stored"][0]["id"]},
         "remember": {"notes": [{"text": "Beacon caches for a minute."}]},
         "forget": {"ids": [stored["stored"][0]["id"]]},
         "request_access": {"ids": [stored["stored"][0]["id"]], "reason": "Check the port."},
@@ -282,6 +389,7 @@ async def test_kite_mcp_binds_its_launch_project_over_stdio(home, demo, other, b
             assert {tool.name for tool in (await client.list_tools()).tools} == {
                 "recall",
                 "overview",
+                "history",
                 "request_access",
             }
             seen = await client.call_tool("overview", {})

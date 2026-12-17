@@ -5,6 +5,7 @@ import { promisify } from 'node:util'
 import { configuredPushUrl } from '../../kite/hooks/carry'
 import { judge } from '../../kite/hooks/classify'
 import type { Call, Ctx } from '../../kite/hooks/model'
+import { isAbsolutePath } from '../../kite/hooks/paths'
 import { RULES, type Rules } from '../../kite/hooks/rules'
 import { takeOf } from '../../kite/hooks/task'
 import { record, type Fields } from './record'
@@ -113,7 +114,7 @@ async function gitRemote(cwd: string, alias?: string): Promise<string | undefine
 
 export async function assessCall(call: Call, ctx: Ctx, at: number, rules: Rules = RULES) {
   const workdir = call.tool === 'Bash' ? call.input.workdir : undefined
-  const effective = typeof workdir === 'string' && workdir.startsWith('/') ? { ...ctx, cwd: workdir } : ctx
+  const effective = typeof workdir === 'string' && isAbsolutePath(workdir) ? { ...ctx, cwd: workdir } : ctx
   const judgement = await judge(call, effective, rules)
   const take = await takeOf(call, judgement, effective, { id: call.id ?? 'call', at, gitRemote }, rules)
   if (call.isError) delete take.payloads

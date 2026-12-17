@@ -9,23 +9,21 @@ from dataclasses import dataclass, field
 from threading import Lock
 from typing import TYPE_CHECKING, Annotated, Literal, TypeVar
 
-from memoket_kite.agent.access.secret_offers import CommittedError
-from memoket_kite.agent.memory import (
+from memoket_kite.agent.access.reader import AccessRequest, SessionScopes, approval_digest
+from memoket_kite.agent.access.secret_offers import CommittedError, Offer
+from memoket_kite.agent.hosts.shell import command_line
+from memoket_kite.agent.memory import AgentMemory
+from memoket_kite.agent.notes import (
     DEFAULT_LIMIT,
     MAX_IDS,
     MAX_LIMIT,
     MAX_NOTES,
     MAX_REASON,
-    MAX_TOPIC,
-    MAX_TOPICS,
-    AccessRequest,
-    AgentMemory,
     NoteInput,
-    SessionScopes,
-    approval_digest,
-    as_json,
 )
-from memoket_kite.agent.storage.store import command_line, printable
+from memoket_kite.agent.operations.recall import as_json
+from memoket_kite.agent.storage.notes.codebook import printable
+from memoket_kite.agent.storage.notes.records import MAX_TOPIC, MAX_TOPICS
 from memoket_kite.errors import ConfigurationError, KiteError
 from memoket_kite.governance.recognize import NOTE_FIELD_LIMIT
 
@@ -46,21 +44,56 @@ INSTRUCTIONS = (
 )
 
 
+def _note_count(count: int) -> str:
+    return f"{count} note{'s' if count != 1 else ''}"
+
+
+def _offer_digest(memory: AgentMemory, offer: Offer) -> bytes:
+    return approval_digest(
+        memory.caller, memory.project, memory.path, offer.spans, offer.drafts, offer.copies
+    )
+
+
+def _secret_prompt(memory: AgentMemory, offer: Offer) -> str:
+    where = f"in {printable(memory.project.name)}" if memory.project else "with no bound project"
+    if any(draft.scope == "everywhere" for draft in offer.drafts.values()):
+        where += " (includes everywhere preferences)"
+    classes = sorted({name for draft in offer.drafts.values() for name in draft.classes})
+    count = len(offer.spans)
+    return (
+        f"{memory.caller.name} wants to keep {count} secret{'s' if count != 1 else ''} "
+        f"({offer.kinds}) from {_note_count(len(offer.drafts))} {where}. "
+        f"The request covers {', '.join(classes)} data. "
+        "Keep the values in the system keychain? Memory keeps a placeholder for each value."
+    )
+
+
 def _access_prompt(
     agent: str, project_name: str, request: AccessRequest, reason: str, read_only: bool
 ) -> tuple[str, dict[str, str]]:
     where = printable(project_name)
     labels = ", ".join(request.classes)
-    count = len(request.eligible)
     scope = '"Allow for this session" gives read-only access until disconnect and saves no grant.'
-    if request.classes:
-        scope += " It covers all held notes in these classes in this project."
+    if request.class_scope:
+        if request.classless:
+            scope += f" It covers all notes held only for {', '.join(request.class_scope)}."
+        else:
+            scope += " It covers all held notes in these classes in this project."
     if request.classless:
-        labels = f"{labels}, unclassified notes" if labels else "unclassified notes"
-        scope += " For notes without a deciding class, it covers only the requested notes."
+        labels = (
+            ", ".join((*request.classes, "note-specific approval"))
+            if labels or request.other_classes
+            else "unclassified notes"
+        )
+        scope += (
+            " For holds without a deciding class, it covers only the requested notes "
+            "while their content and rules stay unchanged."
+        )
+    if request.other_classes:
+        scope += f" The notes also contain {', '.join(request.other_classes)} information."
     message = (
-        f"{agent} wants to read {count} note{'s' if count != 1 else ''} "
-        f"({labels}) in {where}. {scope} Reason in the agent's words: {reason}"
+        f"{agent} wants to read {_note_count(len(request.eligible))} "
+        f"({labels}) in {where}. {scope} In the agent's words, {reason}"
     )
     choices = {"once": "Allow for this session"}
     if not read_only and not request.classless:
@@ -111,6 +144,7 @@ def create_server(memory: AgentMemory, *, read_only: bool = False) -> "MCPServer
         fingerprint: bytes
         session: Session | None
         request: AccessRequest | None = None
+        offered: bytes | None = None
         scope: frozenset[str | bytes] = frozenset()
         done: anyio.Event = field(default_factory=anyio.Event)
         choices: tuple[str, ...] = ()
@@ -207,9 +241,11 @@ def create_server(memory: AgentMemory, *, read_only: bool = False) -> "MCPServer
         return support is not None and (support.form is not None or support.url is None)
 
     def response(ctx: Context, question: Question) -> str:
-        reply = (ctx.input_responses or {}).get("permission")
+        replies = ctx.input_responses or {}
+        reply = replies.get("permission")
         if (
-            isinstance(reply, ElicitResult)
+            set(replies) == {"permission"}
+            and isinstance(reply, ElicitResult)
             and reply.action == "accept"
             and reply.content
             and set(reply.content) == {"answer"}
@@ -294,16 +330,24 @@ def create_server(memory: AgentMemory, *, read_only: bool = False) -> "MCPServer
         )
         replaces: list[str] = Field(
             default_factory=list,
-            description="Ids to remove with this write. Session approval cannot authorize removal.",
+            description="Permanently remove these earlier notes. Use supersedes to keep history.",
             json_schema_extra={"maxItems": MAX_IDS},
+        )
+        supersedes: list[str] = Field(
+            default_factory=list,
+            description="Ids of current notes in this project to keep as history.",
+            json_schema_extra={"maxItems": MAX_IDS},
+        )
+        valid_until: str | None = Field(
+            default=None, description="Last day this note applies, in UTC (YYYY-MM-DD)."
         )
 
     async def overview(ctx: Context) -> str:
         """Show recent notes, totals and policy status for this project at the start of a task.
 
         Only cards marked requestable: true are eligible for request_access.
-        A review list names notes that may be stale: old todos, near-duplicates and notes
-        nobody recalled in 90 days. Ask the user before forgetting them.
+        Review lists old todos, near-duplicates and unused notes. Ask the user before
+        forgetting them. Expired notes are counted separately.
         """
         session = session_for(ctx)
         return as_json(await run(memory.overview, once=session.once if session else None))
@@ -327,6 +371,26 @@ def create_server(memory: AgentMemory, *, read_only: bool = False) -> "MCPServer
                 query,
                 all_projects=all_projects,
                 limit=limit,
+                once=session.once if session else None,
+            )
+        )
+
+    async def history(
+        ctx: Context,
+        note_id: Annotated[str, Field(strict=True)],
+        all_projects: Annotated[bool, Field(strict=True)] = False,
+    ) -> str:
+        """Show visible revisions from any id, oldest first. Held notes show metadata only.
+
+        Use all_projects only when the person asks about another project.
+        Only cards marked requestable: true are eligible for request_access.
+        """
+        session = session_for(ctx)
+        return as_json(
+            await run(
+                memory.history,
+                note_id,
+                all_projects=all_projects,
                 once=session.once if session else None,
             )
         )
@@ -409,6 +473,12 @@ def create_server(memory: AgentMemory, *, read_only: bool = False) -> "MCPServer
             how += "The person can allow it from a terminal: " + command_line(words)
         return await run(memory.answer_access, request, "no", how)
 
+    def keep(inputs: list[NoteInput], question: Question):
+        offer = memory.secret_offer(inputs)
+        if offer is None or _offer_digest(memory, offer) != question.offered:
+            raise ToolError("the keychain offer changed while waiting for approval")
+        return memory.remember_offer(inputs, offer, once=question.once)
+
     async def remember(
         ctx: Context,
         notes: Annotated[
@@ -417,41 +487,41 @@ def create_server(memory: AgentMemory, *, read_only: bool = False) -> "MCPServer
     ) -> str | InputRequiredResult:
         """Save notes that will matter in later sessions. Include a source with each note.
 
-        "Allow for this session" counts for duplicates and similar notes. Replacing another
-        writer's held note requires a saved grant. Check refused for failed replacements
-        and not_found for unavailable ids. Keep secrets and other people's private details
-        out of memory.
+        Use supersedes when a decision changes. Matching notes can have several sources.
+        "Allow for this session" covers duplicate and similarity checks. Merging with,
+        superseding or replacing another writer's held note requires a saved grant.
+        Check refused for failed writes and not_found for unavailable ids. Keep secrets
+        and other people's private details out of memory.
         """
         inputs = [NoteInput(**note.model_dump()) for note in notes]
         async with operation(ctx, "remember", inputs) as question:
-            once = question.once
-            if can_ask(ctx) and (offer := await run(memory.secret_offer, inputs)):
-                message = (
-                    f"{memory.caller.name} wants to remember a secret ({offer.kinds}). "
-                    "Keep it in the system keychain? The memory keeps only a placeholder."
-                )
-                if question.choices:
-                    answer = response(ctx, question)
-                else:
-                    answer = await ask(ctx, question, message, {"keep": "Keep", "no": "Don't keep"})
+            answer = None
+            if question.choices:
+                answer = response(ctx, question)
+            elif can_ask(ctx) and (offer := await run(memory.secret_offer, inputs)):
+                question.offered = _offer_digest(memory, offer)
+                message = _secret_prompt(memory, offer)
+                answer = await ask(ctx, question, message, {"keep": "Keep", "no": "Don't keep"})
                 if isinstance(answer, InputRequiredResult):
                     return answer
-                if answer == "keep":
-                    return as_json(await run(memory.remember_offer, inputs, offer, once=once))
-            return as_json(await run(memory.remember, inputs, once=once))
+            if answer == "keep":
+                return as_json(await run(keep, inputs, question))
+            return as_json(await run(memory.remember, inputs, once=question.once))
 
     async def forget(
         ids: Annotated[list[str], Field(json_schema_extra={"minItems": 1, "maxItems": MAX_IDS})],
         reason: Literal["wrong", "outdated", "private", "unspecified"] = "unspecified",
+        chain: Annotated[bool, Field(strict=True)] = False,
     ) -> str:
         """Forget notes by id when the user says they are wrong, outdated or private.
 
-        You can forget notes you wrote or can read in full without session approval.
+        Set chain only when asked to forget the entire history. KITE checks each note.
         For another writer's held note you need a saved grant. "Allow for this session"
-        gives read-only access. Unavailable ids come back as not_found.
-        The memory blocks exact and close rewrites by agents. Copies in transcripts remain.
+        gives read-only access. On merged notes you can withdraw only your own source.
+        The person can erase all sources at the terminal. Unavailable ids come back as
+        not_found. Copies in transcripts remain.
         """
-        return as_json(await run(memory.forget, ids, reason=reason))
+        return as_json(await run(memory.forget, ids, reason=reason, chain=chain))
 
     class MemoryTool(Tool):
         async def run(self, arguments, context, convert_result=False):
@@ -488,7 +558,12 @@ def create_server(memory: AgentMemory, *, read_only: bool = False) -> "MCPServer
     access = ToolAnnotations(
         read_only_hint=read_only, destructive_hint=False, open_world_hint=False
     )
-    tools = [tool(overview, reading), tool(recall, reading), tool(request_access, access)]
+    tools = [
+        tool(overview, reading),
+        tool(recall, reading),
+        tool(history, reading),
+        tool(request_access, access),
+    ]
     if not read_only:
         writing = ToolAnnotations(read_only_hint=False, open_world_hint=False)
         removing = ToolAnnotations(

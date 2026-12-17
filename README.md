@@ -192,7 +192,8 @@ the least careful one.
 
 **You control access to sensitive notes.** Choose **Allow for this session**
 to give one agent read-only access to the approved classes in this project.
-Access ends when it disconnects. KITE saves no grant.
+Access ends when it disconnects. KITE saves no grant. The approval allows
+duplicate checks and gives no permission to change or remove a held note.
 
 <a id="memory-governance"></a>
 
@@ -210,17 +211,11 @@ By default, agents can read their own notes in the same project. Other agents
 see a card with the kind, classes and date unless you allow access. KITE
 ignores speaker labels by default because recordings can misidentify speakers.
 
-- **KITE checks sensitivity on every read.** Your policy applies to existing notes too.
-- **The rule acts at one known step, before a note leaves.** A private note is sealed on
-  the way out, not found in a log afterwards. The same question takes the same steps, so
-  you can check a rule once, with `kite policy explain`, and rely on it.
-- **The receipt names the rule.** It answers "what did Claude take, and under which
-  rule?", so a wrong rule can be found and changed. It records notes and rules, never
-  their text, so the record itself leaks nothing.
-
-The rules live in the memory itself, at the tools every agent uses to read and write it,
-so no agent has to remember to follow them. That is what "governs itself" means. Four
-rules come built in:
+KITE checks the current policy before showing a note, including each
+[revision](docs/agent-memory.md#change-a-decision) in `kite history ID`.
+If several agents contribute to one note, a sensitive source can hold the
+entire note. Use `kite policy explain` to check the rules. Each receipt
+records the decision and rule without copying note text.
 
 - **Detected secrets stay out of notes.** Use [`kite secret add NAME`](docs/agent-memory.md#keep-a-secret-in-the-system-keychain)
   to keep the value in the system keychain and a placeholder in memory.
@@ -228,9 +223,9 @@ rules come built in:
   or output applies the rules for `cli` without grants.
 - **You can save a [grant](docs/agent-memory.md#grant-access-to-sensitive-notes).**
   It covers one agent and selected classes in one project for 182 days.
-- **A forgotten note cannot come back.** Once you forget a note, no agent can write the
-  same words, or a close copy of them, back in. An agent that read the note earlier
-  would otherwise write it back the next day and undo your choice.
+- **Forgetting blocks repeat writes.** Once you forget a note, agents cannot write
+  the same words back into that memory. KITE also blocks close rewrites for at
+  least a year. [How KITE keeps fingerprints](docs/agent-memory.md#prune-fingerprints)
 
 By default, a note ends up one of four ways. Which one depends on what the note holds,
 who wrote it, where it belongs and what access you allow.
@@ -324,8 +319,8 @@ read own note from another project: summary (kite.read.sensitive)
 read another agent's note from another project: summary (kite.read.sensitive)
 ```
 
-If your policy file has an error, recall and remember stop until you fix it, so nothing
-goes in or out under a broken policy. The Python memory server and the
+If your policy file has an error, recall, history, access requests and remember
+stop until you fix it. The Python memory server and the
 [Memory Console](#memory-console) read the same profile and run the same recognition
 cases, so both recognize a key or a private matter the same way.
 

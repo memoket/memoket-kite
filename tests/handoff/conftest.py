@@ -59,14 +59,19 @@ def project(tmp_path, monkeypatch) -> Path:
 
 @pytest.fixture
 def codex(tmp_path, monkeypatch, kite_home, project) -> FakeCodex:
-    """`KITE_CODEX` runs the fake app server, which answers from `serve`'s state."""
-    launcher = tmp_path / "bin" / "codex"
-    launcher.parent.mkdir()
-    launcher.write_text(f"#!/bin/sh\nexec {shlex.join([sys.executable, str(FAKE)])}\n", "utf-8")
-    launcher.chmod(0o755)
+    """Run the fake app server, which answers from `serve`'s state."""
+    if sys.platform == "win32":
+        for module in ("memoket_kite.handoff.commands", "memoket_kite.handoff.codex"):
+            monkeypatch.setattr(f"{module}.find_codex", lambda: [sys.executable, str(FAKE)])
+    else:
+        launcher = tmp_path / "bin" / "codex"
+        launcher.parent.mkdir()
+        command = shlex.join([sys.executable, str(FAKE)])
+        launcher.write_text(f"#!/bin/sh\nexec {command}\n", "utf-8", newline="\n")
+        launcher.chmod(0o755)
+        monkeypatch.setenv("KITE_CODEX", str(launcher))
     fake = FakeCodex(tmp_path / "codex-state.json", tmp_path / "codex-log.jsonl")
     fake.serve()
-    monkeypatch.setenv("KITE_CODEX", str(launcher))
     monkeypatch.setenv("FAKE_CODEX_STATE", str(fake.state))
     monkeypatch.setenv("FAKE_CODEX_LOG", str(fake.log))
     return fake

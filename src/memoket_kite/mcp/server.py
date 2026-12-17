@@ -7,7 +7,6 @@ module imports remain usable without the optional ``mcp`` extra.
 import argparse
 import os
 import re
-import shlex
 import xml.etree.ElementTree as ET
 from contextlib import contextmanager
 from importlib import metadata
@@ -46,10 +45,12 @@ def _serialize_fact(fact: Fact) -> dict[str, object]:
 
 
 def _governed_error(path: str | Path) -> ConfigurationError:
+    from memoket_kite.agent.hosts.shell import command_line
+
     # This server hands out text without the policy's read rules.
+    serve = command_line(["kite", "mcp", "--agent", "NAME", "--memory", str(path)])
     return ConfigurationError(
-        f"memory {path} is a shared agent memory governed by a KITE policy; "
-        f"serve it with: kite mcp --agent NAME --memory {shlex.quote(str(path))}"
+        f"memory {path} is a shared agent memory governed by a KITE policy; serve it with: {serve}"
     )
 
 
