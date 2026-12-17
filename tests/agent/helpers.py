@@ -229,6 +229,21 @@ def holding(
     return found
 
 
+def fail_receipt(receipt):
+    raise StorageError("receipt unavailable")
+
+
+def assert_read_only(reader, key):
+    result = reader.forget([key])
+    assert result["read_only"] == [key] and not result["not_found"] and not result["forgot"]
+    for field in ("replaces", "supersedes"):
+        result = reader.remember([NoteInput("Move the demo.", **{field: [key]})])
+        assert result["refused"] == [
+            {"index": 0, "field": field, "code": "read_only", "rule": "kite.write.read-only"}
+        ]
+        assert not result["stored"] and not result["not_found"]
+
+
 def note_ids(found):
     return [row["id"] for row in found["notes"]]
 
@@ -240,3 +255,13 @@ def receipt_record(minute: int, op: str = "recall", **fields) -> dict:
 
 def receipt_lines(*records) -> bytes:
     return b"".join(json.dumps(r, separators=(",", ":")).encode() + b"\n" for r in records)
+
+
+def write_book(path, facts, vocab="", session="team-call"):
+    path.write_text(
+        f"<codebook><vocab>{vocab}</vocab><timeline>"
+        f'<session id="{session}" date="2026-02-01">{facts}</session>'
+        "</timeline></codebook>",
+        encoding="utf-8",
+    )
+    return path

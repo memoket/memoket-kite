@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import sqlite3
@@ -251,6 +252,28 @@ def test_share_checks_work_in_both_directions_and_close_releases_them(windows, m
         os.close(fd)
     assert not platform.in_use(path)
     assert not fake.handles
+
+
+@pytest.mark.parametrize(
+    "reader",
+    [
+        pytest.param(lambda path: open(path, "rb"), id="open"),
+        pytest.param(lambda path: io.open(path, "rb"), id="io.open"),
+        pytest.param(lambda path: os.fdopen(os.open(path, os.O_RDONLY), "rb"), id="os.open"),
+    ],
+)
+def test_python_readers_deny_delete_until_close(windows, monkeypatch, reader):
+    file, _ = windows
+    target = file.sidecar.stage(b"old")
+    replacement = file.sidecar.stage(b"new")
+    monkeypatch.setattr(platform.time, "sleep", lambda _: None)
+    with reader(target):
+        assert platform.in_use(target)
+        with pytest.raises(PermissionError):
+            os.replace(replacement, target)
+    assert not platform.in_use(target)
+    os.replace(replacement, target)
+    assert target.read_bytes() == b"new"
 
 
 @FAKES

@@ -9,6 +9,7 @@ from datetime import datetime
 from typing import Any
 
 from memoket_kite.agent.access import grants
+from memoket_kite.agent.attached import AttachedNote
 from memoket_kite.agent.hosts.project import Project
 from memoket_kite.agent.notes import PERSON, Caller
 from memoket_kite.agent.operations.screening import classify
@@ -29,9 +30,10 @@ class AccessRequest:
     eligible: tuple[str, ...]
     excluded: tuple[str, ...]
     classes: tuple[str, ...] = ()
-    classless: tuple[bytes, ...] = ()
+    specific_digests: tuple[bytes, ...] = ()
     class_scope: tuple[str, ...] = ()
     other_classes: tuple[str, ...] = ()
+    writers: tuple[str, ...] = ()
     snapshot: bytes = b""
     wanted: tuple[str, ...] = ()
     covered: tuple[tuple[str, str, str | None], ...] = ()
@@ -49,11 +51,11 @@ class SessionScopes:
     """Keep approvals separate so their union cannot authorize a combined hold."""
 
     classes: set[frozenset[str]] = field(default_factory=set)
-    classless: set[bytes] = field(default_factory=set)
+    specific_digests: set[bytes] = field(default_factory=set)
 
     def covers(self, hold: _Hold) -> bool:
         if hold.specific:
-            return hold.digest in self.classless
+            return hold.digest in self.specific_digests
         return any(hold.classes <= scope for scope in self.classes)
 
 
@@ -100,6 +102,8 @@ def _read_classes(note: Note, policy: Policy) -> ReadGroups:
     """Check both the union and each contribution with its own writer and trust."""
     if note_problem(note) is not None:
         return ((OUTSIDE_LIMITS, note.trust, note.by),)
+    if isinstance(note, AttachedNote):
+        return ((note.read_classes(policy), note.trust, note.by),)
     primary = classify(note.text, note.source, note.topics, policy)[0]
     if not note.sources:
         return ((primary, note.trust, note.by),)

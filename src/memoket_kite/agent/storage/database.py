@@ -221,6 +221,11 @@ def _legacy_xml(path: Path) -> StorageError | None:
     )
 
 
+def is_sqlite(path: Path) -> bool:
+    """Check the database signature without opening a SQLite connection."""
+    return _start(path, len(_HEADER)) == _HEADER
+
+
 def _taken(path: Path) -> StorageError | None:
     """Reject a name reserved by a neighboring SQLite database."""
     for suffix in AUXILIARY:
@@ -228,9 +233,8 @@ def _taken(path: Path) -> StorageError | None:
             continue
         owner = path.with_name(stem)
         try:
-            with os.fdopen(open_regular(owner), "rb") as handle:
-                if handle.read(len(_HEADER)) != _HEADER:
-                    continue
+            if not is_sqlite(owner):
+                continue
         except OSError:
             continue
         return StorageError(
@@ -333,12 +337,16 @@ def connection(
                 raise DamagedMemory(f"the memory file {path} is not in WAL mode")
             if new:
                 schema.migrate(db, 0)
-            elif version < schema.SCHEMA_VERSION and not snapshot:
+            elif not snapshot and (
+                version < schema.SCHEMA_VERSION
+                or (validate is not None and schema.has_dotted_ids(db))
+            ):
                 if validate is None:
                     if write:
                         raise StorageError(f"the memory file {path} requires a schema upgrade")
                 elif write:
                     schema.migrate(db, version)
+                    schema.migrate_note_ids(db)
                     validate(db, path)
                 else:
                     db.close()

@@ -9,6 +9,7 @@
 
 ### Shared agent memory
 
+- [Attach existing memory](docs/agent-memory.md#attach-existing-memory) with `kite memory attach PATH`. Agents read its notes under the same policy and class grants as agent notes. Notes from attached memory are read-only. The standalone `kite-mcp` server refuses attached files and screens new messages and titles for secrets before calling the provider.
 - [Change a decision](docs/agent-memory.md#change-a-decision) with `kite remember --supersedes ID`. Recall and overview show the latest decision. `kite history ID` and MCP `history` apply the current read rules to each revision. Use `kite forget ID --chain` to remove linked notes you have permission to erase.
 - Set the last valid day in UTC with `--valid-until YYYY-MM-DD`. Recall and overview count expired notes separately. Use `kite memory check` to find them and `kite memory extend` to change the end date.
 - Agents can add sources to a shared note. KITE checks each source and the combined classes, so one sensitive source can hold the entire note. The prompt names all deciding classes. If any source requires approval for that revision, a class grant cannot release it. Agents can withdraw their own contributions. The person can remove all sources.

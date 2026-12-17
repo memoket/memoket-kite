@@ -17,7 +17,7 @@ How agents use the shared memory is described in [Shared agent memory](../docs/a
 
 The memory server and CLI enforce the write and read rules. The Memory Console observes tool calls and uses classes, places and alerts to describe them. It cannot block a call or prompt.
 
-The rules guard against accidental disclosure through KITE. Any process running as you can read the plaintext XML file. Copies in transcripts, model context and backups remain accessible there.
+The rules guard against accidental disclosure through KITE. Any process running as you can read the SQLite database and attached memory files directly. Copies in transcripts, model context and backups remain accessible there.
 
 ## Tiers
 
@@ -60,7 +60,7 @@ Only visible fields affect search, ranking, limits and counts. Classes shown on 
 | --- | --- |
 | `tier` | the class's tier |
 | `alert` | the Console shows the class as High and raises an alert when such an item is read into the model |
-| `talkOnly` | the class counts only in talk: the lines of a 1:1 or a direct message. Notes in the shared memory are not talk. |
+| `talkOnly` | the class counts only in the lines of a 1:1, direct messages and read-only notes from attached memory |
 | `words` | words and phrases in English, Chinese and Japanese in the default profile |
 | `context` | entries in `words` subject to [context checks](#context-words-in-a-note) in notes. A class at `never` ignores this list. |
 | `except` | phrases that hold a word of the class but are not it (`bank holiday`, `passport.js`), blanked out before matching |
@@ -119,7 +119,7 @@ When both input and output are terminals, the owner can read held notes under `k
 
 `recall` and `overview` never prompt. Their `held` summary counts each distinct ask card in the 16,384-byte reply once and lists the classes. Its hint reflects whether any returned card has `"requestable": true`. Requests require a project note held by `ask` under the local rules. Cards from other projects, `everywhere` preferences and holds that apply only to cross-project searches are ineligible.
 
-`request_access` accepts 1 to 100 ids and a nonblank reason of up to 300 characters. KITE lists ineligible ids under `not_requestable` without explanations. It asks once for the notes that need permission, naming the agent, project, note count and classes. The prompt labels the reason as the agent's words and removes control characters.
+`request_access` accepts 1 to 100 ids and a nonblank reason of up to 300 characters. KITE lists ineligible ids under `not_requestable` without explanations. It asks once for the notes that need permission, naming the agent, project, writers and classes and giving the held note count. The prompt labels the reason as the agent's words and removes control characters.
 
 | Answer | Effect |
 | --- | --- |
@@ -129,7 +129,7 @@ When both input and output are terminals, the owner can read held notes under `k
 
 A single approval must cover all deciding classes. The server remembers refusals until the process ends. It skips questions for the same agent and project when any deciding class overlaps a refusal. If any source has a hold without a deciding class, the question still lists the classes that caused other holds. Consent covers only that revision while all contributing decisions stay unchanged. Such a batch cannot create a saved grant.
 
-Concurrent requests for the same classes share one question. KITE rechecks the notes before releasing them. A refusal applies to the original question even if the notes change. Unanswered local prompts close after five minutes, on disconnect or when a new prompt would exceed the limit of 64. KITE records the interruption without inferring a decision.
+Concurrent requests for the same classes share one question. KITE rechecks the notes before releasing them. A refusal applies to the original question even if the notes change. A token for resuming a question lasts up to five minutes after KITE issues it. It expires on use or disconnect. KITE evicts the oldest of 64 pending questions when a new one would exceed the limit. A direct question over a live connection has no five-minute timer. KITE records the interruption without inferring a decision.
 
 If the client cannot ask, KITE returns no notes and suggests a terminal command when a grant could cover the request.
 
@@ -265,7 +265,7 @@ The memory server reads every string a caller sends with a note, the same way wh
 | `source` | in note mode |
 | each topic | in label mode and in note mode; the topic keeps the classes of both readings (`tax_return` is `money` as a label, where `_` ends a word). Its `secret` comes from the note mode reading. |
 
-Each note takes the union of the classes found in its fields. Notes never count as dialogue, so `talkOnly` classes do not apply.
+Each note takes the union of the classes found in its fields. KITE checks `talkOnly` classes for read-only notes from [attached memory](../docs/agent-memory.md#attach-existing-memory). These checks include cited lines and speaker names.
 
 ### Context words in a note
 
@@ -672,11 +672,11 @@ A High item read into the model raises a read alert; the class's `alert` decides
 
 ## Receipts
 
-KITE appends receipts to `<memory file>.kite/receipts.jsonl` under the log's lock and flushes them before returning. A receipt failure returns an error indicating whether a mutation already committed. Access requests leave a receipt even if no notes are released.
+KITE appends receipts to `<memory>.kite/receipts.jsonl` under the log's lock and flushes them before returning. When a note write is known to have committed before a receipt failure, KITE reports that the memory changed. An interruption can leave an attachment change pending. Run `kite memory attached` to finish recovery before retrying. For `agents.sqlite3`, the sidecar uses the XML alias, so the log is `agents.xml.kite/receipts.jsonl`. Access requests leave a receipt even if no notes are released. Attach and detach receipts record the name in `attached`, the project id and the operation id.
 
 Receipts record the time, agent, operation, project id, `crossing: true` for all-project reads, disclosed ids with actions and rule ids, forgotten ids and counts by decision and rule. They omit text, queries, access reasons, sources, topics, project names, hosts and paths. `kite receipts` skips and reports an incomplete final line.
 
-Grant and revocation receipts identify the grantee (`agent`), project id (`project`), class names (`classes`), grant id (`grant`) and decision source (`how`). Terminal changes use `cli`. A disclosure under `kite.read.granted` records the grant id. Importing a receipt never grants access. Prompt decisions use `ask` for six months and `once` for **Allow for this session**. Only lasting grants appear in the grants file.
+Grant and revocation receipts identify the grantee (`agent`), project id (`project`), class names (`classes`), grant id (`grant`) and decision source (`how`). Terminal changes use `cli`. A disclosure under `kite.read.granted` records the grant id. Importing a receipt never grants access. Prompt decisions use `ask` for six months and `once` for **Allow for this session**. Only lasting grants appear in the SQLite grants table.
 
 ## Forget
 

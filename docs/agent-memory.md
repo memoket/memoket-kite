@@ -198,12 +198,100 @@ keeping `everywhere` preferences, add this read rule to `$KITE_HOME/policy.json`
 
 | Tool | Input | Result |
 | --- | --- | --- |
-| `overview` | none | Up to eight newest visible notes, totals, policy status and, when any note is due, a review list. |
+| `overview` | none | Up to eight visible notes, stored notes first, then read-only notes from attached memory in reverse source order. Includes totals and policy status. When notes are due for review, `review` gives the total due and up to five examples that fit the byte budget. |
 | `recall` | Nonempty `query` (up to 2,000 UTF-16 units), optional `all_projects` and `limit` (1 to 50, default 8). | The best matching visible notes. |
 | `history` | One `note_id` and optional `all_projects`. | Visible revisions of the note, with each decision before its successor. |
 | `request_access` | 1 to 100 `ids` and a nonblank `reason` up to 300 characters. | Approved notes or `"granted": false`. |
 | `remember` | `notes`, a batch of 1 to 20. | Per-note results, similar earlier notes and the ids of any superseded or removed notes. |
-| `forget` | 1 to 100 `ids`, optional `chain` (default false) and `reason` (`wrong`, `outdated`, `private`, or the default `unspecified`). | `forgot`, `not_found`, any `withdrawn` sources and guidance about existing copies. |
+| `forget` | 1 to 100 `ids`, optional `chain` (default false) and `reason` (`wrong`, `outdated`, `private`, or the default `unspecified`). | `forgot`, `not_found` and `guidance`. Source withdrawals add `withdrawn`. Dotted ids add a `read_only` list and instructions for the person to detach the memory. |
+
+### Attach existing memory
+
+Attach an existing KITE memory to a project to let agents read its notes
+under the same policy as agent notes. The KITE engine builds this memory,
+an XML codebook, from text such as chats or meeting transcripts. Its notes
+are read-only because the engine wrote them.
+
+From the project folder, run `kite memory attach PATH`. Use `--name NAME`
+to choose a name and `--project DIR` to choose a different project.
+
+```bash
+kite memory attach ./team.xml --name team
+kite memory attached
+kite memory detach team
+```
+
+The preview counts shared, held and withheld notes under the CLI rules.
+It groups held notes by class and lists live grants that would release
+them. **Class grants and session approvals cover all matching held notes
+in the project**, including those added later. Detaching leaves the file
+and grants intact. Only a person with terminal input and output can attach
+or detach. The list includes local paths even when redirected.
+
+KITE keeps up to 16 names in `$KITE_HOME/attached.json`. Choose up to
+24 lowercase letters, digits or hyphens, starting with a letter or digit.
+The names `notes` and `user` are reserved. Without a name KITE uses the
+normalized file stem. The limits are 16 MiB per codebook and 20,000
+read-only notes in total. The registry stays local and is excluded from exports.
+
+The `attached` field in `overview` lists the project's attachments by name,
+note count and status. A missing, unreadable or oversized file contributes
+no notes. Run `kite memory attached` for details. An unreadable registry
+disables reads from all attached memory. KITE checks for file changes on
+each read.
+
+A read-only note from attached memory `team` has `"by": "team"` and an id
+like `team.~0123456789abcdef`. The name and opaque suffix stay stable while
+attached. The `.~` separator identifies a read-only note even when the file
+is unavailable. History returns the single visible note. Forget lists dotted
+ids under `read_only`, and using them in `replaces` or `supersedes` refuses
+the draft. This applies even to unknown ids. When KITE opens a database or
+imports XML, it gives stored notes with dotted ids new writable ids without
+dots, preserving their revision links and history. Use the new ids from
+recall or overview.
+
+Review excludes read-only notes. When shared, a read-only note includes
+its session and date and may include its subject, event time and entities.
+The subject is who the note is about. The policy checks the text, subject,
+cited lines and their speakers, provenance, topic codes, entities and
+aliases together, including `talkOnly` classes. A sensitive label can hold
+the whole note. Source lines stay private even after approval. To target
+notes from attached memory in a rule, match both `"origin": "user"` and
+`"trust": "external"`. A rule that holds quotes by `"speaker": "other"`
+also applies to these notes.
+
+### Private sentences outside the codebook
+
+When you build a codebook with [`kite-mcp`](mcp.md#privacy-before-extraction),
+`kite_remember` screens the dialogue before extraction. This heuristic
+reduces what reaches the model provider, but can miss sensitive text.
+KITE replaces recognized values with placeholders such as `[card number]`
+or `[secret]` and discards `never` content. Sentences at the `ask` tier
+under your policy become placeholders such as `[held: health]`. If the
+dialogue contains a placeholder of its own, KITE marks generated ones
+with a prefix such as `[KITE: held: health]`.
+
+KITE keeps the held sentences, with recognized values removed, in the
+owner-only file `<file>.kite/private.sqlite3`. Run `kite memory private PATH`
+with the XML path to list them by session and line. This command is for
+people only and requires terminal input and output. It prints
+`no private sentences` when the store is missing or empty. No MCP tool
+or attached memory view reads these sentences, even with a class grant.
+
+KITE saves the private rows before calling the provider. If extraction
+or the XML write fails, KITE removes only that call's rows. An interruption
+during the write or a cleanup failure can leave rows in the local store.
+
+The separate `kite-mcp` server refuses attached files. It checks both the
+registry and `<file>.kite/attached`. An `attachment-<id>` marker protects the
+file while a change is pending. A separate `attachment.lock` in the same folder
+serializes marker changes and checks across homes. On Windows, the agent
+reader also takes the codebook writer's lock while copying the bytes and
+closes the file before releasing the lock. Use the same `KITE_HOME` for both servers.
+
+In your own Python code, `Memory.remember` sends the dialogue to the model
+provider as given, without screening. The library reads the underlying
+file directly without checking attachments or enforcing agent read rules.
 
 ### Writing notes
 
@@ -250,7 +338,8 @@ the second note contains a secret in its source and the person declines.
 ```
 
 Indices start at zero. A memory refusal names the index, deciding field,
-code (`invalid`, `secret`, `never`, `forgotten` or `policy`) and rule.
+code (`invalid`, `secret`, `never`, `forgotten`, `policy` or `read_only`) and rule.
+The `read_only` code applies to [ids of read-only notes](#attach-existing-memory).
 For a secret, the notice suggests `kite secret add NAME` or reports a
 format, length or keychain problem. It never repeats the value.
 
@@ -387,7 +476,9 @@ labels and the last committed note first on ties. Hidden words cannot produce
 a match. After approval you can still search by a class shown on the card,
 such as `health`. Overview counts notes by kind and shows the 20 most frequent
 topics of shared notes and the 20 most frequent classes of held notes.
-Each `overview`, `recall` or `history` reply fits in 16,384
+When a limit hides ask cards, `recall` reports their total number among
+all matches in `held_matches`. Each `overview`, `recall`, `history` or
+successful `request_access` reply fits in 16,384
 bytes of UTF-8, including totals. A row that would exceed the budget is
 skipped and counted under `omitted`.
 
@@ -454,12 +545,13 @@ recognition and overrides are described in the [policy specification](../governa
 An agent can send eligible ids together in `request_access`. KITE checks
 each id against the current rules. It lists ineligible ids under
 `not_requestable` and asks once about the notes that need permission.
-The question names the agent, project, note count and classes. It labels
-the reason as the agent's words after removing control characters.
+The question names the agent, project, writers and classes and gives the
+number of held notes. It labels the reason as the agent's words after
+removing control characters.
 
 | Your choice | What the agent gets |
 | --- | --- |
-| Allow for this session (`once`) | Read-only access under `kite.read.once` to all notes held for the approved classes in this project, including future notes. Access ends on disconnect. KITE saves no grant. |
+| Allow for this session (`once`) | Read-only access under `kite.read.once` to all held notes in the approved classes in this project, including future notes. Access ends on disconnect. KITE saves no grant. |
 | Allow for six months (`always`) | A saved grant for the same scope under `kite.read.granted`. A read-only server omits this choice. |
 | Don't allow | No text. Until the server process ends, KITE skips questions for this agent and project if any deciding class overlaps the refusal. Declining or cancelling has the same effect. |
 
@@ -474,9 +566,12 @@ new permission and you decline, the entire request returns `"granted": false`
 with no notes. Earlier approvals still apply on the next read.
 
 Concurrent requests for the same classes share one question. KITE checks
-the notes again before releasing them. A question shown locally without
-an answer closes on disconnect or after five minutes. KITE records the
-unanswered request and lets the agent ask again.
+the notes and attached sources again before releasing them. A token for
+resuming a question lasts up to five minutes after KITE issues it. Using
+the token or disconnecting ends it sooner. KITE keeps up to 64 pending
+questions. Adding another evicts the oldest and invalidates its token.
+KITE logs unanswered requests and lets the agent ask again. Direct
+questions over a live connection have no such timer.
 
 If the client cannot ask, KITE returns no text. For holds with deciding
 classes it supplies a `kite grants add` command for you to run at a terminal.
@@ -717,14 +812,21 @@ TIME                  AGENT        CALL                   PROJECT       RESULT
 Receipts record ids, actions, rules and counts, including requests that
 release no text. A `remember` receipt lists the ids it superseded or merged.
 A `forget` receipt distinguishes source withdrawals from full erasures.
+Attach and detach receipts identify the memory by name in `attached`.
 A read under `kite.read.granted` identifies the grant.
 Grant and revocation receipts include the agent, classes, project id,
 decision method and grant id when applicable. The `how` field distinguishes
 session approval (`once`), a saved grant from a prompt (`ask`) and a terminal
 grant (`cli`). Receipts omit text, topics, sources, queries, the agent's
 reason and paths. KITE flushes the receipt before returning data.
-If a write committed first and its receipt fails, the error says the memory
-was changed. The receipts command skips an incomplete final line and reports it.
+If KITE knows a note write committed before its receipt failed, the error
+says the memory was changed. An interrupted attachment change can have an
+uncertain outcome. Run `kite memory attached` before retrying. Under the
+registry lock, KITE accepts an already published registry change. For an
+unpublished change, KITE checks the pending operation id against the receipt
+log. A matching receipt commits the change. Otherwise KITE rolls it back.
+KITE updates the markers to match the result.
+The receipts command skips an incomplete final line and reports it.
 KITE accepts only regular, single-link receipt logs. The same check applies
 to reads, appends, rotation, merges and exports.
 
@@ -742,6 +844,9 @@ starting with `~/`. The memory commands and `kite mcp` accept `--home DIR`,
 | Default path under `$KITE_HOME` | Contents |
 | --- | --- |
 | `policy.json` | Optional policy changes. |
+| `attached.json` | Attachment names, paths, projects and keys for note ids. |
+| `attached.json.lock` | Readers and writers need write access to the KITE home to lock an existing registry or pending change. |
+| `attached.pending.json` | Local operation id, attachment details and receipt log path needed to finish an interrupted change. |
 | `grants.json.lock` and `secrets.json.lock` | Locks for updates to local grants and keychain entries. |
 | `grants.json.kite/pending.json` | Details of a grant change while its receipts are pending. |
 | `memory/agents.xml.kite/pending-secrets.json` | Pending keychain accounts during a write or recovery. |
@@ -1180,8 +1285,17 @@ Disconnecting an agent keeps the data. To discard grants and keychain
 items, run `kite grants revoke --all` and `kite secret remove NAME` for each
 name before deleting the database.
 
-To erase the shared memory for all hosts, stop all agents using it. Remove
-the database, its `-wal` and `-shm` files if present, any legacy XML or JSON
+To erase the shared memory for all hosts, stop all agents using it. In the
+same KITE home, run `kite memory attached` and then `kite memory detach NAME`
+for each listed name. Detaching removes the `<file>.kite/attached` marker
+and leaves the original codebook intact. Once the list is empty, remove
+`attached.json` and `attached.json.lock` if present.
+
+Detaching also leaves the codebook's private sentences in place. To erase
+them, stop `kite-mcp` and remove `<file>.kite/private.sqlite3` and any
+SQLite journal files for it. Repeat for each codebook you want to clear.
+
+Remove the database, its `-wal` and `-shm` files if present, any legacy XML or JSON
 files and migration backups, and the matching `.kite` folder with its
 snapshots, salt and receipts. Remove `grants.json.kite/`, `grants.json.lock`
 and `secrets.json.lock` if no other memory uses them. Remove `policy.json`,

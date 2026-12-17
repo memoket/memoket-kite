@@ -10,8 +10,8 @@ import os
 import re
 import stat
 from collections import Counter
-from collections.abc import Sequence
-from contextlib import AbstractContextManager, suppress
+from collections.abc import Iterator, Sequence
+from contextlib import AbstractContextManager, contextmanager, nullcontext, suppress
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -67,6 +67,25 @@ def _recorded(log: Path, record: dict, data: bytes) -> bool:
     return False
 
 
+@contextmanager
+def _guarded_append(path: Path) -> Iterator[None]:
+    """Keep the old generation visible until an attachment receipt is flushed and closed."""
+    logs = [_bytes(log) for log in [path, *reversed(archives(path))]]
+    while len(logs) > 1 and not logs[-1]:
+        logs.pop()
+    _stage_generation(path, logs)
+    try:
+        yield
+        remove_file(_merging(path) / _GENERATION)
+    except BaseException:
+        # The mark keeps the old logs authoritative even if restoration is interrupted.
+        with suppress(OSError, StorageError):
+            _switch(path)
+        raise
+    with suppress(OSError, StorageError):
+        _discard(path)
+
+
 def append_record(
     path: Path, record: dict, *, rotate_at: int | None = None, once: bool = False
 ) -> None:
@@ -75,7 +94,8 @@ def append_record(
     limit = rotate_at or ROTATE_BYTES
     try:
         with _log_lock(path):
-            _settle(path, appending=True)
+            attachment = record.get("op") in ("attach", "detach")
+            _settle(path, appending=not attachment)
             if once:
                 logs = [path, *archives(path)]
                 if _platform.windows():
@@ -87,36 +107,42 @@ def append_record(
                             os.fsync(handle.fileno())
                         fsync_directory(path.parent)
                         return
-            created = not os.path.lexists(path)
-            descriptor = _open_live(path)
-            try:
-                end, partial = _complete_end(descriptor)
-                gap = partial if end else any(os.path.lexists(log) for log in archives(path))
-                if partial:
-                    os.ftruncate(descriptor, end)
-                if end and end + len(data) > limit:
-                    os.close(descriptor)
-                    descriptor = -1
-                    rotated, missing = _rotate(path)
-                    created |= rotated
-                    gap |= missing
-                    descriptor = _open_live(path)
-                if gap and well_formed(record):
-                    data = encode_record(record | {"coverage": record["at"]})
-                written = 0
-                while written < len(data):
-                    count = os.write(descriptor, data[written:])
-                    if count == 0:
-                        raise OSError("the file took no more bytes")
-                    written += count
-                os.fsync(descriptor)
-            finally:
-                if descriptor >= 0:
-                    os.close(descriptor)
-        if created:
-            fsync_directory(path.parent)
+            with _guarded_append(path) if attachment else nullcontext():
+                _append_locked(path, record, data, limit)
     except OSError as error:
         raise StorageError(f"could not write the receipt to {path}: {error}") from error
+
+
+def _append_locked(path: Path, record: dict, data: bytes, limit: int) -> None:
+    """The caller must hold the receipt log lock."""
+    created = not os.path.lexists(path)
+    descriptor = _open_live(path)
+    try:
+        end, partial = _complete_end(descriptor)
+        gap = partial if end else any(os.path.lexists(log) for log in archives(path))
+        if partial:
+            os.ftruncate(descriptor, end)
+        if end and end + len(data) > limit:
+            previous, descriptor = descriptor, -1
+            os.close(previous)
+            rotated, missing = _rotate(path)
+            created |= rotated
+            gap |= missing
+            descriptor = _open_live(path)
+        if gap and well_formed(record):
+            data = encode_record(record | {"coverage": record["at"]})
+        written = 0
+        while written < len(data):
+            count = os.write(descriptor, data[written:])
+            if count == 0:
+                raise OSError("the file took no more bytes")
+            written += count
+        os.fsync(descriptor)
+        if created:
+            fsync_directory(path.parent)
+    finally:
+        if descriptor >= 0:
+            os.close(descriptor)
 
 
 def stamp(path: Path) -> tuple[tuple[int, int, int] | None, ...]:
@@ -503,6 +529,7 @@ def _switch(path: Path) -> None:
                 f"{target} is not the log merged in {folder}, which KITE keeps until it is; "
                 f"move {folder} away to keep the logs as they are",
             )
+    remove_file(_rotating(path), reject_links=True)
     fsync_directory(path.parent)
     remove_file(folder / _GENERATION)
     _discard(path)

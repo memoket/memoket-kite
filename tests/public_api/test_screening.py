@@ -1,0 +1,127 @@
+"""Local dialogue screening at the engine MCP boundary."""
+
+import base64
+import hashlib
+import json
+
+import pytest
+
+from memoket_kite.governance.conformance import generated_key
+from memoket_kite.mcp.screening import DialogueScreen
+
+
+@pytest.mark.parametrize("stop", [*".!?。！？；;", "\r", "\n", "\r\n", "\u2028", "\u2029"])
+def test_screen_preserves_public_clauses_and_spacing(stop):
+    text = f"Ship today{stop}\tMy doctor called{stop}  OK"
+    screen = DialogueScreen("team", [text])
+    assert screen.field(text, "teamL1") == f"Ship today{stop}\t[held: health]{stop}  OK"
+    assert screen.private[0].original == f"My doctor called{stop}".strip()
+
+
+def test_screen_replaces_values_by_kind_at_their_source_offsets():
+    text = (
+        "🦁 Use ４５３９ １４８８ ０３４３ ６４６７;GB82 WEST 1234 5698 7654 32;"
+        "021000021;11010519491231002X. The password is BlueCanary58;OK."
+    )
+    screen = DialogueScreen("team", [text])
+    assert screen.field(text, "teamL1") == (
+        "🦁 Use [card number];[IBAN];[routing number];[resident ID]. The password is [password];OK."
+    )
+    assert screen.values == 5 and not screen.private
+
+
+def test_screen_handles_overlaps_and_multiline_values_before_splitting():
+    key = generated_key("github", "overlap")
+    body = base64.b64encode(hashlib.sha512(b"synthetic").digest()).decode()
+    text = (
+        f"token={key}. My doctor called.\n"
+        f"-----BEGIN PRIVATE KEY-----\n{body[:48]}\n{body[48:]}\n-----END PRIVATE KEY-----\n"
+        "legal winner thank year wave sausage\nworth useful legal winner thank yellow"
+    )
+    screen = DialogueScreen("team", [text])
+    assert screen.field(text, "teamL1") == (
+        "token=[secret]. [held: health].\n"
+        "-----BEGIN PRIVATE KEY-----\n[private key]\n-----END PRIVATE KEY-----\n"
+        "[seed phrase]"
+    )
+    assert screen.values == 3
+    assert [row.original for row in screen.private] == ["My doctor called."]
+
+
+def test_screen_uses_talk_classes_and_never_takes_priority(kite_home):
+    kite_home.mkdir()
+    classes = {
+        "launch": {"tier": "ask", "words": ["violetsun"]},
+        "excluded": {"tier": "never", "words": ["bluebird"]},
+    }
+    (kite_home / "policy.json").write_text(json.dumps({"classes": classes}), encoding="utf-8")
+    text = "I want to resign. Launch violetsun; My doctor knows bluebird. Carry on."
+    screen = DialogueScreen("team", [text])
+    assert screen.field(text, "teamL1") == (
+        "[held: personal]. [held: launch]; [removed]. Carry on."
+    )
+    assert [row.original for row in screen.private] == ["I want to resign.", "Launch violetsun;"]
+
+
+def test_screen_checks_past_word_limits_and_scales_linearly(assert_linear):
+    def read(text):
+        return DialogueScreen("team", [text]).field(text, "teamL1")
+
+    assert read("x" * 40_000 + " My doctor called.") == "[held: health]."
+    prefix = "Clear. " * 500
+    assert read(prefix + generated_key("github", "tail")) == prefix + "[secret]"
+    for line in ("Hi; Use 4539 1488 0343 6467. ", "x" * 250, "!" * 250):
+        assert_linear(read, line * 50, line * 200)
+
+
+def test_screen_keeps_clause_boundaries_when_a_value_spans_a_stop():
+    text = "Ship.021000021;password=BlueCanary123.My sister visits GreenCanary."
+    screen = DialogueScreen("team", [text])
+    visible = screen.field(text, "teamL1")
+    assert "[routing number]" in visible and "[held: family]" in visible
+    assert "GreenCanary" not in visible and "BlueCanary" not in visible
+    assert "BlueCanary" not in screen.private[0].original
+
+
+def test_screen_masks_a_credential_repeated_without_its_label():
+    fields = [
+        "Use BlueCanary123.",
+        "My doctor knows BlueCanary123.",
+        "The password is BlueCanary123.",
+    ]
+    screen = DialogueScreen("team", fields)
+    assert [screen.field(text, "teamL1") for text in fields] == [
+        "Use [password].",
+        "[held: health].",
+        "The password is [password].",
+    ]
+    assert screen.values == 3
+    assert screen.private[0].original == "My doctor knows [password]."
+
+
+@pytest.mark.parametrize("separator", [" ", "-"])
+def test_screen_copies_linear_text_for_overlapping_seed_phrases(separator):
+    class CountedText(str):
+        copied = 0
+
+        def __getitem__(self, key):
+            value = super().__getitem__(key)
+            if isinstance(key, slice):
+                self.copied += len(value)
+            return value
+
+    phrase = "seed legal winner thank year wave sausage worth useful legal winner thank yellow"
+    text = CountedText(separator.join([phrase.replace(" ", separator)] * 100))
+    screen = DialogueScreen("team", [text])
+    assert screen.field(text, "teamL1") == "[seed phrase]"
+    assert screen.values == 1
+    assert text.copied < 10 * len(text)
+
+
+def test_screen_masks_quoted_copies_of_a_credential():
+    text = 'My password is BlueCanary123. Use "BlueCanary123". My doctor uses (BlueCanary123).'
+    screen = DialogueScreen("team", [text])
+    visible = screen.field(text, "teamL1")
+    assert visible == 'My password is [password]. Use "[password]". [held: health].'
+    assert screen.private[0].original == "My doctor uses ([password])."
+    assert screen.values == 3

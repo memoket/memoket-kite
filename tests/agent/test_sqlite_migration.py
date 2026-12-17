@@ -28,7 +28,7 @@ from memoket_kite.agent.storage.store import MemoryFile
 from memoket_kite.cli import main
 from tests.fake_windows import assert_private
 
-from .helpers import holding, join_children, receipt_ops
+from .helpers import assert_read_only, holding, join_children, note_ids, receipt_ops, remember_id
 from .sqlite_helpers import (
     FOLDS,
     LEGACY_TEXT,
@@ -421,3 +421,50 @@ def test_restore_keeps_the_legacy_file_if_staged_cleanup_fails(open_as, memory_f
         file.restore(version, data)
     assert memory_file.is_file()
     assert file.legacy.read_bytes() == b"damaged"
+
+
+@pytest.mark.parametrize("key", ["legacy.F1", "legacy.0123456789abcdef"])
+def test_migrated_dotted_id_is_read_only_in_every_project(memory_file, open_as, demo, other, key):
+    legacy = memory_file.with_suffix(".xml")
+    write_legacy(legacy, demo, key=key)
+    legacy.chmod(0o600)
+    reader = open_as()
+    for caller in (open_as(project=other), reader, open_as(caller=PERSON)):
+        assert_read_only(caller, key)
+        assert caller.history(key) == caller.history("unknown")
+    (note,) = reader.recall("lighthouse")["notes"]
+    renamed = note["id"]
+    assert "." not in renamed
+    assert reader.history(renamed)["notes"] == [note]
+    assert open_as(caller=PERSON).forget([renamed])["forgot"] == [renamed]
+    assert not reader.history(renamed)["notes"]
+
+
+@pytest.mark.parametrize("source", ["xml", "sqlite"])
+def test_dotted_ids_keep_revision_history_and_writable_links(memory_file, open_as, source):
+    writer = open_as()
+    first = remember_id(writer, "Use crystal for the lens.")
+    second = remember_id(writer, "Use glass for the lens.", supersedes=[first])
+    with closing(sqlite3.connect(memory_file, isolation_level=None)) as db:
+        db.execute("PRAGMA foreign_keys=OFF")
+        db.execute("UPDATE notes SET id='old.F1' WHERE id=?", (first,))
+        db.execute("UPDATE history SET note_id='old.F1' WHERE note_id=?", (first,))
+        db.execute("UPDATE notes SET id='old.F2' WHERE id=?", (second,))
+        db.execute("UPDATE notes SET superseded_by='old.F2' WHERE id='old.F1'")
+    if source == "xml":
+        legacy = memory_file.with_suffix(".xml")
+        legacy.write_bytes(MemoryFile(memory_file).sidecar.xml_bytes())
+        legacy.chmod(0o600)
+        memory_file.unlink()
+    reader = open_as()
+    (current,) = note_ids(reader.recall("glass"))
+    assert "." not in current
+    previous, latest = reader.history(current)["notes"]
+    assert "." not in previous["id"] and previous["superseded_by"] == current == latest["id"]
+    assert previous["superseded_by_agent"] == "codex"
+    assert_read_only(reader, "old.F1")
+    assert_read_only(reader, "old.F2")
+    next_id = remember_id(reader, "Use acrylic.", supersedes=[current])
+    assert note_ids(open_as().history(next_id)) == [previous["id"], current, next_id]
+    result = reader.remember([NoteInput("Use a mirror.", replaces=[next_id])])
+    assert result["forgot"] == [next_id]

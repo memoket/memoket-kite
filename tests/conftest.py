@@ -146,6 +146,15 @@ def corpus(monkeypatch, tmp_path):
 
 
 @pytest.fixture(autouse=True)
+def kite_home(tmp_path, monkeypatch):
+    """Isolate all clients, including the standalone kite-mcp server."""
+    path = tmp_path / "kite-home"
+    monkeypatch.setenv("KITE_HOME", str(path))
+    monkeypatch.delenv("KITE_MEMORY", raising=False)
+    return path
+
+
+@pytest.fixture(autouse=True)
 def _no_provider(request, monkeypatch):
     """Replace every provider entry point, and the socket, with a tripwire."""
     if request.node.get_closest_marker("provider"):

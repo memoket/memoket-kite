@@ -7,6 +7,8 @@ from contextlib import closing
 from functools import cache
 from itertools import zip_longest
 
+from memoket_kite.agent.storage.notes.revisions import migrated_ids
+
 # Execute migrations statement by statement because executescript can commit early.
 MIGRATIONS = (
     (
@@ -63,6 +65,34 @@ def migrate(db: sqlite3.Connection, version: int) -> None:
             "INSERT OR REPLACE INTO meta(key, value) VALUES('schema_version', ?)", (index + 1,)
         )
         db.execute(f"PRAGMA user_version={index + 1}")
+
+
+def has_dotted_ids(db: sqlite3.Connection) -> bool:
+    return (
+        db.execute(
+            "SELECT 1 FROM main.notes WHERE id GLOB '*.*' "
+            "UNION ALL SELECT 1 FROM main.tombstones WHERE id GLOB '*.*' LIMIT 1"
+        ).fetchone()
+        is not None
+    )
+
+
+def migrate_note_ids(db: sqlite3.Connection) -> None:
+    """Rename notes and all references in the upgrade transaction."""
+    ids = db.execute("SELECT id FROM main.notes UNION ALL SELECT id FROM main.tombstones")
+    renamed = migrated_ids(key for (key,) in ids)
+    if not renamed:
+        return
+    db.execute("PRAGMA defer_foreign_keys=ON")
+    changes = [(new, old) for old, new in renamed.items()]
+    for statement in (
+        "UPDATE main.notes SET id=? WHERE id=?",
+        "UPDATE main.notes SET superseded_by=? WHERE superseded_by=?",
+        "UPDATE main.history SET note_id=? WHERE note_id=?",
+        "UPDATE main.secret_names SET note=? WHERE note=?",
+        "UPDATE main.tombstones SET id=? WHERE id=?",
+    ):
+        db.executemany(statement, changes)
 
 
 _SCHEMA = "SELECT type, name, tbl_name, sql FROM main.sqlite_master ORDER BY type, name"

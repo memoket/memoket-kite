@@ -1,11 +1,13 @@
 """Offline MCP contracts, including real XML persistence and temporal retrieval."""
 
+import asyncio
 import builtins
 import json
 import os
 import subprocess
 import sys
 from pathlib import Path
+from threading import Barrier
 from unittest.mock import Mock
 
 import pytest
@@ -21,6 +23,11 @@ from memoket_kite import (
     StorageError,
     __version__,
 )
+from memoket_kite._durable import sidecar_folder
+from memoket_kite.agent import PERSON, open_memory
+from memoket_kite.agent.storage.private import PrivateSentence, read_private
+from memoket_kite.agent.storage.store import open_file
+from memoket_kite.governance.conformance import KEY_FORMATS, generated_key
 from memoket_kite.mcp.server import create_server, main
 
 pytest.importorskip("mcp")
@@ -83,6 +90,144 @@ def configured(monkeypatch, memory_path, fact):
     return server, memory
 
 
+def _attach(path):
+    owner = open_memory(PERSON, project=path.parent, interactive=True)
+    owner.attach(path, "meetings", Mock())
+
+
+@pytest.fixture(params=["both", "registry", "marker", "damaged"])
+def block_memory(request, kite_home, memory_path):
+    registry = kite_home / "attached.json"
+
+    def block():
+        if request.param == "damaged":
+            kite_home.mkdir(exist_ok=True)
+            registry.write_text("{}", encoding="utf-8")
+            return "serves nothing", "attached.json"
+        _attach(memory_path)
+        if request.param == "registry":
+            (sidecar_folder(memory_path) / "attached").unlink()
+        elif request.param == "marker":
+            registry.unlink()
+        return "kite mcp --agent NAME", "kite memory detach meetings"
+
+    return block
+
+
+@pytest.mark.parametrize("read_only", [False, True])
+def test_kite_mcp_refuses_attached_at_start_and_check(memory_path, capsys, read_only, block_memory):
+    refusal, detail = block_memory()
+    with pytest.raises(ConfigurationError, match=refusal) as error:
+        create_server(memory_path, read_only=read_only)
+    assert detail in str(error.value)
+    with pytest.raises(SystemExit) as stopped:
+        main(["--memory", str(memory_path), "--check", *(["--read-only"] if read_only else [])])
+    output = capsys.readouterr()
+    assert stopped.value.code == 2
+    assert "Memory status: unusable" in output.out
+    assert refusal in output.err
+    assert detail in output.err
+    assert not Memory.load(memory_path).governed
+
+
+def test_kite_mcp_checks_the_registry_for_hard_links(memory_path):
+    _attach(memory_path)
+    alias = memory_path.with_name("alias.xml")
+    alias.hardlink_to(memory_path)
+    with pytest.raises(ConfigurationError, match="attached to agent memory.*meetings.*kite mcp"):
+        create_server(alias, read_only=True)
+
+
+def test_marker_refuses_replaced_file_with_a_different_home(memory_path, monkeypatch):
+    _attach(memory_path)
+    replacement = memory_path.with_name("replacement.xml")
+    replacement.write_bytes(SEED.read_bytes())
+    replacement.replace(memory_path)
+    monkeypatch.setenv("KITE_HOME", str(memory_path.parent / "other-home"))
+    with pytest.raises(ConfigurationError, match="kite memory detach meetings.*marker"):
+        create_server(memory_path)
+
+
+async def test_kite_mcp_rechecks_attachments_on_every_call(memory_path, configured, block_memory):
+    server, memory = configured
+    refusal, _ = block_memory()
+    async with Client(server, raise_exceptions=True) as client:
+        for name, arguments in [
+            ("kite_recall", {"query": QUESTION}),
+            ("kite_answer", {"question": QUESTION}),
+            ("kite_remember", {"messages": [{"role": "Bob", "content": "Hello"}]}),
+        ]:
+            result = await client.call_tool(name, arguments)
+            assert result.is_error
+            assert refusal in result.content[0].text
+            assert memory_path.name not in result.content[0].text
+            assert "meetings" not in result.content[0].text
+    assert not memory.method_calls
+
+
+def _assert_database_refused(source, database, capsys):
+    with pytest.raises(ConfigurationError, match="kite mcp --agent NAME") as error:
+        create_server(source)
+    assert str(database) in str(error.value)
+    with pytest.raises(SystemExit) as stopped:
+        main(["--memory", str(source), "--check"])
+    output = capsys.readouterr()
+    assert stopped.value.code == 2
+    assert "Memory status: unusable" in output.out
+    assert "kite mcp --agent NAME" in output.err
+    assert str(database) in output.err
+
+
+@pytest.mark.parametrize(
+    "location", ["signature", "default", "missing", "custom", "custom-missing"]
+)
+def test_agent_databases_name_the_governed_server(
+    memory_path, kite_home, monkeypatch, location, capsys
+):
+    if location == "signature":
+        memory_path.write_bytes(b"SQLite format 3\x00")
+    elif location in ("default", "missing"):
+        memory_path = kite_home / "memory" / "agents.sqlite3"
+        if location == "default":
+            memory_path.parent.mkdir(parents=True)
+            memory_path.touch()
+    else:
+        monkeypatch.setenv("KITE_MEMORY", str(memory_path))
+        if location == "custom-missing":
+            memory_path.unlink()
+    database = memory_path if location == "signature" else open_file().path
+    _assert_database_refused(memory_path, database, capsys)
+
+
+@pytest.mark.parametrize(
+    ("alias", "existing"),
+    [("xml", False), ("xml", True), ("upper", False), ("upper", True), ("hardlink", True)],
+)
+def test_agent_database_aliases_name_the_governed_server(
+    kite_home, monkeypatch, alias, existing, capsys
+):
+    database = kite_home / "memory" / "agents.sqlite3"
+    kite_home.mkdir()
+    source = database
+    if existing:
+        database.parent.mkdir()
+        database.touch()
+    if alias == "xml":
+        monkeypatch.setenv("KITE_MEMORY", str(database.with_suffix(".xml")))
+    elif alias == "upper":
+        if not kite_home.with_name("KITE-HOME").exists():
+            pytest.skip("requires a case-insensitive filesystem")
+        source = kite_home / "MEMORY" / "agents.SQLITE3"
+        assert open_file(memory=source).path == source.with_suffix(".sqlite3")
+    else:
+        source = database.with_name("alias.xml")
+        source.hardlink_to(database)
+    assert open_file().path == database
+    if existing:
+        assert source.samefile(database)
+    _assert_database_refused(source, database, capsys)
+
+
 async def test_registered_tools_and_schemas(configured):
     server, _ = configured
     async with Client(server, raise_exceptions=True) as client:
@@ -134,10 +279,15 @@ async def test_read_only_tools_and_unknown_write_tool(configured, memory_path):
     memory.remember.assert_not_called()
 
 
-async def test_remember_forwards_public_arguments_and_serializes(configured, fact):
+async def test_remember_passes_public_text_unchanged_and_returns_counts(configured):
     server, memory = configured
     arguments = {
-        "messages": [{"role": "user", "content": "I moved from Tokyo to Berlin."}],
+        "messages": [
+            {
+                "role": "user",
+                "content": "  Ship 1.2.3-beta?!\t  優先で。\r\n  Indent; keep   spaces  ",
+            }
+        ],
         "session_id": "move-2",
         "date": "2026-10-20",
         "title": "A move",
@@ -151,10 +301,8 @@ async def test_remember_forwards_public_arguments_and_serializes(configured, fac
     data = result.structured_content
     assert data["status"] == "remembered"
     assert data["session_id"] == "move-2"
-    assert data["facts"][0]["content"] == fact.content
-    assert data["facts"][0]["sources"] == [dict(fact.sources[0])]
-    assert data["facts"][0]["topics"] == ["places"]
-    assert "metadata" not in data["facts"][0]
+    assert data["screened"] == {"values": 0, "private_sentences": 0}
+    assert "facts" not in data
     assert json.loads(result.content[0].text) == data
 
 
@@ -170,7 +318,7 @@ async def test_remember_returns_the_generated_session_id_even_without_facts(
         assert not result.is_error
         session_id = result.structured_content["session_id"]
         assert isinstance(session_id, str) and session_id
-        assert result.structured_content["facts"] == []
+        assert result.structured_content["screened"] == {"values": 0, "private_sentences": 0}
         retry = await client.call_tool(
             "kite_remember", {"messages": messages, "session_id": session_id}
         )
@@ -276,6 +424,374 @@ async def test_invalid_remember_arguments_never_reach_memory(configured, argumen
         result = await client.call_tool("kite_remember", arguments)
     assert result.is_error
     assert result.content[0].text
+    memory.remember.assert_not_called()
+
+
+@pytest.fixture
+def extraction_provider(monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "test-value")
+    provider = Mock(return_value={"facts": [], "proposals": []})
+    monkeypatch.setattr("memoket_kite.pipeline.extract.llm_json", provider)
+    return provider
+
+
+async def test_remember_screens_before_extraction_and_persistence(
+    memory_path, extraction_provider, caplog
+):
+    secret = generated_key("github", "mcp-screen#0")
+    card = "4539 1488 0343 6467"
+    health = "My dentist knows CanaryFern."
+    family = "My daughter visits CanaryLily!"
+    arguments = {
+        "session_id": "blue",
+        "messages": [
+            {"role": "Alice", "content": f"Rotate {secret}. {health} Ship today."},
+            {"role": "Bob", "content": f"Use {card}; {family} All set."},
+        ],
+    }
+    async with Client(create_server(memory_path), raise_exceptions=True) as client:
+        result = await client.call_tool("kite_remember", arguments)
+    assert not result.is_error, result.content
+    assert result.structured_content == {
+        "status": "remembered",
+        "session_id": "blue",
+        "screened": {"values": 2, "private_sentences": 2},
+    }
+    extraction_provider.assert_called_once()
+    prompt = extraction_provider.call_args.args[0]
+    xml = memory_path.read_text(encoding="utf-8")
+    for line, text in [
+        ("blueL1|Alice||", "Rotate [secret]. [held: health]. Ship today."),
+        ("blueL2|Bob||", "Use [card number]; [held: family]! All set."),
+    ]:
+        assert line + text in prompt
+        assert text in xml
+    for canary in (secret, card, "CanaryFern", "CanaryLily"):
+        assert canary not in prompt + xml + result.model_dump_json() + caplog.text
+    assert read_private(memory_path) == [
+        PrivateSentence("blue", "blueL1", ("health",), health, "[held: health]"),
+        PrivateSentence("blue", "blueL2", ("family",), family, "[held: family]"),
+    ]
+    for path in sidecar_folder(memory_path).iterdir():
+        if path.is_file():
+            assert secret.encode() not in path.read_bytes()
+            assert card.encode() not in path.read_bytes()
+
+
+async def test_remember_screens_metadata_and_secrets_inside_held_text(
+    memory_path, extraction_provider
+):
+    key = generated_key("github", "mixed")
+    arguments = {
+        "messages": [{"role": key, "content": f"My son's doctor sent {key}."}],
+        "session_id": key,
+        "title": f"Rotate {key}. My dentist knows PeachCanary.",
+    }
+    async with Client(create_server(memory_path), raise_exceptions=True) as client:
+        result = await client.call_tool("kite_remember", arguments)
+    assert not result.is_error, result.content
+    session = result.structured_content["session_id"]
+    assert session.startswith("session-")
+    assert result.structured_content["screened"] == {"values": 4, "private_sentences": 2}
+    prompt = extraction_provider.call_args.args[0]
+    assert f"{session}L1|[secret]||[held: family, health]." in prompt
+    visible = prompt + memory_path.read_text(encoding="utf-8") + result.model_dump_json()
+    assert key.lower() not in visible.lower() and "PeachCanary" not in visible
+    assert read_private(memory_path) == [
+        PrivateSentence(
+            session,
+            f"{session}L1",
+            ("family", "health"),
+            "My son's doctor sent [secret].",
+            "[held: family, health]",
+        ),
+        PrivateSentence(
+            session, "title", ("health",), "My dentist knows PeachCanary.", "[held: health]"
+        ),
+    ]
+    assert key.encode() not in (sidecar_folder(memory_path) / "private.sqlite3").read_bytes()
+
+
+@pytest.mark.parametrize("failure", ["provider", "codebook", "duplicate", "date"])
+async def test_failed_remember_discards_only_its_private_rows(
+    memory_path, extraction_provider, monkeypatch, failure
+):
+    args = {"session_id": "saved", "messages": [{"role": "Alice", "content": "My son called."}]}
+    async with Client(create_server(memory_path), raise_exceptions=True) as client:
+        assert not (await client.call_tool("kite_remember", args)).is_error
+        before = memory_path.read_bytes()
+        kept = read_private(memory_path)
+        assert len(kept) == 1
+        if failure != "duplicate":
+            args["session_id"] = "retry"
+        args["title"] = "My dentist called."
+        if failure == "provider":
+            extraction_provider.side_effect = ProviderError("offline")
+        elif failure == "codebook":
+            monkeypatch.setattr(
+                "memoket_kite.storage.replace_durably", Mock(side_effect=OSError("disk full"))
+            )
+        elif failure == "date":
+            args["date"] = "2026-02-31"
+        for _ in range(3):
+            retry = await client.call_tool("kite_remember", args)
+            assert retry.is_error
+            assert memory_path.read_bytes() == before
+            assert read_private(memory_path) == kept
+    assert extraction_provider.call_count == (4 if failure in {"provider", "codebook"} else 1)
+
+
+async def test_concurrent_remember_preserves_the_winning_batch(memory_path, extraction_provider):
+    first = {"session_id": "race", "messages": [{"role": "Alice", "content": "My son called."}]}
+    second = {**first, "messages": [{"role": "Bob", "content": "My dentist called."}]}
+    barrier = Barrier(2, timeout=5)
+
+    def extract(*args, **kwargs):
+        barrier.wait()
+        return extraction_provider.return_value
+
+    extraction_provider.side_effect = extract
+    async with (
+        Client(create_server(memory_path), raise_exceptions=True) as a,
+        Client(create_server(memory_path), raise_exceptions=True) as b,
+    ):
+        left, right = await asyncio.gather(
+            a.call_tool("kite_remember", first), b.call_tool("kite_remember", second)
+        )
+    assert left.is_error != right.is_error
+    winner = second if left.is_error else first
+    assert [row.original for row in read_private(memory_path)] == [winner["messages"][0]["content"]]
+
+
+@pytest.mark.parametrize("error", [ProviderError, StorageError])
+async def test_remember_keeps_screened_details_out_of_errors(
+    memory_path, extraction_provider, caplog, error
+):
+    extraction_provider.side_effect = error("failure: CanaryViolet")
+    args = {
+        "session_id": "retry",
+        "messages": [{"role": "Alice", "content": "My doctor saw CanaryViolet. " * 100}],
+    }
+    async with Client(create_server(memory_path), raise_exceptions=True) as client:
+        failed = await client.call_tool("kite_remember", args)
+    assert failed.is_error
+    assert "CanaryViolet" not in failed.model_dump_json() + caplog.text + str(
+        extraction_provider.call_args
+    )
+    assert not read_private(memory_path)
+    assert b"CanaryViolet" not in (sidecar_folder(memory_path) / "private.sqlite3").read_bytes()
+
+
+async def test_remember_distinguishes_literal_markers_in_recalled_sources(
+    memory_path, extraction_provider, monkeypatch, caplog
+):
+    from memoket_kite.pipeline import answer as reader
+    from memoket_kite.pipeline import compile_plan as compiler
+
+    literal = "Use [held: health], [secret] and [KITE: secret] in Berlin."
+    key = generated_key("github", "collision")
+    text = f"{literal} Rotate {key}. My doctor knows CanaryIris."
+    args = {"session_id": "visit", "messages": [{"role": "Alice", "content": text}]}
+    extraction_provider.return_value = {
+        "facts": [{"content": "Alice lives in Berlin.", "topics": ["places"], "src": ["visitL1"]}]
+    }
+    plan = {"queries": [{"select": "facts", "where": {"topics": [{"code": "places"}]}}]}
+    monkeypatch.setattr(compiler, "llm_json", Mock(return_value=plan))
+    answer = Mock(return_value={"answer": "Berlin.", "evidence": ["visitL1"]})
+    monkeypatch.setattr(reader, "llm_json", answer)
+    async with Client(create_server(memory_path), raise_exceptions=True) as client:
+        result = await client.call_tool("kite_remember", args)
+        assert not result.is_error, result.content
+        recalled = await client.call_tool("kite_recall", {"query": QUESTION})
+        answered = await client.call_tool("kite_answer", {"question": QUESTION})
+    assert result.structured_content["screened"] == {"values": 1, "private_sentences": 1}
+    source = recalled.structured_content["facts"][0]["sources"][0]["content"]
+    assert source == answered.structured_content["evidence"][0]["sources"][0]["content"]
+    assert source in extraction_provider.call_args.args[0]
+    visible = (
+        str(extraction_provider.call_args)
+        + caplog.text
+        + str(answer.call_args)
+        + memory_path.read_text(encoding="utf-8")
+    )
+    for response in (result, recalled, answered):
+        visible += response.model_dump_json()
+    assert key not in visible and "CanaryIris" not in visible
+    (row,) = read_private(memory_path)
+    assert row.placeholder == "[KITE 2: held: health]"
+    assert source == f"{literal} Rotate [KITE 2: secret]. {row.placeholder}."
+
+
+async def test_private_write_failure_stops_remember(memory_path, extraction_provider, caplog):
+    before = memory_path.read_bytes()
+    folder = sidecar_folder(memory_path)
+    folder.mkdir(exist_ok=True)
+    (folder / "private.sqlite3").mkdir()
+    arguments = {"messages": [{"role": "Alice", "content": "My doctor called CanaryLilac."}]}
+    async with Client(create_server(memory_path), raise_exceptions=True) as client:
+        result = await client.call_tool("kite_remember", arguments)
+    assert result.is_error
+    assert "Could not save private sentences" in result.content[0].text
+    assert "CanaryLilac" not in result.model_dump_json() + caplog.text
+    extraction_provider.assert_not_called()
+    assert memory_path.read_bytes() == before
+
+
+async def _screened_prompt(memory_path, provider, messages, canaries, **options):
+    arguments = {"session_id": "sample", "messages": messages, **options}
+    async with Client(create_server(memory_path), raise_exceptions=True) as client:
+        result = await client.call_tool("kite_remember", arguments)
+    assert not result.is_error, result.content
+    provider.assert_called_once()
+    exposed = (
+        str(provider.call_args) + memory_path.read_text(encoding="utf-8") + result.model_dump_json()
+    ).casefold()
+    for canary in canaries:
+        assert canary.casefold() not in exposed
+    return provider.call_args.args[0]
+
+
+async def test_remember_masks_each_secret_and_value_kind(memory_path, extraction_provider):
+    values = [
+        ("token=" if kind == "generic" else "", generated_key(kind, "canary"), "secret")
+        for kind in KEY_FORMATS
+    ] + [
+        ("", "https://hooks.slack.com/services/" + generated_key("generic", "webhook"), "secret"),
+        ("2FA seed: ", "JBSWY3DPEHPK3PXP", "secret"),
+        ("The password is ", "BlueCanary58", "password"),
+        ("暗証番号 ", "4831", "PIN"),
+        ("OTP: ", "482913", "PIN"),
+        ("CVV ", "729", "card security code"),
+        ("security answer: ", "RedCanary", "security answer"),
+        ("private key: ", "bcd123ff" * 8, "private key"),
+        (
+            "",
+            "legal winner thank year wave sausage worth useful legal winner thank yellow",
+            "seed phrase",
+        ),
+        ("", "4539 1488 0343 6467", "card number"),
+        ("", "4111111111111111", "card number"),
+        ("", "GB82 WEST 1234 5698 7654 32", "IBAN"),
+        ("", "021000021", "routing number"),
+        ("", "11010519491231002X", "resident ID"),
+    ]
+    messages = [{"role": "Alice", "content": prefix + value} for prefix, value, _ in values]
+    prompt = await _screened_prompt(
+        memory_path, extraction_provider, messages, [v for _, v, _ in values]
+    )
+    for line, (prefix, _, kind) in enumerate(values, 1):
+        assert f"sampleL{line}|Alice||{prefix}[{kind}]" in prompt
+    assert not read_private(memory_path)
+
+
+async def test_remember_holds_each_ask_class_and_screens_metadata(memory_path, extraction_provider):
+    held = [
+        ("health", "请联系我的医生SunCanary。"),
+        ("family", "My daughter is DawnCanary."),
+        ("legal", "My lawyer is RoseCanary."),
+        ("identity", "My passport is CoalCanary."),
+        ("money", "My invoice is MintCanary."),
+        ("salary", "My salary is OakCanary."),
+        ("personal", "I plan to resign at PineCanary"),
+        ("health", "今夜は病院でSeaCanaryに会う。"),
+        ("family, health", "My sister会见了医生FirCanary。"),
+    ]
+    messages = [{"role": "Alice", "content": text} for _, text in held]
+    messages.append({"role": "My sister AshCanary", "content": "Ship today."})
+    prompt = await _screened_prompt(
+        memory_path, extraction_provider, messages, ["Canary"], title="My doctor ElmCanary"
+    )
+    for line, (classes, _) in enumerate(held, 1):
+        assert f"sampleL{line}|Alice||[held: {classes}]" in prompt
+    assert "|[held: family]||Ship today." in prompt
+    assert [row.original for row in read_private(memory_path)] == [
+        *(text for _, text in held),
+        "My sister AshCanary",
+        "My doctor ElmCanary",
+    ]
+
+
+@pytest.mark.parametrize(
+    "text,canary",
+    [
+        ("The password is\nBlueCanary58.", "BlueCanary58"),
+        ("token=\nBlueCanary58", "BlueCanary58"),
+        ("My doctor requested \n  LakeCanary.", "LakeCanary"),
+        ("My doc\ntor requested LakeCanary.", "LakeCanary"),
+        ("我的医\n生叫LakeCanary。", "LakeCanary"),
+        ("My doctor requested\nLakeCanary.", "LakeCanary"),
+        ("MossCanary\nreceived my prescription.", "MossCanary"),
+        ("My blood\r\ntest showed RiverCanary.", "RiverCanary"),
+        ("Call Dr. StoneCanary tomorrow.", "StoneCanary"),
+        ("My doctor prescribed 1.5 mg of ReedCanary.", "ReedCanary"),
+        ("UPI ID lakecanary@okhdfcbank", "lakecanary"),
+        ("UPI ID sample.lakecanary@okhdfcbank", "lakecanary"),
+        ("My Barclays account is 20-32-53 43771899", "43771899"),
+        ("微信账号 wxid_BlueCanary8", "BlueCanary8"),
+        ("カード下4桁 0576", "0576"),
+        ("口座番号 7654321", "7654321"),
+        ("パスポート番号 AB1234567", "AB1234567"),
+        ("年収 388万円", "388万円"),
+        ("My PAN is ACPPM1234Z", "ACPPM1234Z"),
+        ("My Number 123456789018", "123456789018"),
+    ],
+)
+async def test_remember_screens_wrapped_sentences_and_labeled_values(
+    memory_path, extraction_provider, text, canary
+):
+    messages = [{"role": "Alice", "content": text}]
+    await _screened_prompt(memory_path, extraction_provider, messages, [canary])
+
+
+async def test_remember_holds_long_and_repeated_clauses(memory_path, extraction_provider):
+    long = "All set, " * 4000 + "my dentist is BlueCanary, " + "ready, " * 500 + "go."
+    repeated = "My sister visits RedCanary."
+    messages = [{"role": "Alice", "content": f"{long} {repeated} {repeated} Ship today."}]
+    prompt = await _screened_prompt(memory_path, extraction_provider, messages, ["Canary"])
+    assert "[held: health]. [held: family]. [held: family]. Ship today." in prompt
+    assert [row.original for row in read_private(memory_path)] == [long, repeated, repeated]
+
+
+async def test_remember_drops_never_class_even_inside_held_text(
+    kite_home, memory_path, extraction_provider
+):
+    kite_home.mkdir()
+    policy = {"classes": {"excluded": {"tier": "never", "words": ["violetsun"]}}}
+    (kite_home / "policy.json").write_text(json.dumps(policy), encoding="utf-8")
+    messages = [{"role": "Alice", "content": "My doctor knows violetsun PaleCanary."}]
+    prompt = await _screened_prompt(memory_path, extraction_provider, messages, ["PaleCanary"])
+    assert "||[removed]." in prompt
+    assert not read_private(memory_path)
+
+
+@pytest.mark.parametrize("invalid", ["invalid", '{"classes":{"health":{"tier":"share"}}}'])
+async def test_remember_reloads_personal_policy_before_each_write(
+    kite_home, memory_path, extraction_provider, invalid
+):
+    kite_home.mkdir()
+    path = kite_home / "policy.json"
+    path.write_text(invalid, encoding="utf-8")
+    text = "My doctor called CanaryReed."
+    args = {"messages": [{"role": "Alice", "content": text}]}
+    async with Client(create_server(memory_path), raise_exceptions=True) as client:
+        first = await client.call_tool("kite_remember", args)
+        assert not first.is_error and "CanaryReed" not in str(extraction_provider.call_args)
+        path.write_text('{"classes":{"health":{"tier":"open"}}}', encoding="utf-8")
+        shared = await client.call_tool("kite_remember", args)
+    assert not shared.is_error
+    assert text in extraction_provider.call_args.args[0]
+    assert shared.structured_content["screened"] == {"values": 0, "private_sentences": 0}
+    assert len(read_private(memory_path)) == 1
+
+
+async def test_invalid_remember_arguments_do_not_echo_input(configured, caplog):
+    server, memory = configured
+    async with Client(server, raise_exceptions=True) as client:
+        result = await client.call_tool(
+            "kite_remember", {"messages": [{"content": "My doctor knows CanaryRose."}]}
+        )
+    assert result.is_error
+    assert "CanaryRose" not in result.model_dump_json() + caplog.text
     memory.remember.assert_not_called()
 
 
@@ -449,13 +965,14 @@ assert dict(os.environ) == before
 
 @pytest.mark.parametrize("read_only", [False, True])
 async def test_stdio_client_connects_and_lists_tools_without_provider(
-    memory_path, monkeypatch, read_only
+    memory_path, monkeypatch, read_only, kite_home
 ):
     # This subprocess never performs an LLM operation; the actual pipe transport
     # and CLI must initialize successfully with no provider configuration.
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     params = StdioServerParameters(
         command=sys.executable,
+        env={"KITE_HOME": str(kite_home), "PYTHONPATH": str(ROOT / "src")},
         args=[
             "-m",
             "memoket_kite.mcp.server",

@@ -24,7 +24,12 @@ from memoket_kite.agent.storage.notes.records import (
     Tombstone,
     note_problem,
 )
-from memoket_kite.agent.storage.notes.revisions import decode_sources, validate_links, validate_note
+from memoket_kite.agent.storage.notes.revisions import (
+    decode_sources,
+    migrated_ids,
+    validate_links,
+    validate_note,
+)
 from memoket_kite.core.algebra import Store
 from memoket_kite.errors import StorageError
 from memoket_kite.storage import GOVERNED
@@ -141,6 +146,13 @@ def parse_memory(data: bytes, path: Path) -> ET.Element:
     problem = _structure_problem(root)
     if problem is not None:
         raise DamagedMemory(f"the shared memory file {path} {problem}")
+    items = [*root.iter("fact"), *root.iterfind("forgotten/gone")]
+    renamed = migrated_ids(item.get("id", "") for item in items)
+    if renamed:
+        for item in items:
+            for field in ("id", "superseded-by"):
+                if (old := item.get(field)) in renamed:
+                    item.set(field, renamed[old])
     return root
 
 

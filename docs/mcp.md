@@ -39,10 +39,33 @@ require a readable, valid XML file. The default read-write mode also requires
 write access to the file and its parent directory, which holds the
 `.kite` folder with the writer lock and staged updates.
 
-It also refuses the shared agent memory, a file whose root carries
-`governed="kite-policy/0.1"`, because it would hand out those notes without
-applying their policy. That memory is served by `kite mcp`; see
-[Shared agent memory](agent-memory.md).
+For [shared agent memory](agent-memory.md), use `kite mcp --agent NAME`.
+Agents read attached memory through this server under the same policy
+as agent notes.
+`kite-mcp` refuses the configured agent memory location, SQLite files,
+XML with a `governed` root attribute and files attached to agent memory.
+These checks apply in read-only mode too.
+
+At startup, during `--check` and before every tool call, `kite-mcp` checks
+`$KITE_HOME/attached.json` and the file's `<file>.kite/attached` marker.
+An `attachment-<id>` marker also blocks access during a pending change. The
+sidecar's `attachment.lock`, when present, serializes these marker checks
+and updates. When a registry or pending attachment change exists, readers take
+`$KITE_HOME/attached.json.lock`. Both modes need write access to
+`KITE_HOME` for this lock. An existing marker lock normally requires
+write access. On Windows, a read-only marker lock needs only read access
+and permission to manage its access control list. KITE sets the home
+directory to private permissions. If the registry cannot be locked or
+read, the server refuses all files. Use the same `KITE_HOME` for both
+servers. To detach a file, run `kite memory detach NAME` with the home
+used to attach it.
+If the registry is gone, delete the marker only after confirming the file
+is no longer attached in any home.
+
+The Python `Memory` API is for your own code. It can read and write an
+attached XML file directly, without checking the registry or applying the
+agent memory policy. Calling `Memory.remember` directly sends the dialogue
+to the model provider as given, without the screening described below.
 
 Start directly with:
 
@@ -90,6 +113,7 @@ kite-mcp --memory ./artifacts/claude-memory.xml --read-only --check
 
 In read-only mode, `tools/list` shows `kite_recall` and `kite_answer`. Both
 use the configured LLM provider and need only read access to the XML file.
+The separate write requirement for the registry lock still applies.
 The default mode also registers `kite_remember`. The offline `--check` reports
 the mode, the selected models, whether the provider key is present and whether
 the installed MCP SDK is a supported version. It judges the SDK by its version
@@ -104,6 +128,51 @@ To register this mode in Claude Code:
 claude mcp add --transport stdio --scope local kite-readonly \
   -- "$PWD/.venv/bin/kite-mcp" --memory "$PWD/artifacts/claude-memory.xml" --read-only
 ```
+
+## Privacy before extraction
+
+`kite_remember` screens the message text, speaker names and title locally
+before extraction. The screen is heuristic. It reduces what reaches the
+model provider and the XML file, but it can miss sensitive material. It
+does not screen recall queries, answer questions or existing XML.
+
+KITE replaces recognized values with placeholders such as `[secret]`,
+`[card number]`, `[IBAN]` and `[private key]`. It then checks each sentence
+or clause against the classes in `$KITE_HOME/policy.json`, using the
+default policy if the file is missing or invalid. The provider and the
+XML file get a placeholder such as `[held: health]` or `[held: family, health]`
+for text at the `ask` tier. For example, setting the `health` class to
+`{"tier":"open"}` allows health sentences through unless another class
+holds them. KITE discards recognized secrets. A clause that matches a
+`never` class by its wording becomes `[removed]` and has no private row.
+
+KITE checks for sentences that wrap across lines, so a private passage
+can include nearby public text. If the dialogue already contains a
+placeholder such as `[secret]`, KITE adds a prefix to its own placeholders,
+for example `[KITE: secret]` and `[KITE: held: health]`. It uses a numbered
+prefix such as `KITE 2` if needed. Recall and answer show the screened
+source lines.
+
+KITE saves held sentences locally in `<file>.kite/private.sqlite3`, with
+recognized values replaced. File permissions restrict access to your
+account. Programs running as you can read the file. No MCP tool or
+attached memory view reads these sentences. To list them by session and
+line, run `kite memory private PATH` with the XML path. This person-only
+command requires terminal input and output. It prints `no private sentences`
+for a missing or empty store and reports an error if it cannot read the store.
+
+```bash
+kite memory private ./artifacts/claude-memory.xml
+```
+
+If the private write fails, KITE stops before calling the provider or
+changing the XML. If extraction or the XML write fails, KITE removes only
+that call's rows. The two files have separate transactions. A process crash
+or a failure during cleanup can leave private rows on disk.
+
+To erase the local sentences, stop the server and remove
+`<file>.kite/private.sqlite3` and any `-journal`, `-wal` and `-shm` files
+for it.
 
 ## Two conversations: Tokyo, then Berlin
 
@@ -182,16 +251,22 @@ After move-2: answer = Berlin; citation = move-2L1; source date = 2026-10-20
 
 | Tool | Required arguments | Optional arguments | Structured result |
 |---|---|---|---|
-| `kite_remember` | `messages`: nonempty array of `{role: string, content: string}` | `session_id`, `date`, `title`: string or null | `status`, `session_id`, `facts` |
+| `kite_remember` | `messages`: nonempty array of `{role: string, content: string}` | `session_id`, `date`, `title`: string or null | `status`, `session_id`, `screened` |
 | `kite_recall` | `query`: nonblank string | `limit`: positive integer, default 10 | `query`, `facts` |
 | `kite_answer` | `question`: nonblank string | `limit`: positive integer, default 10 | `answer`, `citations`, `evidence` |
 
 Roles are nonblank speaker names, not a fixed chat-role enum. Content must be
 nonblank. A supplied session ID must start with a letter or digit and contain
 only letters, digits, dots, underscores, or hyphens. Dates are valid ISO dates
-(`YYYY-MM-DD`). An omitted date uses the current date. The response includes the
-supplied or generated `session_id`, even when extraction returns no facts. Reuse
-that ID on a retry so KITE can detect an already stored session.
+(`YYYY-MM-DD`). An omitted date uses the current date. KITE generates a
+session ID if you omit it or the screen flags it as sensitive. Reuse the
+returned `session_id` on a retry so KITE can detect an already stored session.
+The `screened` field reports counts only. For example, a write that screened
+one value and two private sentences returns a result like this.
+
+```json
+{"status":"remembered","session_id":"team-1","screened":{"values":1,"private_sentences":2}}
+```
 
 Each fact has `id`, `content`, `kind`, `subject`, `topics`, `entities`,
 `event_time`, `source_time`, `confidence`, and `sources`. Both recall's `facts`

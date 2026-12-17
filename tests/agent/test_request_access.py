@@ -13,7 +13,7 @@ from memoket_kite.agent.mcp import create_server
 from memoket_kite.agent.notes import MAX_IDS
 from memoket_kite.agent.storage import receipt_log, receipts
 
-from .helpers import answer_with, fail_grant_save, read_receipts, remember_id
+from .helpers import answer_with, fail_grant_save, read_receipts, remember_id, write_book
 from .helpers import anyio_backend as anyio_backend
 from .helpers import backend as backend
 
@@ -87,10 +87,11 @@ async def test_approval_releases_one_batch_and_records_its_scope(open_as, home, 
     )
     assert "agent's words" in question.message and REASON in question.message
     assert question.message.isprintable()
-    assert "all held notes in these classes in this project" in question.message
+    scope = "all held notes requiring approval only for health, salary"
+    assert "by user in demo" in question.message and scope in question.message
     assert _options(question) == {
-        "once": "Allow for this session",
-        "always": "Allow codex to read health, salary notes in demo for six months",
+        "once": f"Allow for this session ({scope})",
+        "always": f"Allow codex to read {scope} in demo for six months",
         "no": "Don't allow",
     }
     assert result["granted"]
@@ -148,7 +149,7 @@ async def test_read_only_never_offers_or_accepts_always(open_as, home, answer):
         result = await _request(client, ids)
     (question,) = questions
     assert _options(question) == {
-        "once": "Allow for this session",
+        "once": "Allow for this session (all held notes requiring approval only for health)",
         "no": "Don't allow",
     }
     assert not grants.load(home)
@@ -217,8 +218,9 @@ async def test_no_elicitation_returns_a_terminal_command_for_all_classes(open_as
     )
     assert result == {
         "granted": False,
-        "how": "This client cannot ask the person. The person can allow it from a terminal: "
-        + command,
+        "how": "This client cannot ask the person. The requested held notes are by cursor. "
+        "The request covers all held notes requiring approval only for health, salary. "
+        "The person can allow it from a terminal: " + command,
     }
     (record,) = _records(reader)
     assert record["op"] == "request_access" and record["refused"] == 2 and not record["notes"]
@@ -393,7 +395,7 @@ async def test_a_direct_call_without_a_client_cannot_prompt(open_as):
     assert "kite grants add" in reply.content[0].text and VISIT not in reply.content[0].text
 
 
-async def test_one_approval_releases_the_entire_batch_of_large_notes(open_as):
+async def test_one_approval_budgets_large_notes_and_receipts_only_disclosures(open_as):
     texts = [f"My dentist booked visit {n}. " + "灯" * 1900 for n in range(4)]
     ids = _ids(open_as("cursor"), *texts)
     reader = open_as()
@@ -401,8 +403,10 @@ async def test_one_approval_releases_the_entire_batch_of_large_notes(open_as):
     async with _client(reader, questions, "once") as client:
         result = await _request(client, ids)
     assert len(questions) == 1
-    assert [n["text"] for n in result["notes"]] == texts
-    assert [n["id"] for n in _records(reader)[0]["notes"]] == ids
+    assert len(json.dumps(result, ensure_ascii=False, separators=(",", ":")).encode()) <= 16384
+    assert result["omitted"] == 2
+    assert [n["text"] for n in result["notes"]] == texts[:2]
+    assert [n["id"] for n in _records(reader)[0]["notes"]] == ids[:2]
 
 
 @pytest.mark.parametrize("mode", ["auto", "legacy"])
@@ -758,7 +762,7 @@ async def test_a_classless_refusal_only_matches_the_same_note(open_as, write_pol
         assert await _request(client, [second]) == {"granted": False}
     assert len(questions) == 2
     for q in questions:
-        assert "(unclassified notes)" in q.message and "only the requested notes" in q.message
+        assert "(unclassified notes)" in q.message and "only the requested held notes" in q.message
         assert _options(q) == {"once": "Allow for this session", "no": "Don't allow"}
 
 
@@ -834,13 +838,30 @@ async def test_mixed_hold_includes_all_classes_but_only_approves_the_revision(
                 "1 note",
                 "health",
                 "demo",
-                "only the requested notes",
+                "only the requested held notes",
             )
         )
         assert not any(text in question.message for text in (VISIT, "file:calendar"))
         assert set(_options(question)) == {"once", "no"}
         assert len((await _call(client, "history", note_id=key))["notes"][0]["sources"]) == 2
         assert (await _call(client, "history", note_id=solo))["notes"][0]["held"] == "ask"
+
+
+@pytest.mark.parametrize("attached", [False, True])
+async def test_mixed_session_choice_names_both_scopes(
+    open_as, owner, mixed_hold, tmp_path, attached
+):
+    if attached:
+        book = write_book(tmp_path / "team.xml", '<fact id="a">Team calendar.</fact>')
+        owner.attach(book, None, lambda _: None)
+    questions = []
+    async with _client(open_as(), questions, "once") as client:
+        assert (await _request(client, list(mixed_hold)))["granted"]
+    (question,) = questions
+    choice = _options(question)["once"]
+    assert "health" in choice and "only the requested" in choice
+    assert "held notes" in choice
+    assert "always" not in _options(question)
 
 
 @pytest.mark.parametrize("first", [0, 1])
@@ -872,3 +893,42 @@ async def test_ambiguous_reply_cannot_release_any_requested_note(open_as, home):
         assert VISIT not in result.model_dump_json() and PAY not in result.model_dump_json()
         assert all(row["held"] == "ask" for row in (await _call(client, "overview"))["notes"])
     assert not grants.load(home)
+
+
+@pytest.mark.parametrize("choice", ["once", "always", "no"])
+@pytest.mark.parametrize("stored_only", [True, False])
+async def test_class_question_covers_attached_notes(open_as, owner, tmp_path, choice, stored_only):
+    path = write_book(
+        tmp_path / "pathcanary.xml", '<fact id="1">My dentist booked factcanary.</fact>'
+    )
+    owner.attach(path, "meetings", lambda _: None)
+    note = remember_id(owner, VISIT)
+    reader = open_as()
+    read_only = reader.recall("meetings")["notes"][0]["id"]
+    ids = [note] if stored_only else [note, read_only]
+    questions = []
+    writers = "user" if stored_only else "user, meetings"
+    fallback = await create_server(reader).call_tool(
+        "request_access", {"ids": ids, "reason": REASON}
+    )
+    how = json.loads(fallback.content[0].text)["how"]
+    assert f"held notes are by {writers}." in how and "health" in how
+    async with _client(reader, questions, choice) as client:
+        result = await _request(client, ids)
+        assert result["granted"] == (choice != "no")
+        (row,) = (await _call(client, "history", note_id=read_only))["notes"]
+        if choice == "no":
+            assert row["held"] == "ask"
+            assert not (await _request(client, [read_only]))["granted"]
+        else:
+            assert row["rule"] == ("kite.read.once" if choice == "once" else "kite.read.granted")
+        (question,) = questions
+        assert "held notes" in question.message and f"by {writers} in demo" in question.message
+        for option in ("once", "always"):
+            assert (
+                "held notes" in _options(question)[option]
+                and "health" in _options(question)[option]
+            )
+        assert "factcanary" not in question.model_dump_json()
+    (row,) = open_as().history(read_only)["notes"]
+    assert (row["action"] == "share") == (choice == "always")

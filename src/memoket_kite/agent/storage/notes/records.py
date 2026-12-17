@@ -10,6 +10,8 @@ from memoket_kite.governance._jstext import utf16_length
 from memoket_kite.governance.recognize import NOTE_FIELD_LIMIT
 
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+ATTACHED_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,23}")
+ATTACHED_ID = re.compile(rf"{ATTACHED_NAME.pattern}\.~[0-9a-f]{{16}}")
 SCOPES = ("project", "everywhere")
 KITE_KINDS = {
     "decision": "plan",
@@ -43,6 +45,8 @@ class Source:
 
 @dataclass(frozen=True)
 class Note:
+    id_pattern = NAME
+
     id: str
     kind: str
     text: str
@@ -120,9 +124,27 @@ def xml_text(text: str) -> str:
     return _NOT_XML.sub("", text.replace("\r\n", "\n").replace("\r", "\n"))
 
 
+def valid_attached_name(value: object) -> bool:
+    return (
+        isinstance(value, str)
+        and value not in ("notes", "user")
+        and ATTACHED_NAME.fullmatch(value) is not None
+    )
+
+
+def is_attached_id(note_id: str) -> bool:
+    """Every dotted reference belongs to the read-only namespace."""
+    return "." in note_id
+
+
+def valid_note_id(value: object) -> bool:
+    """Accept both stored note names and read-only ids from attached memory."""
+    return isinstance(value, str) and bool(NAME.fullmatch(value) or ATTACHED_ID.fullmatch(value))
+
+
 def note_problem(note: Note) -> str | None:
     """Describe invalid stored fields before bounded recognition can miss protected text."""
-    if not NAME.fullmatch(note.id) or not NAME.fullmatch(note.by):
+    if not note.id_pattern.fullmatch(note.id) or not NAME.fullmatch(note.by):
         return "an id or writer that is not a name"
     if note.kind not in KITE_KINDS:
         return f"the kind {note.kind!r}"

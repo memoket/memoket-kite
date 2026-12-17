@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from collections import Counter
 from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -20,6 +21,7 @@ from memoket_kite.agent.access.reader import (
     approval_digest,
     visible_fields,
 )
+from memoket_kite.agent.attached import AttachedNote, AttachedSources
 from memoket_kite.agent.hosts.project import Project, find_project, is_placeholder, launch_directory
 from memoket_kite.agent.notes import (
     DEFAULT_LIMIT,
@@ -44,7 +46,12 @@ from memoket_kite.agent.storage.accounts import index as access_index
 from memoket_kite.agent.storage.dates import utc_stamp, valid_day
 from memoket_kite.agent.storage.erasure.fingerprint import Fingerprint
 from memoket_kite.agent.storage.files import memory_location
-from memoket_kite.agent.storage.notes.records import NAME, Note, Snapshot
+from memoket_kite.agent.storage.notes.records import (
+    Note,
+    Snapshot,
+    is_attached_id,
+    valid_note_id,
+)
 from memoket_kite.agent.storage.notes.revisions import history_order, linked_notes
 from memoket_kite.agent.storage.receipts import Receipt
 from memoket_kite.agent.storage.store import MemoryFile
@@ -89,6 +96,7 @@ class AgentMemory:
         own = same_folder(located.parent, self.home / "memory")
         self._file = MemoryFile(located, own_folder=own, home=self.home)
         self._policies = PolicySource(self.home)
+        self._attached = AttachedSources(self.home, self.receipts_path)
         self._clock = clock
         # Caches are keyed by the whole note, so a note edited by hand is judged afresh.
         self._recognized: dict[Note, ReadGroups] = {}
@@ -136,6 +144,78 @@ class AgentMemory:
     def _require_person(self) -> None:
         if self.caller != PERSON or not self.interactive:
             raise NoteError("this command requires an interactive terminal")
+
+    @contextmanager
+    def _evict_changed_attachments_on_exit(self) -> Iterator[None]:
+        try:
+            yield
+        finally:
+            self._uncache(self._attached.changed_ids())
+
+    def list_attached(self) -> list[dict]:
+        """List local files for the person at the terminal."""
+        with self._evict_changed_attachments_on_exit():
+            return self._attached.listing()
+
+    def attach(self, path: str | Path, name: str | None, preview: Callable[[dict], None]) -> str:
+        self._require_person()
+        if self.project is None:
+            raise NoteError("run this in a project or give --project PATH")
+
+        def show(source: str, notes: tuple[AttachedNote, ...]) -> None:
+            preview(self._attachment_preview(source, notes))
+
+        with self._evict_changed_attachments_on_exit():
+            return self._attached.add(path, name, self.project, self._now(), show, self._record)
+
+    def detach(self, name: str) -> None:
+        self._require_person()
+        with self._evict_changed_attachments_on_exit():
+            self._attached.remove(name, self._record)
+
+    def _attachment_preview(self, name: str, notes: tuple[AttachedNote, ...]) -> dict:
+        """Count holds before grants and identify grants that can release them."""
+        assert self.project is not None
+        policy = self._policy()
+        live = grants.list_grants(self._file, self._clock(), strict=True)
+        recognized: dict[Note, ReadGroups] = {}
+
+        def decisions(caller: Caller, crossing: bool = False):
+            return Reader(
+                caller,
+                self.project,
+                False,
+                self._clock,
+                lambda _: (),
+                recognized,
+                policy,
+                Receipt("attach", caller.name, self._project_id, crossing=crossing),
+            ).decisions(notes)
+
+        rows = decisions(PERSON)
+        held = Counter(
+            label
+            for _, decision, labels in rows
+            if decision.action == "summary"
+            for label in labels
+        )
+        covered = []
+        for grant in live:
+            if grant.project in self.project.ids and any(
+                d.asked and d.decided_by and d.decided_by.issubset(grant.classes)
+                for crossing in (False, True)
+                for _, d, _ in decisions(Caller.agent(grant.agent), crossing)
+            ):
+                covered.append(grant)
+        return {
+            "name": name,
+            "notes": len(rows),
+            "shared": sum(d.action == "share" for _, d, _ in rows),
+            "held": dict(sorted(held.items())),
+            "summarized": sum(d.action == "summary" for _, d, _ in rows),
+            "withheld": sum(d.action == "withhold" for _, d, _ in rows),
+            "grants": covered,
+        }
 
     def add_secret(self, name: str, value: str, note: str, backend: keychain.Keychain) -> str:
         """Screen the public placeholder before putting the value in the system keychain."""
@@ -233,6 +313,10 @@ class AgentMemory:
         policy = self._policy()
         receipt = Receipt("remember", self.caller.name, self._project_id)
         batch = writes.Batch(self._reader(policy, receipt, once), notes, self.path, values, copies)
+        if not batch.checked:
+            result = batch.result([])
+            self._record(receipt)
+            return result
         at = self._now()
         with self._file.edit(policy=policy) as edit:
             candidates = list(self._candidates(self._fresh(edit.snapshot).notes, False))
@@ -240,6 +324,16 @@ class AgentMemory:
             self._drop(set(receipt.forgot) | set(receipt.withdrawn))
             secrets.commit_batch(self._account, edit, receipt, at, backend, before, batch.items)
         return result
+
+    def _attached_notes(self, crossing: bool) -> tuple[Note, ...]:
+        with self._evict_changed_attachments_on_exit():
+            return self._attached.notes(self.project, crossing)
+
+    def _view(self, crossing: bool) -> Iterator[Note]:
+        return self._candidates(self._attached_notes(crossing) + self._snapshot().notes, crossing)
+
+    def _lookup(self, key: str) -> Note | None:
+        return self._attached.note(key) if is_attached_id(key) else self._live.get(key)
 
     def recall(
         self,
@@ -260,7 +354,7 @@ class AgentMemory:
         policy = self._policy()
         receipt = Receipt("recall", self.caller.name, self._project_id, crossing=all_projects)
         reader = self._reader(policy, receipt, once)
-        decided = reader.current(self._candidates(self._snapshot().notes, receipt.crossing))
+        decided = reader.current(self._view(receipt.crossing))
         views = reader.visible(decided)
         # A class search must still find a released note whose text omits that label.
         labels = {
@@ -273,20 +367,30 @@ class AgentMemory:
             return self._bag(row)
 
         extra = {"expired": receipt.expired} if receipt.expired else {}
-        return self._publish(
-            recall.answer(self.project, receipt, recall.ranked(views, terms, bag)[:limit], extra)
-        )
+        ranked = recall.ranked(views, terms, bag)
+        held = sum(row.get("held") == "ask" for row in ranked)
+        if held:
+            extra["held_matches"] = held
+        payload, receipt = recall.answer(self.project, receipt, ranked[:limit], extra)
+        if held and payload.get("held", {}).get("count", 0) == held:
+            del payload["held_matches"]
+        return self._publish((payload, receipt))
 
     def history(
         self, note_id: str, *, all_projects: bool = False, once: SessionScopes | None = None
     ) -> dict[str, object]:
         """Read linked revisions under the current policy, including expired notes."""
-        if not isinstance(note_id, str) or not NAME.fullmatch(note_id):
+        if not valid_note_id(note_id):
             raise NoteError("give a valid note id")
         policy = self._policy()
         receipt = Receipt("history", self.caller.name, self._project_id, crossing=all_projects)
-        candidates = list(self._candidates(self._snapshot().notes, all_projects))
-        notes = linked_notes(candidates, {note_id})
+        if is_attached_id(note_id):
+            self._attached_notes(all_projects)
+            note = self._attached.note(note_id)
+            notes = list(self._candidates([note], all_projects)) if note else []
+        else:
+            candidates = list(self._candidates(self._snapshot().notes, all_projects))
+            notes = linked_notes(candidates, {note_id})
         reader = self._reader(policy, receipt, once)
         decided = reader.decisions(history_order(notes))
         views = reader.visible(decided)
@@ -312,7 +416,9 @@ class AgentMemory:
         receipt = Receipt("request_access", self.caller.name, self.project.id)
         reader = self._reader(self._policy(), receipt, once)
         self._snapshot()
-        candidates = [self._live[key] for key in wanted if key in self._live]
+        self._attached_notes(False)
+        revision = self._attached.revision(self.project)
+        candidates = [note for key in wanted if (note := self._lookup(key)) is not None]
         local = (n for n in self._candidates(candidates, False) if n.scope == "project")
         decided = reader.decisions(local)
         eligible = {
@@ -325,10 +431,11 @@ class AgentMemory:
             eligible=tuple(eligible),
             excluded=tuple(key for key in wanted if key not in reader.holds),
             classes=tuple(sorted(classes)),
-            classless=tuple(hold.digest for hold in eligible.values() if hold.specific),
+            specific_digests=tuple(hold.digest for hold in eligible.values() if hold.specific),
             class_scope=tuple(sorted(broad)),
             other_classes=tuple(sorted(recognized - classes)),
-            snapshot=approval_digest(self.caller, self.project, reader.holds),
+            writers=tuple(dict.fromkeys(note.by for note in candidates if note.id in eligible)),
+            snapshot=approval_digest(self.caller, self.project, reader.holds, revision),
             wanted=wanted,
             covered=tuple((key, *details) for key, details in reader.covered.items()),
         )
@@ -350,7 +457,7 @@ class AgentMemory:
         if request.excluded:
             extra["not_requestable"] = list(request.excluded)
         approval = bool(request.eligible) and (
-            answer == "once" or (answer == "always" and not request.classless)
+            answer == "once" or (answer == "always" and not request.specific_digests)
         )
         covered = answer == "covered" and bool(request.covered) and not request.eligible
         if (approval or covered) and self.project is not None:
@@ -364,8 +471,8 @@ class AgentMemory:
         return {"granted": False, **extra}
 
     def _describe_release(
-        self, request: AccessRequest, answer: str, receipt: Receipt
-    ) -> list[dict[str, Any]]:
+        self, request: AccessRequest, answer: str, receipt: Receipt, payload: dict[str, Any]
+    ) -> None:
         rows = []
         # Already covered notes retain their original permissions in a mixed request.
         allowed = {key: (rule, grant) for key, rule, grant in request.covered}
@@ -376,11 +483,15 @@ class AgentMemory:
         receipt.refused = len(request.excluded)
         for key in request.wanted:
             if key in allowed:
-                rule, grant = allowed[key]
-                receipt.decided(rule)
-                receipt.disclosed(key, "share", rule, grant)
-                rows.append(visible_fields(self._live[key], Decision("share", rule), frozenset()))
-        return rows
+                rule, _ = allowed[key]
+                note = self._lookup(key)
+                assert note is not None
+                rows.append(visible_fields(note, Decision("share", rule), frozenset()))
+        recall.budget(payload, "notes", rows)
+        for row in payload["notes"]:
+            rule, grant = allowed[row["id"]]
+            receipt.decided(rule)
+            receipt.disclosed(row["id"], "share", rule, grant)
 
     def _release(
         self,
@@ -391,10 +502,15 @@ class AgentMemory:
     ) -> dict[str, object]:
         assert self.project is not None
         agent = self.caller.name
-        rows = []
+        payload = {
+            "granted": True,
+            "project": {"name": self.project.name, "id": self.project.id},
+            "guidance": GUIDANCE,
+            **extra,
+        }
 
         def describe(receipt: Receipt) -> None:
-            rows.extend(self._describe_release(request, answer, receipt))
+            self._describe_release(request, answer, receipt, payload)
 
         if answer == "always":
             # Keep the pending marker until the disclosure receipt is durable.
@@ -426,14 +542,8 @@ class AgentMemory:
             if answer == "once" and once is not None:
                 if request.class_scope:
                     once.classes.add(frozenset(request.class_scope))
-                once.classless.update(request.classless)
-        return {
-            "granted": True,
-            "project": {"name": self.project.name, "id": self.project.id},
-            "notes": rows,
-            "guidance": GUIDANCE,
-            **extra,
-        }
+                once.specific_digests.update(request.specific_digests)
+        return payload
 
     def overview(self, *, once: SessionScopes | None = None) -> dict[str, object]:
         """Return visible totals and recent notes, or the error count if the policy is broken."""
@@ -451,14 +561,21 @@ class AgentMemory:
                 )
             )
         reader = self._reader(policy, receipt, once)
-        decided = reader.current(self._candidates(self._snapshot().notes, receipt.crossing))
+        decided = reader.current(self._view(receipt.crossing))
         views = reader.visible(decided)
-        newest = views[::-1][:DEFAULT_LIMIT]
-        due, likes = recall.due(decided, reader, self._clock(), self._print, *self._recalls()[1:])
+        newest = views[-DEFAULT_LIMIT:][::-1]
+        agent_notes = [entry for entry in decided if not isinstance(entry[0], AttachedNote)]
+        due, likes = recall.due(
+            agent_notes, reader, self._clock(), self._print, *self._usage_snapshot()
+        )
         totals = recall.totals(views)
         if receipt.expired:
             totals["expired"] = receipt.expired
-        extra = {"totals": totals, "policy": status}
+        extra = {
+            "totals": totals,
+            "policy": status,
+            "attached": self._attached.statuses(self.project),
+        }
         return self._publish(
             recall.answer(self.project, receipt, newest, extra, due[:REVIEW_SHOWN], len(due), likes)
         )
@@ -470,14 +587,16 @@ class AgentMemory:
         reader = self._reader(policy, receipt)
         decided = reader.current(self._candidates(self._snapshot().notes, receipt.crossing))
         reader.visible(decided)
-        due, likes = recall.due(decided, reader, self._clock(), self._print, *self._recalls()[1:])
+        due, likes = recall.due(
+            decided, reader, self._clock(), self._print, *self._usage_snapshot()
+        )
         recall.disclose(receipt, due, likes)
         self._record(receipt)
         here = {note.id for note in self._candidates([note for note, _, _ in decided], False)}
         return {
             "notes": due,
             "forgettable": [row["id"] for row in due if row["id"] in here],
-            "usage_since": self._recalls()[2],
+            "usage_since": self._usage_snapshot()[1],
             "guidance": GUIDANCE,
         }
 
@@ -544,24 +663,40 @@ class AgentMemory:
             raise NoteError("chain must be true or false")
         if reason not in FORGET_REASONS:
             raise NoteError(f"reason must be one of {', '.join(FORGET_REASONS)}")
-        at = self._now()
         receipt = Receipt("forget", self.caller.name, self._project_id)
-        policy, errors = self._policies.current()
-        with self._file.edit() as edit:
-            readable = None if errors else self._reader(policy, receipt)
-            candidates = list(self._candidates(self._fresh(edit.snapshot).notes, False))
-            targets = writes.removable(candidates, set(wanted), self.caller, readable, chain=chain)
-            reached = writes.remove(edit, list(targets.values()), self.caller, reason, at, receipt)
-            self._drop(reached)
-            self._account(receipt, at, changed=edit.commit())
+        read_only = [key for key in wanted if is_attached_id(key)]
+        receipt.refused = len(read_only)
+        writable = set(wanted).difference(read_only)
+        if writable:
+            at = self._now()
+            policy, errors = self._policies.current()
+            with self._file.edit() as edit:
+                readable = None if errors else self._reader(policy, receipt)
+                candidates = list(self._candidates(self._fresh(edit.snapshot).notes, False))
+                targets = writes.removable(candidates, writable, self.caller, readable, chain=chain)
+                reached = writes.remove(
+                    edit, list(targets.values()), self.caller, reason, at, receipt
+                )
+                self._drop(reached)
+                self._account(receipt, at, changed=edit.commit())
+        else:
+            reached = set()
+            self._record(receipt)
         result = {
             "forgot": receipt.forgot,
-            "not_found": [note_id for note_id in wanted if note_id not in reached],
-            "guidance": FORGET_REACH,
+            "not_found": [key for key in wanted if key in writable and key not in reached],
         }
+        guidance = [FORGET_REACH] if receipt.forgot else []
         if receipt.withdrawn:
             result["withdrawn"] = receipt.withdrawn
-            result["guidance"] = "Only your provenance was removed from withdrawn notes."
+            guidance.append("Only your provenance was removed from withdrawn notes.")
+        if read_only:
+            result["read_only"] = read_only
+            guidance.append(
+                "Notes from attached memory are read-only. The person can detach the memory with "
+                "kite memory detach NAME."
+            )
+        result["guidance"] = " ".join(guidance) or FORGET_REACH
         return result
 
     @property
@@ -635,6 +770,11 @@ class AgentMemory:
         for note_id in ids:
             self._live.pop(note_id, None)
         self._seen = None
+        self._uncache(ids)
+
+    def _uncache(self, ids: set[str]) -> None:
+        if not ids:
+            return
         for cache in (self._recognized, self._prints, self._keys):
             for note in [note for note in cache if note.id in ids]:
                 del cache[note]
@@ -673,7 +813,7 @@ class AgentMemory:
             self._prints[note] = made = recall.comparison_print(note.text)
         return made
 
-    def _recalls(self) -> tuple[object, dict[str, str], str | None]:
+    def _usage_snapshot(self) -> tuple[dict[str, str], str | None]:
         """Cache last reads and coverage until the receipt logs change."""
         stamp = receipt_log.stamp(self._file.sidecar.receipts)
         if stamp != self._usage[0]:
@@ -682,7 +822,7 @@ class AgentMemory:
             except StorageError:
                 records = []
             self._usage = (stamp, *receipts.usage(records))
-        return self._usage
+        return self._usage[1:]
 
     def _record(self, receipt: Receipt) -> None:
         """Record a read without taking the writer lock."""

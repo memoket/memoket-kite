@@ -114,7 +114,8 @@ def test_check_says_the_sdk_was_judged_by_version_while_startup_refuses_one_that
     (shadow / "mcp-2.3.0.dist-info" / "METADATA").write_text(
         "Metadata-Version: 2.1\nName: mcp\nVersion: 2.3.0\n", "utf-8"
     )
-    environment = {**os.environ, "PYTHONPATH": str(shadow)}
+    src = Path(__file__).resolve().parents[2] / "src"
+    environment = {**os.environ, "PYTHONPATH": os.pathsep.join([str(shadow), str(src)])}
 
     def kite_mcp(*arguments: str) -> subprocess.CompletedProcess[str]:
         command = [sys.executable, "-m", "memoket_kite.mcp.server", "--memory", str(memory_path)]
