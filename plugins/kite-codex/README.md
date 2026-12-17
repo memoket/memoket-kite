@@ -1,6 +1,14 @@
 # KITE for Codex
 
-KITE alerts you when Codex reads a high-risk memory or sends a memory it has read to another destination.
+With trusted hooks, Codex can show one line after a local `kite_memory` call.
+
+```text
+KITE: 3 notes read (Sprint goals, Standup time, Launch moved up). 2 held (1 Health, 1 Money).
+```
+
+The notice gives high-risk reads priority and shows up to three short titles from the returned text. Held notes contribute only counts and class names. A note with two classes counts once in the total and once under each class. The notice fits in 256 UTF-16 code units. It summarizes any remaining classes as `+N more classes`.
+
+A write or a query that returns no notes reports zero reads. A failed call gets a short failure notice without the tool's diagnostics.
 
 ## Install
 
@@ -17,7 +25,7 @@ See the [shared agent memory guide](../../docs/agent-memory.md) to set up the lo
 
 ## Alerts and privacy
 
-Hooks run in the background. Writes to shared memory and sends to the configured provider's own host or a trusted host raise no send alert.
+Codex waits for the `PostToolUse` hook to return its message. Other hooks run in the background. KITE also alerts on high-risk reads from other tools and on requests that carry a previous read to another destination. Writes to shared memory and sends to the configured provider's own host or a trusted host raise no send alert.
 
 Set class words, alert levels and trusted hosts in [`$KITE_HOME/policy.json`](../../governance/README.md#your-changes). The default folder is `~/.local/share/kite`. KITE applies the default profile, words from `rules.json` in that folder, then the policy file. Run `kite policy check` to check the file.
 

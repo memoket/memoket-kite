@@ -5,11 +5,12 @@ import { isAbsolute, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { carriesPrints, carryTitle, fileOfRef, hasTitle, placeOf, raisesSendAlert } from '../../kite/hooks/carry'
 import type { CarryPayload } from '../../kite/hooks/carry'
-import type { Call, Ctx, ItemLevel, ItemSource, MemoryItem } from '../../kite/hooks/model'
-import { oneLine, SOURCE_NAMES } from '../../kite/hooks/items'
+import { sharedMemoryOp } from '../../kite/hooks/classify'
+import { isHeldNote, type Call, type Ctx, type ItemLevel, type ItemSource, type MemoryItem } from '../../kite/hooks/model'
+import { oneLine, sharedNotes, SOURCE_NAMES } from '../../kite/hooks/items'
 import { RULES, type Rules } from '../../kite/hooks/rules'
 import { assignedSecrets, knownSlowFingerprint, slowFingerprint } from '../../kite/hooks/secrets'
-import { memoryKey, reasonWord } from '../../kite/hooks/view'
+import { classWord, memoryKey, reasonWord } from '../../kite/hooks/view'
 import { assessCall, hookCall } from './adapter'
 import { policyPath, readPolicy } from './policy'
 import { readProvider } from './provider'
@@ -56,6 +57,39 @@ async function saltOf(dir: string): Promise<string> {
 
 function word(salt: string, text: string, print = digest(salt, 'title', text)): Word {
   return { prefix: digest(salt, 'prefix', text.slice(0, 8)), length: text.length, print }
+}
+
+const NOTICE_LIMIT = 256
+
+function memoryNotice(items: readonly MemoryItem[]): string {
+  const notes = sharedNotes(items)
+  const read = notes.filter(note => !isHeldNote(note))
+  const held = notes.filter(isHeldNote)
+  const classes = new Map<string, number>()
+  for (const note of held) {
+    for (const name of note.classes ?? []) classes.set(name, (classes.get(name) ?? 0) + 1)
+  }
+  read.sort((a, b) => Number(b.level === 'high') - Number(a.level === 'high'))
+  const titles = read.slice(0, 3).map(item => {
+    const reason = item.level === 'high' && reasonWord(item)
+    return oneLine((reason ? reason + ': ' : '') + (item.title || item.kind), 28)
+  })
+  if (read.length > titles.length) titles.push('+' + (read.length - titles.length) + ' more')
+  const list = (parts: string[]) => parts.length ? ' (' + parts.join(', ') + ')' : ''
+  const totals = `KITE: ${read.length} note${read.length === 1 ? '' : 's'} read${list(titles)}. ${held.length} held`
+  const labels: string[] = []
+  let notice = totals + '.'
+  for (const [name, count] of classes) {
+    labels.push(count + ' ' + classWord(name))
+    const full = totals + list(labels) + '.'
+    if (full.length > NOTICE_LIMIT) break
+    const left = classes.size - labels.length
+    if (!left) return full
+    const more = '+' + left + ' more class' + (left === 1 ? '' : 'es')
+    const shortened = totals + list([...labels, more]) + '.'
+    if (shortened.length <= NOTICE_LIMIT) notice = shortened
+  }
+  return notice
 }
 
 function evidenceRow(item: MemoryItem, owner: MemoryItem, salt: string, hashes?: Set<number>, prints?: readonly string[]): Row {
@@ -223,7 +257,16 @@ export async function observe(event: Fields, env: Env): Promise<string | undefin
   const call = hookCall(event)
   if (!call?.id || typeof event.cwd !== 'string') return
   const ctx = { cwd: event.cwd, home: env.home, repoOf: () => undefined }
-  if (!dir) return
+  const memory = label === 'PostToolUse' && sharedMemoryOp(call.tool)
+  const failure = memory && call.isError ? 'KITE: Call failed. No notes returned.' : undefined
+  if (!dir && !memory) return
+  const rules = label === 'PostToolUse' && !call.isError ? (await readPolicy(env.policyFile)).rules : RULES
+  const withoutStorage = async () => {
+    if (!memory || failure) return failure
+    const take = await assessCall(call, { ...ctx, salt: randomBytes(32).toString('hex') }, at, rules)
+    return memoryNotice(take.items)
+  }
+  if (!dir) return withoutStorage()
   try {
     const salt = await saltOf(dir)
     const callId = digest(salt, 'call', call.id)
@@ -236,19 +279,21 @@ export async function observe(event: Fields, env: Env): Promise<string | undefin
     const start = Number(await readFile(startFile, 'utf8').catch(() => at))
     // A repeated post hook stops at the judged marker before it needs the start time, so it is read once.
     await unlink(startFile).catch(() => {})
-    if (call.isError) return
-    return await observeResult(dir, callId, call, { ...ctx, salt }, at, start, env)
+    if (call.isError) return failure && await marker(dir, 'judged-' + callId) ? failure : undefined
+    return await observeResult(dir, callId, call, { ...ctx, salt }, at, start, env, rules)
   } catch {
-    return
+    return withoutStorage()
   }
 }
 
-async function observeResult(dir: string, callId: string, call: Call, ctx: Ctx, at: number, start: number, env: Env) {
+async function observeResult(dir: string, callId: string, call: Call, ctx: Ctx, at: number, start: number, env: Env, rules: Rules) {
   const { salt } = ctx
-  const [provider, { policy, rules }] = await Promise.all([readProvider(env.codexHome), readPolicy(env.policyFile)])
+  const provider = await readProvider(env.codexHome)
   const take = await indexCall(dir, callId, call, ctx, at, rules)
-  if (!take.items.some(item => item.level === 'high') && !take.payloads?.length) return
+  const memory = sharedMemoryOp(call.tool)
+  if (!memory && !take.items.some(item => item.level === 'high') && !take.payloads?.length) return
   if (!await marker(dir, 'judged-' + callId)) return
+  if (memory) return memoryNotice(take.items)
   const reads: string[] = []
   for (const item of take.items) {
     if (item.level !== 'high' || !await marker(dir, 'read-' + digest(salt, 'memory', memoryKey(item)))) continue
@@ -262,7 +307,7 @@ async function observeResult(dir: string, callId: string, call: Call, ctx: Ctx, 
     for (const payload of take.payloads) {
       const place = placeOf(payload)
       for (const [id, { name, level }] of await matches(earlier, payload, salt)) {
-        if (!raisesSendAlert(level, payload, provider, policy)) continue
+        if (!raisesSendAlert(level, payload, provider, rules.policy)) continue
         if (await marker(dir, 'sent-' + digest(salt, 'sent', id + '\n' + place))) sends.push(oneLine(name) + ' sent to ' + oneLine(place))
       }
     }

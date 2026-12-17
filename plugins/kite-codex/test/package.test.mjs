@@ -6,14 +6,14 @@ const pluginRoot = new URL('../', import.meta.url)
 const WINDOWS_HOOK = "node -e \"import(require('node:url').pathToFileURL(process.env.PLUGIN_ROOT+'/dist/hook.mjs').href)\""
 const json = async path => JSON.parse(await readFile(new URL(path, pluginRoot), 'utf8'))
 
-test('the installed plugin runs its command hooks in the background', async () => {
+test('the installed plugin waits for post-tool messages and runs other hooks in the background', async () => {
   const manifest = await json('.codex-plugin/plugin.json')
   const { hooks } = await json(manifest.hooks)
   assert.deepEqual(Object.keys(hooks).sort(), ['PostToolUse', 'PreToolUse', 'SessionStart', 'Stop', 'UserPromptSubmit'])
-  for (const groups of Object.values(hooks)) {
+  for (const [event, groups] of Object.entries(hooks)) {
     const command = groups[0].hooks[0]
     assert.equal(command.type, 'command')
-    assert.equal(command.async, true)
+    assert.equal(command.async, event !== 'PostToolUse')
     assert.equal(command.command, 'node "${PLUGIN_ROOT}/dist/hook.mjs"')
     assert.equal(command.commandWindows, WINDOWS_HOOK)
     assert.doesNotMatch(command.commandWindows, /[%$`&|<>^]/)

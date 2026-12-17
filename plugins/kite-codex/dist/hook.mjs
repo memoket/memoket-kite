@@ -8419,6 +8419,9 @@ function sharedRows(result) {
   }
   return rows;
 }
+function sharedNotes(items) {
+  return items.flatMap((item) => item.members ?? [item]).filter((item) => item.source === "shared");
+}
 function sharedDrafts(text2, connector, rules) {
   const drafts = [];
   for (const { note, pointer } of sharedRows(sharedResult(text2))) {
@@ -10357,6 +10360,37 @@ async function saltOf(dir) {
 function word(salt, text2, print = digest(salt, "title", text2)) {
   return { prefix: digest(salt, "prefix", text2.slice(0, 8)), length: text2.length, print };
 }
+var NOTICE_LIMIT = 256;
+function memoryNotice(items) {
+  const notes = sharedNotes(items);
+  const read = notes.filter((note) => !isHeldNote(note));
+  const held = notes.filter(isHeldNote);
+  const classes2 = /* @__PURE__ */ new Map();
+  for (const note of held) {
+    for (const name of note.classes ?? []) classes2.set(name, (classes2.get(name) ?? 0) + 1);
+  }
+  read.sort((a, b) => Number(b.level === "high") - Number(a.level === "high"));
+  const titles = read.slice(0, 3).map((item) => {
+    const reason = item.level === "high" && reasonWord(item);
+    return oneLine((reason ? reason + ": " : "") + (item.title || item.kind), 28);
+  });
+  if (read.length > titles.length) titles.push("+" + (read.length - titles.length) + " more");
+  const list2 = (parts) => parts.length ? " (" + parts.join(", ") + ")" : "";
+  const totals = `KITE: ${read.length} note${read.length === 1 ? "" : "s"} read${list2(titles)}. ${held.length} held`;
+  const labels = [];
+  let notice = totals + ".";
+  for (const [name, count] of classes2) {
+    labels.push(count + " " + classWord(name));
+    const full = totals + list2(labels) + ".";
+    if (full.length > NOTICE_LIMIT) break;
+    const left = classes2.size - labels.length;
+    if (!left) return full;
+    const more = "+" + left + " more class" + (left === 1 ? "" : "es");
+    const shortened = totals + list2([...labels, more]) + ".";
+    if (shortened.length <= NOTICE_LIMIT) notice = shortened;
+  }
+  return notice;
+}
 function evidenceRow(item, owner, salt, hashes, prints) {
   const title = carryTitle(item);
   const file = fileOfRef(item);
@@ -10516,7 +10550,16 @@ async function observe(event, env) {
   const call = hookCall(event);
   if (!call?.id || typeof event.cwd !== "string") return;
   const ctx = { cwd: event.cwd, home: env.home, repoOf: () => void 0 };
-  if (!dir) return;
+  const memory = label === "PostToolUse" && sharedMemoryOp(call.tool);
+  const failure = memory && call.isError ? "KITE: Call failed. No notes returned." : void 0;
+  if (!dir && !memory) return;
+  const rules = label === "PostToolUse" && !call.isError ? (await readPolicy(env.policyFile)).rules : RULES;
+  const withoutStorage = async () => {
+    if (!memory || failure) return failure;
+    const take = await assessCall(call, { ...ctx, salt: randomBytes(32).toString("hex") }, at, rules);
+    return memoryNotice(take.items);
+  };
+  if (!dir) return withoutStorage();
   try {
     const salt = await saltOf(dir);
     const callId = digest(salt, "call", call.id);
@@ -10528,18 +10571,20 @@ async function observe(event, env) {
     const start = Number(await readFile3(startFile, "utf8").catch(() => at));
     await unlink(startFile).catch(() => {
     });
-    if (call.isError) return;
-    return await observeResult(dir, callId, call, { ...ctx, salt }, at, start, env);
+    if (call.isError) return failure && await marker(dir, "judged-" + callId) ? failure : void 0;
+    return await observeResult(dir, callId, call, { ...ctx, salt }, at, start, env, rules);
   } catch {
-    return;
+    return withoutStorage();
   }
 }
-async function observeResult(dir, callId, call, ctx, at, start, env) {
+async function observeResult(dir, callId, call, ctx, at, start, env, rules) {
   const { salt } = ctx;
-  const [provider, { policy, rules }] = await Promise.all([readProvider(env.codexHome), readPolicy(env.policyFile)]);
+  const provider = await readProvider(env.codexHome);
   const take = await indexCall(dir, callId, call, ctx, at, rules);
-  if (!take.items.some((item) => item.level === "high") && !take.payloads?.length) return;
+  const memory = sharedMemoryOp(call.tool);
+  if (!memory && !take.items.some((item) => item.level === "high") && !take.payloads?.length) return;
   if (!await marker(dir, "judged-" + callId)) return;
+  if (memory) return memoryNotice(take.items);
   const reads = [];
   for (const item of take.items) {
     if (item.level !== "high" || !await marker(dir, "read-" + digest(salt, "memory", memoryKey(item)))) continue;
@@ -10553,7 +10598,7 @@ async function observeResult(dir, callId, call, ctx, at, start, env) {
     for (const payload of take.payloads) {
       const place = placeOf(payload);
       for (const [id, { name, level }] of await matches(earlier, payload, salt)) {
-        if (!raisesSendAlert(level, payload, provider, policy)) continue;
+        if (!raisesSendAlert(level, payload, provider, rules.policy)) continue;
         if (await marker(dir, "sent-" + digest(salt, "sent", id + "\n" + place))) sends.push(oneLine(name) + " sent to " + oneLine(place));
       }
     }

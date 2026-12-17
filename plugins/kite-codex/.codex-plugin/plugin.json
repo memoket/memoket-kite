@@ -1,7 +1,7 @@
 {
   "name": "kite",
   "version": "0.2.0",
-  "description": "Get alerts for sensitive reads and sends.",
+  "description": "See which notes Codex read and which KITE held back.",
   "author": { "name": "Memoket Inc.", "url": "https://github.com/memoket" },
   "homepage": "https://github.com/memoket/memoket-kite",
   "repository": "https://github.com/memoket/memoket-kite",
@@ -9,8 +9,8 @@
   "hooks": "./hooks/hooks.json",
   "interface": {
     "displayName": "KITE",
-    "shortDescription": "Check sensitive reads and sends in this thread.",
-    "longDescription": "Get an alert when Codex reads a high-risk memory or carries a memory to another host.",
+    "shortDescription": "See the memories Codex used in this thread.",
+    "longDescription": "See memory reads and the number of held notes by class in the conversation. Get an alert when Codex reads a high-risk memory or carries a memory to another host.",
     "developerName": "Memoket",
     "category": "Productivity",
     "websiteURL": "https://github.com/memoket/memoket-kite"

@@ -918,8 +918,10 @@ read under its tool row. Held notes have a mask and a class label. When
 the plugin can match an access question, it can show the agent's reason,
 the classes still awaiting approval and previously disclosed writers.
 The note text stays hidden.
-The [Codex plugin](../plugins/kite-codex/README.md) reports sensitive reads
-and observed sends through hooks.
+With trusted hooks, the [Codex plugin](../plugins/kite-codex/README.md)
+can show one line with the number of notes returned, up to three short
+titles and the number held by class. Long lists of classes show how many
+more classes were omitted.
 
 ## Files, backups and limits
 

@@ -94,7 +94,18 @@ test('missing plugin data leaves the working directory, config home and plugin u
   const { run, root } = await fixture(t)
   assert.equal(run(read, false), '')
   assert.equal(run(send, false), '')
+  const kite = { ...read, tool_name: 'mcp__kite_memory__overview', tool_input: {}, tool_response: { notes: [{ id: 'n1', text: 'Sprint goals' }] } }
+  assert.equal(run(kite, false), 'KITE: 1 note read (Sprint goals). 0 held.')
   assert.deepEqual(await readdir(root, { recursive: true }), ['empty-home'])
+})
+
+test('the memory notice does not need writable thread data', async t => {
+  const { run, data } = await fixture(t)
+  run({ hook_event_name: 'SessionStart', session_id: read.session_id })
+  const folder = (await readdir(data)).find(name => name.startsWith('thread-'))
+  await mkdir(join(data, folder, 'salt'))
+  const kite = { ...read, tool_name: 'mcp__kite_memory__query', tool_input: { plan: {} }, tool_response: { notes: [{ id: 'n1', classes: ['health'] }] } }
+  assert.equal(run(kite), 'KITE: 0 notes read. 1 held (1 Health).')
 })
 
 test('unreadable evidence does not prevent send alerts from other reads', async t => {
