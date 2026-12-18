@@ -1291,3 +1291,62 @@ async def test_temporal_update_persists_and_newer_evidence_wins(memory_path, mon
     async with Client(create_server(memory_path), raise_exceptions=True) as client:
         result = await client.call_tool("kite_recall", {"query": QUESTION, "limit": 1})
     assert result.structured_content["facts"][0]["sources"][0]["id"] == "move-2L1"
+
+
+async def test_remember_screens_session_ids_and_detached_vocabulary(
+    memory_path, extraction_provider
+):
+    memory_path.write_text(
+        '<codebook><vocab><topic code="willowcanary"/><topic code="item" parents="willowcanary"/>'
+        '<entity code="birchcanary"><alias>orchid</alias></entity></vocab>'
+        '<timeline><session id="visit" date="2026-01-01">'
+        '<fact id="visitF1" topics="item" entities="orchid">My doctor called.</fact>'
+        "</session></timeline></codebook>"
+    )
+    args = {
+        "messages": [{"role": "user", "content": "My passport no. ZX5473912."}],
+        "session_id": "flight_ZX5473912",
+    }
+    async with Client(create_server(memory_path), raise_exceptions=True) as client:
+        result = await client.call_tool("kite_remember", args)
+    assert not result.is_error, result.content
+    prompt = extraction_provider.call_args.args[0].casefold()
+    assert "willowcanary" not in prompt and "birchcanary" not in prompt
+    assert (
+        "zx5473912" not in prompt + (memory_path.read_text() + result.model_dump_json()).casefold()
+    )
+
+
+async def test_remember_stops_when_the_supplied_date_is_held(
+    memory_path, extraction_provider, kite_home
+):
+    kite_home.mkdir()
+    policy = {"classes": {"blocked": {"tier": "ask", "words": ["2026-03-17"]}}}
+    (kite_home / "policy.json").write_text(json.dumps(policy))
+    args = {"messages": [{"role": "user", "content": "Plan the launch."}], "date": "2026-03-17"}
+    async with Client(create_server(memory_path), raise_exceptions=True) as client:
+        result = await client.call_tool("kite_remember", args)
+    assert result.is_error
+    extraction_provider.assert_not_called()
+    assert "2026-03-17" not in memory_path.read_text() + result.model_dump_json()
+
+
+async def test_remember_replaces_ids_that_resolve_to_protected_names(
+    memory_path, extraction_provider
+):
+    memory_path.write_text(
+        '<codebook><vocab><entity code="teal_canary" name="My dentist"/></vocab>'
+        "<timeline/></codebook>"
+    )
+    args = {
+        "messages": [{"role": "user", "content": "Ship Friday."}],
+        "session_id": "flight.TealCanary",
+    }
+    async with Client(create_server(memory_path), raise_exceptions=True) as client:
+        result = await client.call_tool("kite_remember", args)
+    assert not result.is_error, result.content
+    assert (
+        "canary"
+        not in (extraction_provider.call_args.args[0] + result.model_dump_json()).casefold()
+    )
+    assert "flight.TealCanary" not in memory_path.read_text()

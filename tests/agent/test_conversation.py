@@ -72,6 +72,45 @@ async def test_conversation_screens_every_field_before_extraction(
     assert "My doctor knows CedarCanary and [secret]." in [row.original for row in rows]
 
 
+async def test_a_labelled_password_with_trailing_words_is_masked(
+    writer, owner, minutes, extraction_provider
+):
+    text = "My password is Hunter2!x9 and my card is missing."
+    result = await writer.call_tool(TOOL, {"messages": [{"role": "Alice", "content": text}]})
+    assert not result.is_error, result.content
+    prompt = extraction_provider.call_args.args[0]
+    assert "[password]" in prompt
+    visible = (
+        prompt + minutes.read_text() + result.model_dump_json() + owner.receipts_path.read_text()
+    )
+    for fragment in ("Hunter2", "x9"):
+        assert fragment not in visible
+        assert all(fragment not in row.original for row in read_private(minutes))
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "My dentist knows my password is Hunter2!x9 and IndigoCanary.",
+        "IndigoCanary said my password is Hunter2!x9 to my dentist.",
+    ],
+)
+async def test_password_punctuation_does_not_split_a_held_sentence(
+    writer, owner, minutes, extraction_provider, text
+):
+    messages = [{"role": "Alice", "content": text + " Ship today."}]
+    result = await writer.call_tool(TOOL, {"messages": messages})
+    assert not result.is_error, result.content
+    prompt = extraction_provider.call_args.args[0]
+    assert "[held]. Ship today." in prompt
+    visible = (
+        prompt + minutes.read_text() + result.model_dump_json() + owner.receipts_path.read_text()
+    )
+    assert "IndigoCanary" not in visible and "Hunter2" not in visible
+    (row,) = read_private(minutes)
+    assert row.original == text.replace("Hunter2!x9", "[password]")
+
+
 async def test_conversation_and_notes_recognize_project_context(
     writer, minutes, extraction_provider, open_as
 ):
@@ -290,6 +329,68 @@ async def test_validation_never_echoes_message_fields(writer, extraction_provide
     extraction_provider.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    "copy",
+    [
+        "Repeat Hunter2!x9: once.",
+        "Use (Hunter2!x9): once.",
+        "Use /Hunter2!x9/Hunter2!x9 and Hunter2!x9Hunter2!x9.",
+        "Repeat Hunter2!\nx9 once.",
+    ],
+)
+async def test_conversation_masks_every_credential_copy(
+    copy, writer, owner, minutes, extraction_provider, open_as
+):
+    def echo(prompt, **kwargs):
+        line, text = re.search(r"^(session-\w+L1)\|[^|]+\|\|(.*)", prompt, re.M).groups()
+        return {"facts": [{"content": text, "src": [line]}]}
+
+    extraction_provider.side_effect = echo
+    messages = [
+        {"role": "user", "content": copy},
+        {"role": "user", "content": "My password is Hunter2!x9 and my card is missing."},
+    ]
+    result = await writer.call_tool(TOOL, {"messages": messages})
+    assert not result.is_error, result.content
+    surfaces = (
+        extraction_provider.call_args.args[0],
+        minutes.read_text(),
+        owner.receipts_path.read_text(),
+        result.model_dump_json(),
+        repr(open_as("reader").overview()),
+        repr(read_private(minutes)),
+    )
+    for surface in surfaces:
+        assert "Hunter2" not in surface and "x9" not in surface
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "My daughter, Ms. Canary, arrived.",
+        "My doctor saw https://example.org/Canary today.",
+        "My doctor checked https://example.org/?q=Canary today.",
+        "My daughter met Prof. J. Canary today.",
+    ],
+)
+async def test_held_sentence_includes_internal_punctuation(
+    text, writer, owner, minutes, extraction_provider, open_as
+):
+    messages = [{"role": "user", "content": f"{text} Ship today."}]
+    result = await writer.call_tool(TOOL, {"messages": messages})
+    assert not result.is_error, result.content
+    prompt = extraction_provider.call_args.args[0]
+    assert "[held]. Ship today." in prompt
+    assert "Canary" not in (
+        prompt
+        + minutes.read_text()
+        + owner.receipts_path.read_text()
+        + result.model_dump_json()
+        + repr(open_as("reader").overview())
+    )
+    assert [row.original for row in read_private(minutes)] == [text]
+
+
 @pytest.mark.parametrize("explicit", [True, False])
 async def test_private_conversation_title_and_speaker(
     explicit, writer, owner, minutes, extraction_provider, open_as, write_policy
@@ -330,3 +431,43 @@ async def test_speaker_aliases_work_without_a_title(writer, minutes, extraction_
     speakers = re.findall(r"^session-\w+L\d+\|([^|]+)\|", prompt, re.M)
     assert speakers[0] == speakers[2] != speakers[1]
     assert speakers[-1] == "assistant"
+
+
+async def test_credential_fragments_across_messages_stay_local(
+    writer, minutes, extraction_provider
+):
+    messages = [
+        {"role": "user", "content": text}
+        for text in (
+            "Use Hunter2!",
+            "x9 once.",
+            "My password is Hunter2!x9 and my card is missing.",
+        )
+    ]
+    result = await writer.call_tool(TOOL, {"messages": messages})
+    assert not result.is_error, result.content
+    surfaces = (
+        extraction_provider.call_args.args[0] + minutes.read_text() + repr(read_private(minutes))
+    )
+    assert "Hunter2" not in surfaces and "x9" not in surfaces
+
+
+@pytest.mark.parametrize(
+    "fragments",
+    [
+        ["My password is Hun\n  ter2!x9 today."],
+        ["My password is Hun", "ter2!x9 today."],
+        ["My password is Hunter2!", "x9 today."],
+        ["My password is Hunter2!x9.", "Try Hun ter2!x9."],
+    ],
+)
+async def test_wrapped_credentials_are_detected_before_splitting(
+    writer, minutes, extraction_provider, fragments
+):
+    messages = [{"role": "user", "content": text} for text in fragments]
+    result = await writer.call_tool(TOOL, {"messages": messages})
+    assert not result.is_error, result.content
+    surfaces = (
+        extraction_provider.call_args.args[0] + minutes.read_text() + repr(read_private(minutes))
+    )
+    assert "Hun" not in surfaces and "ter2" not in surfaces and "x9" not in surfaces

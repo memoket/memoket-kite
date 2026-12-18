@@ -11,7 +11,7 @@ import re
 import secrets
 import xml.etree.ElementTree as ET
 from collections.abc import Callable, Iterable, Iterator
-from contextlib import contextmanager, nullcontext
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass, field
 from itertools import chain
 from pathlib import Path
@@ -153,7 +153,7 @@ def _marker_name(folder: Path, *, key: str | None = None) -> str | None:
             isinstance(marker, dict)
             and marker.keys() in ({"name"}, {"name", "key"})
             and valid_attached_name(marker["name"])
-            and (key is None or marker.get("key", key) == key)
+            and (key is None or marker.get("key") == key)
         ):
             return marker["name"]
         return "<unknown>"
@@ -187,7 +187,7 @@ def unattached(path: Path, home: Path) -> Iterator[None]:
         yield
 
 
-def _mark(marker: Path, row: dict) -> None:
+def _mark(marker: Path, name: str, key: str | None = None) -> None:
     try:
         check_managed_folder(marker.parent)
     except FileNotFoundError:
@@ -196,7 +196,10 @@ def _mark(marker: Path, row: dict) -> None:
     descriptor = _platform.open_file(marker, flags, 0o600)
     try:
         with os.fdopen(descriptor, "wb") as handle:
-            handle.write(json.dumps({"name": row["name"], "key": row["key"]}).encode())
+            data = {"name": name}
+            if key is not None:
+                data["key"] = key
+            handle.write(json.dumps(data).encode())
             handle.flush()
             os.fsync(descriptor)
         fsync_directory(marker.parent)
@@ -275,7 +278,7 @@ class _Change:
                 if os.path.lexists(guard):
                     _platform.replace(guard, marker)
                 else:
-                    _mark(marker, self.row)
+                    _mark(marker, self.row["name"])
             else:
                 remove_file(guard)
             if marker.parent.exists():
@@ -292,7 +295,10 @@ class _Change:
             write_index(home, _PENDING, [entry])
             # A retry can retire only its own marker, even after another home attaches.
             if self.op == "attach" or os.path.lexists(marker):
-                _mark(guard, self.row)
+                key = self.row["key"]
+                if self.op == "detach" and _marker_name(marker.parent, key=key) != self.row["name"]:
+                    key = None
+                _mark(guard, self.row["name"], key)
             if self.op == "detach" and os.path.lexists(marker):
                 remove_file(marker)
                 fsync_directory(marker.parent)
@@ -404,16 +410,18 @@ def _provenance(fact: FactRecord) -> str:
 def topic_branch(codes: Iterable[str], vocab: Vocab) -> set[str]:
     """Resolve topics and their ancestors, including those hidden during extraction."""
     branch = set(codes)
+    aliases = set()
     pending = list(branch)
     while pending:
         code = pending.pop()
         topic = vocab.topics.get(code) or vocab.topics.get(vocab.resolve_topic(code) or "")
         if topic:
             branch.add(topic.code)
+            aliases.update(topic.aliases)
             for parent in topic.parents - branch:
                 pending.append(parent)
                 branch.add(parent)
-    return branch
+    return branch | aliases
 
 
 def entity_labels(codes: Iterable[str], vocab: Vocab) -> Iterator[str]:
@@ -421,6 +429,8 @@ def entity_labels(codes: Iterable[str], vocab: Vocab) -> Iterator[str]:
         yield code
         entity = vocab.entities.get(code) or vocab.entities.get(vocab.resolve_entity(code) or "")
         if entity:
+            if entity.code != code:
+                yield entity.code
             if entity.name:
                 yield entity.name
             if entity.etype:
@@ -659,14 +669,25 @@ class AttachedSources:
 
     def validate_target(self, row: dict) -> list[dict]:
         rows = _read_registry_locked(self.home)
-        folder = sidecar_folder(Path(row["path"]))
+        path = Path(row["path"])
+        folder = sidecar_folder(path)
         if (
             row not in rows
             or not os.path.lexists(folder / "attached")
             or _marker_name(folder, key=row["key"]) != row["name"]
             or list_managed(folder, _CHANGE_MARKER)
         ):
-            raise NoteError("the attachment registry or marker changed. Check the attachment")
+            raise NoteError(
+                "This attachment has no matching append approval. "
+                "The person can detach it and attach it again at a terminal."
+            )
+        if not (
+            path.stat().st_mode & 0o222
+            and os.access(path, os.R_OK | os.W_OK)
+            and path.parent.stat().st_mode & 0o222
+            and os.access(path.parent, os.W_OK | os.X_OK)
+        ):
+            raise NoteError("The attached memory and its directory must be writable.")
         return rows
 
     @contextmanager
@@ -676,16 +697,14 @@ class AttachedSources:
         folder = sidecar_folder(path)
         with locked_index(self.home, _INDEX, reentrant=True):
             check_managed_folder(folder)
-            with (
-                exclusive_lock(folder / "attachment.lock", reentrant=True),
-                storage.book_lock(path),
-            ):
+            with exclusive_lock(folder / "attachment.lock", reentrant=True):
                 rows = self.validate_target(row)
-                available = self._refresh(rows)
-                book = self._books[row["name"]]
-                if book.status != "ok":
-                    raise NoteError("the attached memory is unavailable")
-                yield tuple(book.notes.values()), available
+                with storage.book_lock(path):
+                    available = self._refresh(rows)
+                    book = self._books[row["name"]]
+                    if book.status != "ok":
+                        raise NoteError("the attached memory is unavailable")
+                    yield tuple(book.notes.values()), available
 
     def listing(self) -> list[dict]:
         self._refresh(_registry_snapshot(self.home))
@@ -701,7 +720,7 @@ class AttachedSources:
         name: str | None,
         project: Project,
         at: str,
-        preview: Callable[[str, tuple[AttachedNote, ...]], None],
+        preview: Callable[[str, tuple[AttachedNote, ...]], AbstractContextManager[None] | None],
         record: Callable[[Receipt], None],
     ) -> str:
         rows = _registry_snapshot(self.home)
@@ -710,8 +729,12 @@ class AttachedSources:
         book = _load(row, self._refresh(rows))
         if book.status != "ok":
             raise NoteError(f"{printable(row['path'])} is {book.status}: {book.detail}")
-        preview(name, tuple(book.notes.values()))
-        with locked_index(self.home, _INDEX):
+        access = preview(name, tuple(book.notes.values()))
+        with (
+            access or nullcontext(),
+            locked_index(self.home, _INDEX),
+            exclusive_lock(_folder(Path(row["path"])) / "attachment.lock", reentrant=True),
+        ):
             if rows != _read_registry_locked(self.home):
                 raise NoteError("the attachments changed during the preview. Try again")
             if _load(row, self._refresh(rows), book) is not book:

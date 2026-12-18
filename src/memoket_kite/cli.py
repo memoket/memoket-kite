@@ -23,6 +23,7 @@ from memoket_kite.errors import ConfigurationError, KiteError, StorageError
 from memoket_kite.governance import NoteFacts, Request, load_policy, recognize
 from memoket_kite.governance.conformance import run_cases
 from memoket_kite.governance.policy import policy_path
+from memoket_kite.governance.secrets import note_secret_spans
 from memoket_kite.handoff import HandoffError
 from memoket_kite.handoff.commands import configure_handoff
 from memoket_kite.handoff.server import KITE_FOLDER, NO_ANSWER
@@ -168,11 +169,18 @@ def _policy_explain(args: argparse.Namespace) -> int:
     policy, errors = load_policy(args.home)
     if errors:
         print("kite: policy.json has errors; explaining with the default profile", file=sys.stderr)
-    found = recognize(input_text(args.text), policy, mode="note")
-    named = [
-        f"{name} ({', '.join(found.matched[name])})" if found.matched.get(name) else name
-        for name in sorted(found.classes)
-    ]
+    text = input_text(args.text)
+    found = recognize(text, policy, mode="note")
+    reasons = dict(found.matched)
+    if "secret" in found.classes:
+        reasons["secret"] = tuple(sorted({kind for _, _, kind in note_secret_spans(text)}))
+    named = []
+    for name in sorted(found.classes):
+        terms = reasons.get(name)
+        detail = f"{name} ({', '.join(terms)})" if terms else name
+        if signals := found.signals.get(name):
+            detail += f" [{', '.join(signals)}]"
+        named.append(detail)
     print(f"classes: {', '.join(named) or 'none'}")
     print(f"tier: {policy.tier_of(found.classes, 'same-project')}")
     for label, writer in (("written by an agent", agent), ("written by you", PERSON)):

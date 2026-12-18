@@ -231,8 +231,9 @@ forgotten.
   and you agree, the note carries a named placeholder.
 - **KITE stores the classes it recognizes.** It uses classes such as identity, health,
   salary, money, legal and family to decide what another agent may read.
-- **Words, values and context all count.** Some words, such as ‘salary’, are enough on
-  their own. KITE checks a card number's issuer and check digit. It treats `pin: 4831`
+- **Words, values and context all count.** KITE holds a note about someone's salary
+  review and shares a note about the salary bands page. It checks a card number's
+  issuer and check digit. It treats `pin: 4831`
   as a secret and lets ‘Pin the numpy version’ through. It recognizes
   ‘Priya out for surgery until the deploy freeze ends’ as health and leaves
   ‘Priya is refactoring the medical records importer’ unmarked.
@@ -408,7 +409,7 @@ decision without grants.
 
 ```text
 $ echo "Salary review moved to Friday" | kite policy explain -
-classes: salary (salary)
+classes: salary (salary) [personal event]
 tier: ask
 written by an agent: store (kite.write.default)
 written by you: store (kite.write.default)

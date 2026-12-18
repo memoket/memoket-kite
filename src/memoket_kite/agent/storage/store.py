@@ -41,12 +41,14 @@ from memoket_kite.agent.storage.files import (
 from memoket_kite.agent.storage.locks import exclusive_lock
 from memoket_kite.agent.storage.notes.codebook import (
     check_tree,
+    check_writes,
     empty_memory,
     loads,
     parse_memory,
     read_legacy,
     to_bytes,
     validated,
+    xml_snapshot,
 )
 from memoket_kite.agent.storage.notes.edit import Edit, populate
 from memoket_kite.agent.storage.notes.records import Snapshot
@@ -165,11 +167,11 @@ class MemoryFile:
         if os.path.lexists(self.sidecar.snapshots):
             fsync_directory(self.sidecar.snapshots)
 
-    def migrate(self, *, repairing: bool = False) -> None:
-        self._migrate_xml(repairing=repairing)
+    def migrate(self, *, drop_fingerprints: bool = False) -> None:
+        self._migrate_xml(drop_fingerprints=drop_fingerprints)
         access_index.migrate(self)
 
-    def _migrate_xml(self, *, repairing: bool = False) -> None:
+    def _migrate_xml(self, *, drop_fingerprints: bool = False) -> None:
         """Publish the database before retiring the XML. Resume by digest and time."""
         if not self.sidecar.has_legacy():
             return
@@ -192,15 +194,16 @@ class MemoryFile:
                 root = loads(data, path)
             except DamagedMemory as error:
                 raise DamagedMemory(f"{error}. {self.sidecar.repair_hint()}") from error
-            problem = salt_problem(
-                root, read_salt(self.sidecar.directory / "salt"), self.sidecar.directory / "salt"
-            )
-            if problem and not repairing:
+            salt_path = self.sidecar.directory / "salt"
+            salt = read_salt(salt_path)
+            problem = salt_problem(root, salt, salt_path)
+            if problem and not drop_fingerprints:
                 raise LegacySaltError(
                     f"{problem}. To recover the salt, run: {self.sidecar.repair_command}",
                     data,
                     root,
                 )
+            policy = check_writes(xml_snapshot(root), salt, current_policy(self.home))
             at = utc_stamp(datetime.now(timezone.utc))
             backup = free_backup(path, at)
             extra = {
@@ -209,7 +212,7 @@ class MemoryFile:
                 "migration_xml": stored_name(path),
             }
             try:
-                self._create(root, extra | {MIGRATION_BACKUP: backup.name})
+                self._create(root, extra | {MIGRATION_BACKUP: backup.name}, policy=policy)
             except OSError as error:
                 raise StorageError(f"cannot migrate the memory file {path}: {error}") from error
         record = receipts.Receipt("migrate", "user", None).as_record(at)
@@ -315,6 +318,10 @@ class MemoryFile:
         finally:
             db.text_factory, db.row_factory = factories
 
+    def require_policy(self, fingerprint: str) -> None:
+        if current_policy(self.home)[0] != fingerprint:
+            raise StorageError("the local policy changed during validation. Check it and try again")
+
     def commit_edit(
         self,
         db: sqlite3.Connection,
@@ -327,6 +334,7 @@ class MemoryFile:
         retire_legacy: bool = False,
         rows: WriteCheck | None = None,
         added: Sequence[int] = (),
+        policy: str | None = None,
     ) -> str | None:
         """Validate, retire erased copies, commit and snapshot the new memory."""
         self._validate(db, rows, added)
@@ -363,11 +371,15 @@ class MemoryFile:
                         "so the memory is unchanged; the older copies removed before it stay "
                         "removed. Try again once that copy can be removed"
                     ) from error
+        if policy is not None and staged is None:
+            self.require_policy(policy)
         db.execute("COMMIT")
         problem = None
         if staged:
             sql.checkpoint(db)
             db.close()
+            if policy is not None:
+                self.require_policy(policy)
             self._publish(staged, existing=existing, retire_legacy=retire_legacy)
         elif erase or copies:
             problem = self._finish(db, wait=True, version=version)
@@ -450,14 +462,20 @@ class MemoryFile:
         root: ET.Element,
         extra: dict[str, str],
         *,
+        policy: str | None,
         keep: bool = True,
         existing: bool = False,
         retire_legacy: bool = False,
     ) -> None:
         with self._new_database() as (db, staged):
-            populate(db, root, current_policy(self.home)[0], extra)
+            populate(db, root, policy, extra)
             self.commit_edit(
-                db, staged=staged, keep=keep, existing=existing, retire_legacy=retire_legacy
+                db,
+                staged=staged,
+                keep=keep,
+                existing=existing,
+                retire_legacy=retire_legacy,
+                policy=policy,
             )
 
     def _remove_legacy(self) -> None:
@@ -468,7 +486,7 @@ class MemoryFile:
     def restore(self, version: Path, data: bytes) -> None:
         """Restore the complete validated snapshot, including its original memory id."""
         if version.suffix == ".xml":
-            self.install(data, keep=False)
+            self.install(data, policy=current_policy(self.home)[0], keep=False)
             return
         try:
             existing = sql.exists(self.path)
@@ -496,7 +514,7 @@ class MemoryFile:
             return False
         return True
 
-    def install(self, data: bytes, *, keep: bool = True) -> str | None:
+    def install(self, data: bytes, *, policy: str | None, keep: bool = True) -> str | None:
         """Install validated XML under the writer lock and report any pending erase."""
         root = validated(data, self.path)
         try:
@@ -504,9 +522,9 @@ class MemoryFile:
             if existing and self.readable_database():
                 with self.current_database(write=True) as db:
                     read_header(db, self.path)
-                    populate(db, root, current_policy(self.home)[0], {})
-                    return self.commit_edit(db, staged=None, erase=True, keep=keep)
-            self._create(root, {}, keep=keep, existing=existing, retire_legacy=True)
+                    populate(db, root, policy, {})
+                    return self.commit_edit(db, staged=None, erase=True, keep=keep, policy=policy)
+            self._create(root, {}, policy=policy, keep=keep, existing=existing, retire_legacy=True)
             self._remove_legacy()
         except OSError as error:
             raise StorageError(f"could not write the memory file {self.path}: {error}") from error

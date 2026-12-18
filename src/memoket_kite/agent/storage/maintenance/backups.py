@@ -31,13 +31,13 @@ _FACT = re.compile(rb"<fact[\s/>]")
 
 
 def inspect(
-    file: MemoryFile, *, repairing: bool = False
+    file: MemoryFile, *, drop_fingerprints: bool = False
 ) -> tuple[bytes | None, ET.Element | None, str | None]:
     """Return the memory bytes, validated tree and any damage found."""
     try:
         migration = None
         try:
-            file.migrate(repairing=repairing)
+            file.migrate(drop_fingerprints=drop_fingerprints)
         except LegacySaltError as error:
             return error.data, error.root, str(error)
         except (DamagedMemory, FileNotFoundError) as error:

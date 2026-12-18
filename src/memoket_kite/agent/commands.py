@@ -277,7 +277,7 @@ def configure_memory(commands: argparse._SubParsersAction, files: argparse.Argum
     )
     imported.set_defaults(run=_memory_import)
     attach = upkeep.add_parser(
-        "attach", parents=[files], help="attach existing memory to a project as read-only notes"
+        "attach", parents=[files], help="attach memory for project reads and conversation writes"
     )
     attach.add_argument("path", type=Path, metavar="PATH")
     attach.add_argument("--name")
@@ -353,6 +353,9 @@ def _preview_attachment(info: dict) -> None:
         print(
             f"grant {grant.id}: {grant.agent} can read {', '.join(grant.classes)} until {grant.expires}"
         )
+    print("Attach and let project agents append conversations? [y/N] ", end="", flush=True)
+    if sys.stdin.readline().strip().lower() not in ("y", "yes"):
+        raise ConfigurationError("Attachment cancelled.")
 
 
 def _memory_attach(args: argparse.Namespace) -> int:

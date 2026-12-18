@@ -16,7 +16,7 @@ import pytest
 
 from memoket_kite import StorageError
 from memoket_kite.agent import NoteInput
-from memoket_kite.agent.storage import receipt_log
+from memoket_kite.agent.storage import receipt_log, store
 from memoket_kite.agent.storage.maintenance import archive
 from memoket_kite.agent.storage.maintenance.archive import read_export
 from memoket_kite.agent.storage.maintenance.recovery import export_memory, import_memory
@@ -29,6 +29,7 @@ from .helpers import (
     memory_sidecar,
     receipt_lines,
     receipt_record,
+    remember_id,
     replaced_files,
 )
 
@@ -544,6 +545,64 @@ def test_import_checks_note_lengths_before_indexing(
     assert loaded == []
 
 
+def test_import_stops_when_policy_changes_after_warning(
+    moved, home, write_policy, memory_file, tmp_path
+):
+    remember_id(moved(), "Orchid pipeline stage one.")
+    bundle = tmp_path / "incoming.tar.gz"
+    export_memory(bundle, moved.path, moved().home)
+    classes = {"flower": {"tier": "ask", "words": ["orchid"]}}
+    write_policy({"classes": classes})
+
+    def change_during_import(warning):
+        rule = {"id": "no-orchid", "if": {"class": "flower"}, "then": "refuse"}
+        write_policy({"classes": classes, "rules": {"write": [rule]}})
+
+    with pytest.raises(StorageError, match="policy"):
+        import_memory(bundle, memory_file, home, accept_policy=True, warn=change_during_import)
+    file = MemoryFile(memory_file)
+    assert not memory_file.exists() and file.sidecar.pending_import() is None
+    assert not file.sidecar.receipts.exists()
+
+
+@pytest.mark.parametrize("existing", [True, False])
+def test_import_rechecks_policy_before_database_commit(
+    moved, home, write_policy, memory_file, tmp_path, open_as, monkeypatch, existing
+):
+    remember_id(moved(), "Orchid pipeline stage one.")
+    bundle = tmp_path / "incoming.tar.gz"
+    export_memory(bundle, moved.path, moved().home)
+    if existing:
+        remember_id(open_as(), "Keep this note.")
+    populate = store.populate
+
+    def change_during_population(*args):
+        populate(*args)
+        write_policy({"classes": {"flower": {"tier": "never", "words": ["orchid"]}}})
+
+    monkeypatch.setattr(store, "populate", change_during_population)
+    with pytest.raises(StorageError, match="policy"):
+        import_memory(bundle, memory_file, home, replace=existing)
+    if existing:
+        assert [row.text for row in MemoryFile(memory_file).snapshot().notes] == ["Keep this note."]
+    else:
+        assert not memory_file.exists()
+
+
+def test_export_refuses_a_revision_that_import_would_block(open_as, memory_file, tmp_path):
+    writer = open_as()
+    first = remember_id(writer, "Schedule the annual rehearsal at the beach house on Monday.")
+    keep = remember_id(
+        writer, "Schedule the annual rehearsal at the beach house on Friday.", supersedes=[first]
+    )
+    writer.forget([first])
+    bundle = tmp_path / "backup.tar.gz"
+    with pytest.raises(StorageError, match="kite.write.forgotten"):
+        export_memory(bundle, memory_file)
+    assert not bundle.exists()
+    assert [row["id"] for row in writer.overview()["notes"]] == [keep]
+
+
 def _edited_xml(original, target, edit):
     def update(members):
         root = ET.fromstring(members["agents.xml"])
@@ -551,6 +610,65 @@ def _edited_xml(original, target, edit):
         members["agents.xml"] = ET.tostring(root)
 
     return _rebuilt(original, target, update)
+
+
+@pytest.mark.parametrize(
+    "text,rule",
+    [("My PIN is 9821", "kite.write.secret"), (FORGOTTEN_TEXT, "kite.write.forgotten")],
+)
+def test_import_rechecks_text_before_replacement(open_as, memory_file, moved, tmp_path, text, rule):
+    fill_for_export(open_as)
+    original = tmp_path / "original.tar.gz"
+    export_memory(original, memory_file)
+    target = moved()
+    target.remember([NoteInput("Keep this note.")])
+    before = target.path.read_bytes()
+
+    def edit(root):
+        root.find("timeline/session/fact").text = text
+
+    incoming = _edited_xml(original, tmp_path / "incoming.tar.gz", edit)
+    with pytest.raises(StorageError, match=rule) as refusal:
+        import_memory(incoming, target.path, replace=True, accept_policy=True)
+    assert text not in str(refusal.value)
+    assert target.path.read_bytes() == before
+    assert not replaced_files(target.path)
+    assert MemoryFile(target.path).sidecar.pending_import() is None
+
+
+@pytest.mark.usefixtures("private_parent")
+@pytest.mark.parametrize("legacy", [False, True])
+def test_local_write_rules_apply_to_every_contributor(
+    open_as, moved, memory_file, tmp_path, write_policy, legacy
+):
+    moved("cursor").remember([NoteInput("A public note."), NoteInput("Use the ferry.")])
+    moved().remember([NoteInput("Use the ferry.", source="orchid")])
+    source = tmp_path / "incoming.tar.gz"
+    export_memory(source, moved.path)
+    if legacy:
+        memory_file.parent.mkdir(parents=True)
+        source = memory_file.with_suffix(".xml")
+        source.write_bytes(MemoryFile(moved.path).sidecar.xml_bytes())
+    original = source.read_bytes()
+
+    def load():
+        if legacy:
+            return MemoryFile(memory_file).snapshot()
+        return import_memory(source, memory_file, accept_policy=True)
+
+    rule = {"id": "no-orchid", "if": {"agent": "codex", "class": "flower"}, "then": "refuse"}
+    classes = {"flower": {"tier": "ask", "words": ["orchid"]}}
+    write_policy({"classes": classes, "rules": {"write": [rule]}})
+    with pytest.raises(StorageError, match="no-orchid"):
+        load()
+    write_policy("{")
+    with pytest.raises(StorageError, match="kite policy check"):
+        load()
+    assert not memory_file.exists() and source.read_bytes() == original
+    write_policy({"classes": classes})
+    load()
+    latest, first = open_as("zed").overview()["notes"]
+    assert latest["held"] == "ask" and first["text"] == "A public note."
 
 
 @pytest.mark.parametrize(

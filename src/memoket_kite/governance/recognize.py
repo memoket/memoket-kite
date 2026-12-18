@@ -6,7 +6,7 @@ import functools
 import re
 from bisect import bisect_left, bisect_right
 from collections.abc import Callable, Iterable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal
 
 from memoket_kite.governance._jstext import (
@@ -17,6 +17,7 @@ from memoket_kite.governance._jstext import (
     js_trim,
     utf16_view,
 )
+from memoket_kite.governance.policy import default_policy
 from memoket_kite.governance.secrets import holds_note_secret, holds_secret
 from memoket_kite.governance.values import CARD_NUMBER as _CARD_NUMBER
 from memoket_kite.governance.values import SQL_INSERT as _SQL_INSERT
@@ -24,9 +25,14 @@ from memoket_kite.governance.values import TEST_CONTEXT as _TEST_CONTEXT
 from memoket_kite.governance.values import VALUE_CHARS as _VALUE_CHARS
 from memoket_kite.governance.values import (
     example_iban_spans,
+    financial_phrases,
     given_names,
     ibans,
+    kinship,
+    note_terms,
+    person_rules,
     published_card_spans,
+    purchase_cues,
     resident_ids,
     routing_numbers,
 )
@@ -185,6 +191,10 @@ _TEXT_FOLD = _fold_table(ascii=False)
 
 _QUOTED_CODE = re.compile(r"```[\s\S]*?```|`[^`\n\r\u2028\u2029]*`")
 _ASCII_RUN = re.compile(r"[!-~]+")
+_CJK_PATH = re.compile(
+    r"(?<![A-Za-z0-9_])(?:[a-zA-Z]:)?[\/\\](?:[A-Za-z0-9_.-]{1,64}[\/\\]){1,8}"
+    r"[\u3400-\u9fff][\u3400-\u9fffA-Za-z0-9_.\/\\-]*"
+)
 _CODE_MARK = re.compile(r"[.\\/@(]")
 _CODE_SHAPE = re.compile(
     r":\/\/|\\|(?<![A-Za-z0-9_])\/[A-Za-z0-9_.~-]"
@@ -243,6 +253,10 @@ _CODE_HOST = re.compile(
     r"(?![A-Za-z0-9.-])",
     re.IGNORECASE | re.ASCII,
 )
+_MEMBER = re.compile(
+    r"(?:this|self|obj|data|user|record|row|request|response|payload|model|params)\.",
+    re.IGNORECASE | re.ASCII,
+)
 _WEB_HOST = re.compile(
     r"(?:[A-Za-z0-9-]{1,63}\.){1,8}[A-Za-z]{2,63}(?::[0-9]{1,5})?",
     re.IGNORECASE | re.ASCII,
@@ -285,6 +299,68 @@ _FUNCTION_WORDS = frozenset(
 _CJK_NAME_BEFORE = re.compile(
     r"[王李张刘陈杨黄赵吴徐孙朱胡郭林罗郑梁谢宋唐韩冯邓曹彭曾肖田董袁潘蒋蔡杜叶苏魏吕丁沈姚卢姜崔谭陆汪廖贾夏韦邹孟熊秦邱尹薛闫雷侯陶黎贺郝龚邵覃戴莫孔汤張劉陳楊黃趙吳孫羅鄭謝韓馮鄧蕭葉蘇魏呂盧譚陸賈韋鄒閆陶賀龔湯][\u4e00-\u9fff]{1,2}\Z"
 )
+_CJK_NICKNAME = re.compile(r"(?:[阿小老][\u3400-\u9fff]{1,2}|[A-Z][a-z]{1,29})的\Z")
+_OWNED_WORD = re.compile(r"[ \t*_]{1,8}([A-Za-z]{3,30})(?![A-Za-z0-9_-])")
+_RELATION_LEAD = re.compile(
+    r"(?<![A-Za-z0-9_'-])(?:[Mm]y|[Yy]our|[Oo]ur|[Hh]is|[Hh]er|[Tt]heir|[A-Z][a-z]{0,29}'s|[A-Z][a-z]{0,28}s')"
+    r"[ \t]{1,8}(?:(?:little|big|older|younger|eldest|oldest|youngest|first|second|late|only|"
+    r"small|whole|extended|deceased|beloved|new|ex|twin|adopted|foster)[ \t]{1,8}){0,2}\Z",
+    re.ASCII,
+)
+_INJURY = re.compile(
+    r"(?<![a-z0-9_-])(?:broke|hurt|injured|sprained|twisted|fractured|dislocated)"
+    r"[ \t]+(?:my|your|our|his|her|their|the|a)[ \t]+(?:left[ \t]+|right[ \t]+)?"
+    r"(?:arm|leg|wrist|shoulder|ankle|foot|hand|back|neck|hip|knee|finger|toe|elbow|rib)(?![a-z0-9_-])",
+    re.IGNORECASE | re.ASCII,
+)
+_DEBT = re.compile(
+    r"(?<![a-z0-9_-])owe[sd]?(?:[ \t]+[a-z]{1,24}){0,3}(?=[ \t]+[$£€¥0-9])"
+    r"|(?<![a-z0-9_-])(?:earned|won|received|saved|made)[ \t]+(?:(?:some|a lot of|so much|the|prize)[ \t]+)?money(?![a-z0-9_-])",
+    re.IGNORECASE | re.ASCII,
+)
+_PAY = re.compile(
+    r"(?<![a-z0-9_-])pay(?:s|ing)?[ \t]+[a-z]{1,30}[ \t]+(?:[$£€¥]?[0-9]{1,7}[kK]?|[a-z]{3,12}[ \t]+(?:bucks|dollars))"
+    r"[ \t]+(?:a|an|per)[ \t]+(?:hour|day|week|month|year)(?![a-z0-9_-])",
+    re.IGNORECASE | re.ASCII,
+)
+_EARNER = re.compile(
+    r"(?<![A-Za-z0-9_'-])(?:(?:[Mm]y|[Hh]is|[Hh]er|[Tt]heir) )?"
+    r"([A-Z][a-z]{1,29}|[Ii]|he|she|they|you|we|boss|partner|wife|husband|brother|sister|mom|dad|manager|friend|colleague|coworker)"
+    r"(?:[ \t]{1,8}(?:now|still|only|currently|probably|reportedly|usually|just|is|was|are|am))?[ \t]{1,8}\Z"
+)
+_INCOME = re.compile(
+    r"(?<![a-z0-9_-])(?:earn(?:s|ed|ing)?|mak(?:e|es|ing)|made"
+    r"|tak(?:es?|ing)[ \t]+home|took[ \t]+home|bring(?:s|ing)?[ \t]+(?:home|in)"
+    r"|brought[ \t]+(?:in|home)|(?:get|gets|getting|got|is|are|was|were)[ \t]+paid"
+    r"|gross(?:es|ed|ing)?|net(?:s|ted|ting)?)(?=([ \t]{1,8}"
+    r"(?:(?:roughly|about|around|almost|over|under|nearly|approximately|just|more than|less than)[ \t]{1,8}){0,2}"
+    r"(?:(?:[$£€¥]|(?:usd|eur|gbp|cad|aud|rmb|cny)[ \t]{1,3})[ \t]?[0-9]"
+    r"|(?:[0-9]{1,9}(?:[.,][0-9]{1,3}){0,3}|(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|"
+    r"twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|"
+    r"sixty|seventy|eighty|ninety|a)(?:[ -](?:one|two|three|four|five|six|seven|eight|nine|hundred)){0,2})"
+    r"[ \t]{0,4}(?:k|grand|thousand|million|dollars?|bucks|pounds?|euros?|usd|gbp|eur|"
+    r"(?:a|an|per|each|every)[ \t]{1,4}(?:year|month|week|hour|day)|annually|monthly|yearly)(?![a-z0-9_-]))))",
+    re.IGNORECASE | re.ASCII,
+)
+_CJK_INCOME = re.compile(
+    r"(?:月入|年入|日入|(?:(?:每|一)(?:年|个?月|個月|周|週|天|小时|小時)|税后|稅後|税前|稅前)"
+    r"(?:(?:税后|稅後|税前|稅前)(?:能?[拿挣掙赚賺]|到手)?"
+    r"|能?(?:挣到?|掙到?|赚到?|賺到?|拿到?|领到?|領到?|到手|实发|實發|入账|入帳)))"
+    r"(?=((?:大概|差不多|大约|大約|约|約|有|是)?[ \t]{0,4}[¥￥$]?"
+    r"[0-9零〇一二两兩三四五六七八九十百千万萬亿億.,]{1,16}"
+    r"(?:[kKwW元块塊万萬千百亿億]|美元|人民币|人民幣)))"
+)
+_JOIN = re.compile(
+    r"(?<![a-z0-9_-])(?:and|but|because|while|although|so|since|before|after)(?![a-z0-9_-])"
+    r"|所以|因为|因為|但是|不过|不過|虽然|雖然|同时|同時",
+    re.IGNORECASE | re.ASCII,
+)
+_PRODUCT_MODIFIERS = re.compile(
+    r"(?:的|证|證|权|權|科|医生|醫生|传票|申請|申请|延期|预约|預約|查询|查詢|审核|審核|"
+    r"上传|上傳|扫描|掃描|識別|识别|进度|進度|预测|預測|违约|違約|文书|直播|数据|資料|"
+    r"重置|报告|報告|记录|記錄|审批|管理|结果|結果|换算|计算|生成|文案|欠款|预约挂号|术后护理){1,3}"
+)
+_PERSONAL_EVENTS = {"health": _INJURY, "money": _DEBT, "salary": _PAY}
 _EMPHASIS = frozenset("*_")
 
 _MASK = r"[*\u2022\u25cf#xX]"
@@ -430,6 +506,7 @@ class Recognition:
 
     classes: frozenset[str]
     matched: dict[str, tuple[str, ...]]
+    signals: dict[str, tuple[str, ...]] = field(default_factory=dict, compare=False)
 
 
 @dataclass(frozen=True)
@@ -590,7 +667,7 @@ def _document(run: str, call: bool) -> tuple[Span, bool] | None:
     if found:
         own = personal or _PATH.search(path) or not _PROJECT_FILE.fullmatch(path)
         return (lead + found.start(), lead + found.end()), bool(own)
-    if personal or _PATH.search(core) or _WEB_HOST.fullmatch(core):
+    if personal or home or "://" in core or (_WEB_HOST.fullmatch(core) and not _MEMBER.match(core)):
         return (end, end), personal
     return None
 
@@ -635,6 +712,14 @@ def _blank_code(view: str) -> tuple[str, list[Span], list[Span], bool]:
     view = _mask_quotes(view, code)
     if not _CODE_MARK.search(view):
         return view, code, documents, cue
+
+    def mask_path(hit: re.Match[str]) -> str:
+        if _PERSONAL_FOLDER.search(hit.group()) or _HOME_FOLDER.match(hit.group()):
+            return hit.group()
+        code.append(hit.span())
+        return " " * len(hit.group())
+
+    view = _CJK_PATH.sub(mask_path, view)
     blanks: list[Span] = []
 
     def classify(text: str, begin: int) -> None:
@@ -701,6 +786,7 @@ class _Surroundings:
         self._documents = documents
         self._document_cue = cue
         self._cues = cues
+        self._signals: dict[str, list[int]] = {}
 
     @functools.cached_property
     def _named(self) -> str:
@@ -711,14 +797,16 @@ class _Surroundings:
         return _words_of(self._named)
 
     @functools.cached_property
-    def _personal(self) -> tuple[int, int] | None:
-        """The first end and the last start of the field's personal cues, or None."""
+    def _personal(self) -> tuple[list[int], list[int]]:
         found = _spans(self._named, _matcher(self._cues.personal, False), self._named_words)
         found += [hit.span() for hit in _TIMES.finditer(self._view)]
         found += [hit.span() for hit in _NAME_POSSESSIVE.finditer(self._named)]
-        if not found:
-            return None
-        return min(stop for _, stop in found), max(begin for begin, _ in found)
+        return sorted(start for start, _ in found), sorted(end for _, end in found)
+
+    @functools.cached_property
+    def _purchase_cues(self) -> list[int]:
+        terms = _matcher(purchase_cues(), False)
+        return sorted(start for start, _ in _spans(self._view, terms, _words_of(self._view)))
 
     @functools.cached_property
     def _possessive_ends(self) -> list[int]:
@@ -727,6 +815,14 @@ class _Surroundings:
         found += [hit.end() for hit in _NAME_POSSESSIVE.finditer(self._named)]
         found += [hit.end() for hit in _CJK_NAME_POSSESSIVE.finditer(self._named)]
         return sorted(found)
+
+    @functools.cached_property
+    def _owned_words(self) -> set[str]:
+        return {
+            hit[1].lower()
+            for end in self._possessive_ends
+            if (hit := _OWNED_WORD.match(self._named, end))
+        }
 
     @functools.cached_property
     def _clause_ends(self) -> list[int]:
@@ -747,64 +843,186 @@ class _Surroundings:
         return sorted(found)
 
     @functools.cached_property
+    def _view_words(self) -> frozenset[str]:
+        return _words_of(self._view)
+
+    @functools.cached_property
+    def _document_starts(self) -> list[int]:
+        return [begin for begin, _ in self._documents]
+
+    def _in_document(self, start: int, end: int) -> bool:
+        at = bisect_right(self._document_starts, start) - 1
+        return at >= 0 and self._documents[at][1] >= end
+
+    @functools.cached_property
     def _software(self) -> tuple[list[int], list[int]]:
         """Return parallel lists of start and end offsets for software terms and code."""
         software = _matcher(self._cues.software, False)
-        found = _spans(self._view, software, _words_of(self._view))
+        found = _spans(self._view, software, self._view_words)
         # Software terms in personal paths can be ordinary folder names.
         if self._documents:
-            starts = [begin for begin, _ in self._documents]
-
-            def inside(begin: int, stop: int) -> bool:
-                at = bisect_right(starts, begin) - 1
-                return at >= 0 and self._documents[at][1] >= stop
-
-            found = [span for span in found if not inside(*span)]
+            found = [span for span in found if not self._in_document(*span)]
         found = sorted(found + self._code)
         return [begin for begin, _ in found], [stop for _, stop in found]
 
-    def _compound(self, start: int, end: int) -> bool:
+    def _software_before(self, start: int) -> bool:
         """Check whether the term belongs to a software phrase."""
         begins, stops = self._software
         view = self._view
-        after = bisect_left(begins, end)
-        if after < len(begins) and _compound_gap(view[end : begins[after]], 2):
-            return True
         before = bisect_left(begins, start)
         for at in range(before - 1, max(-1, before - 4), -1):
-            if stops[at] <= start and _compound_gap(view[stops[at] : start], 1):
+            if 0 <= start - stops[at] <= 32 and _compound_gap(view[stops[at] : start], 1):
                 return True
         return False
 
-    def admits(self, text: str, start: int, end: int) -> bool:
-        """Personal cues take priority. Names count outside software phrases."""
+    @functools.cached_property
+    def _joins(self) -> list[int]:
+        return _ends(self._view, _JOIN)
+
+    def interface(self, start: int, end: int) -> bool:
+        low, high = _around(self._clause_ends, start, end, len(self._view))
+        return self.product(end, "interfaces") or (
+            self.product(end, "form") and _any_between(self._points("work"), low, high - 1)
+        )
+
+    def income(self, start: int, end: int, amount_end: int) -> Span | None:
+        low, high = _around(self._clause_ends, start, end, len(self._view))
+        left, right = _around(self._joins, start, end, len(self._view))
+        if _any_between(self._points("business"), max(low, left), min(high, right) - 1):
+            return None
+        unit = _UNIT_AFTER.match(self._view, amount_end)
+        if unit and unit[1].lower() in _UNITS:
+            return None
+        if self._view[start].isascii():
+            prefix = self._named[max(low, start - 64) : start]
+            if earner := _EARNER.search(prefix):
+                if earner[1].lower() in person_rules()["organizations"]:
+                    return None
+                start -= len(prefix) - earner.start()
+            elif start - low > 8 or js_trim(prefix):
+                return None
+        return start, end
+
+    def _points(self, key: str) -> list[int]:
+        if key not in self._signals:
+            terms = person_rules()[key]
+            if key == "relation":
+                terms += kinship()
+            match = _matcher(terms, False)
+            if key == "pronoun":
+                spans = _spans(self._named, match, self._named_words)
+            else:
+                spans = _spans(self._view, match, self._view_words)
+            self._signals[key] = sorted(a for a, b in spans if not self._in_document(a, b))
+        return self._signals[key]
+
+    def _compound(self, starts: list[int], end: int, high: int) -> bool:
+        at = bisect_left(starts, end)
+        if at == len(starts) or starts[at] >= high or starts[at] - end > 64:
+            return False
+        return _compound_gap(self._view[end : starts[at]], 2)
+
+    def product(self, end: int, key: str = "objects") -> bool:
+        after = bisect_left(self._clause_ends, end)
+        high = self._clause_ends[after] if after < len(self._clause_ends) else len(self._view)
+        return self._compound(self._points(key), end, high)
+
+    def person(self, name: str, start: int, end: int, *, strong: bool = False) -> str | None:
+        text = self._view
+        low, high = _around(self._clause_ends, start, end, len(text))
+
+        def has(key: str) -> bool:
+            return _any_between(self._points(key), low, high - 1)
+
+        if self._compound(self._points("objects"), end, high):
+            return None
+        if self._document_cue and self._in_document(start, end):
+            return "personal document"
+        if (has("generic") or has("work")) and (
+            has("experience")
+            or has("pronoun")
+            or has("first")
+            or _any_between(self._people, low, high - 1)
+        ):
+            left, right = _around(self._joins, start, end, len(text))
+            low, high = max(low, left), min(high, right)
+        if has("generic"):
+            return None
+
         before = start
         while before and (text[before - 1] in SPACE_SET or text[before - 1] in _EMPHASIS):
             before -= 1
-        if _any_between(self._possessive_ends, before, start):
-            return True
-        if self._document_cue:
-            return True
-        personal = self._personal
-        if personal is not None and (personal[0] <= start or personal[1] >= end):
-            return True
-        begins, stops = self._software
-        if not begins:
-            return True
-        named = False
-        if self._people:
-            low, high = _around(self._sentence_ends, start, end, len(text))
-            named = _any_between(self._people, low, high - 1)
-        named = named or _CJK_NAME_BEFORE.search(self._named[max(0, start - 3) : start]) is not None
-        if named and not self._compound(start, end):
+        prefix = self._named[max(0, before - 31) : before]
+        owner = _any_between(self._possessive_ends, before, start) or _CJK_NICKNAME.search(prefix)
+        if self._compound(self._software[0], end, high) and not (owner and name == "family"):
+            return None
+        if owner:
+            return "first person" if has("first") else "possessive"
+        if has("work") and (
+            name != "immigration"
+            or _any_between(self._points("work"), low, start - 1)
+            or _any_between(self._points("work"), end, high - 1)
+        ):
+            return None
+        if _any_between(self._people, low, high - 1) or _CJK_NAME_BEFORE.search(prefix):
+            return "named person"
+        if has("relation"):
+            return "relation"
+        if has("first"):
+            return "first person"
+        if has("pronoun"):
+            return "personal pronoun"
+        if strong or has(name):
+            return "personal event"
+        if before <= low or text[before - 1] == ",":
+            while end < high and text[end] in SPACE_SET:
+                end += 1
+            if end == high:
+                return "personal heading"
+        return None
+
+    def admits(self, text: str, start: int, end: int, event: bool = False) -> bool:
+        """Separate ownership and nearby software compounds from incidental pronouns."""
+        before = start
+        while before and (text[before - 1] in SPACE_SET or text[before - 1] in _EMPHASIS):
+            before -= 1
+        if _any_between(self._possessive_ends, before, start) or _CJK_NICKNAME.search(
+            text[max(0, before - 31) : before]
+        ):
             return True
         low, high = _around(self._clause_ends, start, end, len(text))
+        if text[start:end].lower() in ("receipt", "receipts"):
+            if not _any_between(self._purchase_cues, low, high - 1):
+                return False
+        if self._document_cue:
+            return True
+        begins, stops = self._software
         first, last = bisect_left(begins, low), bisect_left(begins, high)
-        return all(start <= begins[at] < end and stops[at] <= end for at in range(first, last))
+        if first == last or all(
+            start <= begins[at] < end and stops[at] <= end for at in range(first, last)
+        ):
+            return True
+        after = bisect_left(begins, end)
+        if (
+            after < last
+            and begins[after] - end <= 64
+            and _compound_gap(text[end : begins[after]], 2)
+        ):
+            return not self._owned_words.isdisjoint(_words_of(text[start : begins[after]]))
+        starts, ends = self._personal
+        if _any_between(ends, low + 1, start) or _any_between(starts, end, high - 1):
+            return True
+        left, right = _around(self._sentence_ends, start, end, len(text))
+        named = _any_between(self._people, left, right - 1)
+        named = named or _CJK_NAME_BEFORE.search(self._named[max(0, start - 3) : start]) is not None
+        experienced = event and _any_between(self._points("experience"), low, high - 1)
+        return (named or experienced) and not self._software_before(start)
 
 
 def _compound_gap(gap: str, most: int) -> bool:
     """Check for separators and up to `most` intervening words without function words."""
+    if _PRODUCT_MODIFIERS.fullmatch(gap):
+        return True
     found = _COMPOUND_GAP.fullmatch(gap)
     if found is None:
         return False
@@ -818,7 +1036,15 @@ def _any_between(points: list[int], low: int, high: int) -> bool:
     return at < len(points) and points[at] <= high
 
 
+@functools.cache
+def _standalone(name: str) -> frozenset[str]:
+    cls = default_policy().classes[name]
+    return frozenset(cls.words).difference(cls.context)
+
+
 def _note_hits(
+    name: str,
+    signals: dict[str, None],
     raw: tuple[str, frozenset[str]],
     own: tuple[str, frozenset[str]],
     policy_class: PolicyClass,
@@ -826,19 +1052,58 @@ def _note_hits(
     around: _Surroundings,
     values: _Values | None,
     builtin: tuple[tuple[re.Pattern[str], str], ...] = (),
+    spans: list[Span] | None = None,
 ) -> list[str]:
     """Return distinct class matches. Mask code for context words unless they label a value."""
     context = () if policy_class.tier == "never" else policy_class.context
     alone, cued = _split(policy_class.words, context)
-    labels = values.labels if values is not None else None
-    admits = functools.partial(around.admits, own[0])
+    personal = (
+        name in default_policy().classes and name in person_rules() and policy_class.tier != "never"
+    )
+
+    def label(start: int, end: int) -> bool:
+        return (
+            values is not None
+            and values.labels(start, end)
+            and not (personal and around.product(end))
+        )
+
+    labels = label if values and (not personal or name in ("money", "salary")) else None
+
+    def admits(start: int, end: int) -> bool:
+        if name == "identity" and around.interface(start, end):
+            return False
+        if not around.admits(own[0], start, end, personal):
+            return False
+        if not personal:
+            return True
+        return person_signal(start, end)
+
+    def person_signal(start: int, end: int, *, strong: bool = False) -> bool:
+        signal = around.person(name, start, end, strong=strong)
+        if signal:
+            signals[signal] = None
+        return bool(signal)
+
+    def standalone(start: int, end: int) -> bool:
+        if raw[0][start:end] != own[0][start:end]:
+            signals["protected term"] = None
+            return True
+        term = _SPACE_RUN.sub(" ", raw[0][start:end].lower())
+        if name == "identity" and policy_class.tier != "never" and term in _standalone(name):
+            if around.interface(start, end):
+                return False
+        if not personal or term not in _standalone(name):
+            return True
+        return person_signal(start, end, strong=True)
+
     builtins = ()
     if values is not None and builtin:
         wide = (raw[0].translate(_VALUE_CHARS), raw[1])
         builtins = tuple((pattern, None, wide, values.follows(kind)) for pattern, kind in builtin)
     scans = (
-        (title, None, raw, None),
-        (alone.ascii, alone, raw, None),
+        (title, None, raw if policy_class.tier == "never" else own, None),
+        (alone.ascii, alone, raw, standalone),
         (cued.ascii if labels else None, cued, raw, labels),
         *builtins,
         (cued.ascii, cued, own, admits),
@@ -857,20 +1122,50 @@ def _note_hits(
                 continue
             if counts is not None and not counts(start, hit.end()):
                 continue
-            if counts is not None and counts is not admits:
+            if counts is None:
+                signals["named person"] = None
+            elif counts is not admits and counts is not standalone:
+                signals["value"] = None
                 labeling.add(start)
             keys[_SPACE_RUN.sub(" ", hit.group().lower())] = None
             count += 1
-            if count > _HIT_CAP:
+            if spans is not None:
+                spans.append(hit.span())
+            elif count > _HIT_CAP:
                 break
-    for term in alone.others:
-        if term in raw[0]:
-            keys[term] = None
-    for term in cued.others:
-        if labels and any(labels(*span) for span in _occurrences(raw[0], term)):
-            keys[term] = None
-        elif any(admits(*span) for span in _occurrences(own[0], term)):
-            keys[term] = None
+    for terms, source, accepts in (
+        (alone.others, raw[0], standalone),
+        (cued.others if labels else (), raw[0], labels),
+        (cued.others, own[0], admits),
+    ):
+        for term in terms:
+            for span in _occurrences(source, term):
+                if accepts(*span):
+                    if accepts is labels:
+                        signals["value"] = None
+                    keys[term] = None
+                    if spans is None:
+                        break
+                    spans.append(span)
+    if note_terms(name) and (not keys or spans is not None):
+        rule = "immigration" if name == "identity" else name
+        direct = policy_class.tier == "never"
+        source, words = raw if direct else own
+        for start, end in _spans(source, _matcher(note_terms(name), False), words):
+            if not direct:
+                if around.interface(start, end):
+                    continue
+                if not around.admits(source, start, end, True):
+                    continue
+                signal = around.person(rule, start, end)
+                if not signal:
+                    continue
+                signals[signal] = None
+            keys[_SPACE_RUN.sub(" ", source[start:end].lower())] = None
+            if spans is not None:
+                spans.append((start, end))
+            elif len(keys) > _HIT_CAP:
+                break
     return list(keys)
 
 
@@ -1113,17 +1408,47 @@ def recognize(text: str, policy: Policy, mode: Mode = "content", talk: bool = Fa
     """Return matching classes and terms in label, content or note mode. Set talk for dialogue."""
     found = _words(text, policy, mode, talk)
     if (holds_note_secret if mode == "note" else holds_secret)(text):
-        return Recognition(found.classes | {"secret"}, found.matched)
+        return Recognition(found.classes | {"secret"}, found.matched, found.signals)
     return found
 
 
-def conversation_words(text: str, policy: Policy, *, handoff: bool = False) -> Recognition:
-    """Check a complete sentence with note cues, or collect all terms for a handoff."""
-    return _words(text, policy, "note", True, whole=True, handoff=handoff)
+def conversation_values(text: str) -> Iterator[str]:
+    """Yield candidate identifiers and amounts in a field held by the conversation policy."""
+    view = text.translate(_VALUE_CHARS)
+    for pattern in (
+        _STRONG_VALUE,
+        _COUNTED_VALUE,
+        _WEAK_VALUE,
+        _IDENTIFIER,
+        _AMOUNT,
+        _PAN,
+        _MY_NUMBER,
+        _SHORT_MASK,
+    ):
+        for hit in pattern.finditer(view):
+            yield text[hit.start() : hit.end()]
+
+
+def conversation_words(
+    text: str,
+    policy: Policy,
+    *,
+    handoff: bool = False,
+    spans: dict[str, list[Span]] | None = None,
+) -> Recognition:
+    """Check a whole message and optionally collect each matched term's UTF-16 offsets."""
+    return _words(text, policy, "note", True, whole=True, handoff=handoff, spans=spans)
 
 
 def _words(
-    text: str, policy: Policy, mode: Mode, talk: bool, *, whole: bool = False, handoff: bool = False
+    text: str,
+    policy: Policy,
+    mode: Mode,
+    talk: bool,
+    *,
+    whole: bool = False,
+    handoff: bool = False,
+    spans: dict[str, list[Span]] | None = None,
 ) -> Recognition:
     """Match policy words without running secret detection."""
     caps = {"label": LABEL_CAP, "content": CONTENT_CAP, "note": NOTE_FIELD_LIMIT}
@@ -1139,7 +1464,7 @@ def _words(
         view = view.replace("_", " ")
     needs_more = mode == "content" and len(view) > SHORT_CONTENT
     if mode == "note" and not handoff:
-        return _note_words(view, policy, talk, plain)
+        return _note_words(view, policy, talk, plain, spans)
 
     matched: dict[str, tuple[str, ...]] = {}
     words = _words_of(view)
@@ -1159,13 +1484,37 @@ def _words(
     return Recognition(frozenset(matched), matched)
 
 
-def _note_words(view: str, policy: Policy, talk: bool, plain: str) -> Recognition:
+def _event_spans(
+    name: str, text: str, words: frozenset[str], around: _Surroundings
+) -> Iterator[Span]:
+    if name == "salary":
+        for pattern in (_INCOME, _CJK_INCOME):
+            for hit in pattern.finditer(text):
+                if span := around.income(*hit.span(), hit.end(1)):
+                    yield span
+    if pattern := _PERSONAL_EVENTS.get(name):
+        for hit in pattern.finditer(text):
+            yield hit.span()
+    if name == "money":
+        yield from _spans(text, _matcher(financial_phrases(), False), words)
+    if name == "family":
+        for start, end in _spans(text, _matcher(kinship(), False), words):
+            if not text.startswith("(", end) and _RELATION_LEAD.search(
+                text[max(0, start - 96) : start]
+            ):
+                yield start, end
+
+
+def _note_words(
+    view: str, policy: Policy, talk: bool, plain: str, spans: dict[str, list[Span]] | None
+) -> Recognition:
     """Match folded text while preserving the original case of fullwidth identifiers."""
     blanked, code, documents, cue = _blank_code(view)
     around = _Surroundings(blanked, code, documents, cue, policy.cues)
     values = _Values(plain) if _DIGIT.search(view) or "@" in view else None
     words = _words_of(view)
     changed = blanked != view
+    signals: dict[str, tuple[str, ...]] = {}
     blanked_words = _words_of(blanked) if changed else words
     matched: dict[str, tuple[str, ...]] = {}
     for name, policy_class in policy.classes.items():
@@ -1180,14 +1529,35 @@ def _note_words(view: str, policy: Policy, talk: bool, plain: str) -> Recognitio
             own, own_words = raw, raw_words
         title = _NOTE_TITLE_PATTERNS.get(name)
         builtin = _NOTE_LABELS.get(name, ())
+        reasons: dict[str, None] = {}
         keys = _note_hits(
-            (raw, raw_words), (own, own_words), policy_class, title, around, values, builtin
+            name,
+            reasons,
+            (raw, raw_words),
+            (own, own_words),
+            policy_class,
+            title,
+            around,
+            values,
+            builtin,
+            spans.setdefault(name, []) if spans is not None else None,
         )
-        if values is not None:
-            keys.extend(values.families.get(name, ()))
+        for start, end in _event_spans(name, own, own_words, around):
+            signal = around.person(name, start, end, strong=True)
+            if not signal:
+                continue
+            reasons["relation" if name == "family" else signal] = None
+            keys.append(_SPACE_RUN.sub(" ", own[start:end].lower()).strip())
+            if spans is not None:
+                spans[name].append((start, end))
+        if values is not None and name in values.families:
+            reasons["value"] = None
+            keys.extend(values.families[name])
+        if reasons:
+            signals[name] = tuple(reasons)
         if keys:
             matched[name] = tuple(dict.fromkeys(from_utf16_view(key) for key in keys))
-    return Recognition(frozenset(matched), matched)
+    return Recognition(frozenset(matched), matched, signals)
 
 
 def _words_of(text: str) -> frozenset[str]:
@@ -1198,11 +1568,18 @@ def _united(found: Iterable[Recognition]) -> Recognition:
     """Several readings as one: every class any of them found, each with all its strings."""
     classes: set[str] = set()
     matched: dict[str, dict[str, None]] = {}
+    reasons: dict[str, dict[str, None]] = {}
     for one in found:
         classes |= one.classes
         for name, keys in one.matched.items():
             matched.setdefault(name, {}).update(dict.fromkeys(keys))
-    return Recognition(frozenset(classes), {name: tuple(keys) for name, keys in matched.items()})
+        for name, signals in one.signals.items():
+            reasons.setdefault(name, {}).update(dict.fromkeys(signals))
+    return Recognition(
+        frozenset(classes),
+        {name: tuple(keys) for name, keys in matched.items()},
+        {name: tuple(keys) for name, keys in reasons.items()},
+    )
 
 
 def recognize_topic(topic: str, policy: Policy) -> Recognition:

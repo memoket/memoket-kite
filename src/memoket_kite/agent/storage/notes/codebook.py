@@ -9,9 +9,11 @@ import re
 import xml.etree.ElementTree as ET
 from collections import Counter
 from collections.abc import Callable, Iterator
+from itertools import chain
 from pathlib import Path
 
 from memoket_kite._durable import open_regular
+from memoket_kite.agent.operations.screening import classify, windows
 from memoket_kite.agent.storage import DamagedMemory
 from memoket_kite.agent.storage import database as sql
 from memoket_kite.agent.storage.dates import valid_stamp
@@ -23,6 +25,7 @@ from memoket_kite.agent.storage.notes.records import (
     Snapshot,
     Tombstone,
     note_problem,
+    repeated_field,
 )
 from memoket_kite.agent.storage.notes.revisions import (
     decode_sources,
@@ -32,6 +35,8 @@ from memoket_kite.agent.storage.notes.revisions import (
 )
 from memoket_kite.core.algebra import Store
 from memoket_kite.errors import StorageError
+from memoket_kite.governance import NoteFacts, Policy, Request
+from memoket_kite.governance.policy import place_of
 from memoket_kite.storage import GOVERNED
 
 GOVERNED_BY = "kite-policy/0.1"
@@ -274,6 +279,31 @@ def printable(text: object) -> str:
 
 def xml_snapshot(root: ET.Element) -> Snapshot:
     return Snapshot(tuple(xml_notes(root)), tuple(xml_tombstones(root)))
+
+
+def check_writes(snapshot: Snapshot, salt: bytes | None, current: tuple[str | None, Policy]) -> str:
+    """Return the verified policy fingerprint or refuse the whole archive or migration."""
+    digest, policy = current
+    if digest is None:
+        raise StorageError("The policy file has errors. Run kite policy check")
+    for note in snapshot.notes:
+        place = place_of(note.scope, note.project, note.project)
+        for item in note.contributors:
+            text = item.text or note.text
+            parts = windows(text)
+            sources = windows(item.source) if item.source is not None else iter(())
+            topics = tuple(chain.from_iterable(map(windows, item.topics)))
+            classes, _ = classify(next(parts), next(sources, None), topics, policy)
+            for part in chain(parts, sources):
+                classes |= classify(part, None, (), policy)[0]
+            repeated = salt and repeated_field(text, item.source, snapshot.tombstones, salt)
+            facts = NoteFacts(
+                classes, place, note.speaker, note.origin, item.trust, forgotten=bool(repeated)
+            )
+            decision = policy.decide_write(facts, Request(item.by))
+            if decision.action != "store":
+                raise StorageError(f"The local write rule {decision.rule} refused a note.")
+    return digest
 
 
 def same_memory(first: ET.Element, second: ET.Element) -> bool:

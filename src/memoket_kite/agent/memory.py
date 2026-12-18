@@ -175,8 +175,19 @@ class AgentMemory:
         if self.project is None:
             raise NoteError("run this in a project or give --project PATH")
 
-        def show(source: str, notes: tuple[AttachedNote, ...]) -> None:
-            preview(self._attachment_preview(source, notes))
+        @contextmanager
+        def show(source: str, notes: tuple[AttachedNote, ...]) -> Iterator[None]:
+            policy = self._policy()
+            recognized: dict[Note, ReadGroups] = {}
+            shown = self._attachment_preview(source, notes, policy, recognized)
+            preview(shown)
+            with access_index.locked_index(self.home, "grants"):
+                if (
+                    self._policy() != policy
+                    or self._attachment_preview(source, notes, policy, recognized) != shown
+                ):
+                    raise NoteError("access changed during the preview. Try again")
+                yield
 
         with self._evict_changed_attachments_on_exit():
             return self._attached.add(path, name, self.project, self._now(), show, self._record)
@@ -238,7 +249,7 @@ class AgentMemory:
                         decision.action != "share"
                         or policy.tier_of(classes, "same-project") == "ask"
                     ):
-                        hidden.update(note.topics)
+                        hidden.update(note.topic_labels)
                         hidden.update(note.entity_labels)
                 receipt = Receipt(op, self.caller.name, self.project.id, attached=row["name"])
                 return remember_dialogue(
@@ -283,12 +294,16 @@ class AgentMemory:
             Receipt("attach", caller.name, self._project_id, crossing=crossing),
         ).decisions(notes)
 
-    def _attachment_preview(self, name: str, notes: tuple[AttachedNote, ...]) -> dict:
+    def _attachment_preview(
+        self,
+        name: str,
+        notes: tuple[AttachedNote, ...],
+        policy: Policy,
+        recognized: dict[Note, ReadGroups],
+    ) -> dict:
         """Count holds before grants and identify grants that can release them."""
         assert self.project is not None
-        policy = self._policy()
         live = grants.list_grants(self._file, self._clock(), strict=True)
-        recognized: dict[Note, ReadGroups] = {}
 
         rows = self._attachment_decisions(notes, policy, PERSON, recognized)
         held = Counter(

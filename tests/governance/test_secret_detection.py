@@ -338,11 +338,11 @@ def test_an_unquoted_prose_value_counts_when_it_ends_its_clause(ending):
         "password = Secret{raw}",
     ],
 )
-def test_an_unquoted_prose_value_followed_by_more_words_or_code_is_not_a_secret(text):
+def test_descriptions_and_code_after_password_labels_are_not_secrets(text):
     assert not holds_note_secret(text)
 
 
-def test_a_value_followed_by_more_words_is_not_read_unless_it_is_quoted():
+def test_a_version_like_value_followed_by_more_words_needs_quotes():
     password = chosen_passwords()[0]
     assert not holds_note_secret(f"The wifi password is {password} until Friday.")
     assert holds_note_secret(f'Ops said "the wifi password is {password}."')

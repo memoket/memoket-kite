@@ -6,7 +6,7 @@ A policy sets the rules for saving and reading shared agent memory and for raisi
 | --- | --- |
 | [`default-policy.json`](default-policy.json) | The profile `kite-default`, version `0.2`. The canonical copy. |
 | [`policy.schema.json`](policy.schema.json) | JSON Schema (draft 2020-12) for a profile and for your override file. |
-| [`values.json`](values.json) | BIP39 English words, published test cards with sources and dates, example IBANs and given names. |
+| [`values.json`](values.json) | BIP39 English words, published test cards with sources and dates, example IBANs, given names, spoken digits and contextual note terms. |
 | [`cases/`](cases/) | Conformance cases both implementations run. |
 | [`sync.mjs`](sync.mjs) | Writes the copies the Python package and the Claude plugin ship. `--check` fails when they drift. |
 | `$KITE_HOME/policy.json` | Your changes. Optional. `KITE_HOME` defaults to `~/.local/share/kite` and must be an absolute path or start with `~/`. |
@@ -25,8 +25,8 @@ Strict to loose. A note's tier is the strictest tier among its classes. A note w
 
 | Tier | Meaning | Default read | Default write |
 | --- | --- | --- | --- |
-| `never` | never leaves or enters the memory | `withhold` | `refuse` |
-| `ask` | sensitive notes | `ask` unless the agent reads its own note in the same project | `store` |
+| `never` | blocks reads and new writes without erasing stored notes | `withhold` | `refuse` |
+| `ask` | sensitive notes | a card unless the same-project writer rule, a session approval or a grant covers every contribution | `store` |
 | `task` | work notes of one project | `share` | `store` |
 | `open` | may go anywhere | `share` | `store` |
 
@@ -37,11 +37,11 @@ Strict to loose. A note's tier is the strictest tier among its classes. A note w
 | `share` | read | text, kind, topics, source, project, date, writer, and `speaker: other` for a note with speaker `other` |
 | `summary` | read | a held note with kind, classes, project name when present, date, writer, and `speaker: other` for a note with speaker `other`. Text, topics and source stay private. |
 | `ask` | read | A `summary` marked `"held": "ask"` unless a session approval or saved grant covers the read. |
-| `withhold` | read | Nothing. A withheld note looks like no match and is not counted. |
+| `withhold` | read | Nothing in visible rows or match counts. Attachment status includes withheld notes in its raw total. |
 | `store` | write | the id of the stored note. An agent's note whose text equals a live note the same agent wrote in the same project, scope and speaker is not stored again, whatever that note's read action; the existing id comes back with `"existing": true`. |
-| `refuse` | write | `{index, field, code, rule}` without the text. `field` identifies the deciding field, `replaces` for an unavailable target, or `note` for a rule about the whole note. `code` is `secret`, `never`, `forgotten`, `policy` or `invalid` (`kite.write.invalid` for type or length errors). Secret refusals include a notice about `kite secret add NAME`, format or length limits, or keychain availability. |
+| `refuse` | write | `{index, field, code, rule}` without the text. `field` identifies the deciding field, `replaces` or `supersedes` for an unavailable target, or `note` for a rule about the whole note. `code` is `secret`, `never`, `forgotten`, `policy`, `read_only` for an attached id in `replaces` or `supersedes`, or `invalid` (`kite.write.invalid` for type or length errors). Secret refusals include a notice about `kite secret add NAME`, format or length limits, or keychain availability. |
 
-Only visible fields affect search, ranking, limits and counts. Classes shown on the card remain searchable after approval. `overview` counts held notes by class and excludes withheld notes.
+Only visible fields affect search, ranking, limits and match counts. Classes shown on the card remain searchable after approval. `overview` counts held notes by class. Its attachment status shows raw totals including withheld notes.
 
 ## Classes
 
@@ -60,7 +60,7 @@ Only visible fields affect search, ranking, limits and counts. Classes shown on 
 | --- | --- |
 | `tier` | the class's tier |
 | `alert` | the plugin treats the class as High and raises an alert when such an item is read into the model |
-| `talkOnly` | the class counts only in the lines of a 1:1, direct messages and read-only notes from attached memory |
+| `talkOnly` | the class counts only when `talk=True`, including conversation screening, group transcripts and attached facts |
 | `words` | words and phrases in English, Chinese and Japanese in the default profile |
 | `context` | entries in `words` subject to [context checks](#context-words-in-a-note) in notes. A class at `never` ignores this list. |
 | `except` | phrases that hold a word of the class but are not it (`bank holiday`, `passport.js`), blanked out before matching |
@@ -111,7 +111,7 @@ A saved grant can release a note held by `ask` only for the named agent in the b
 
 One grant must cover all classes that caused the hold. A `class` condition selects matching classes. A `tier` condition selects all classes at that tier. By default, a note about health and salary needs both classes in one grant. A hold without a deciding class cannot use a grant.
 
-Run `kite grants add --agent codex --class health` from the project to grant access for 182 days. Use [`kite grants`](../docs/agent-memory.md#grant-access-to-sensitive-notes) to list or revoke grants. KITE stores grants in the local memory database and drops expired entries on the next change. Damaged grants give no access. Exports include receipts but omit grants.
+Run `kite grants add --agent codex --class health` from the project to grant access for 182 days. Use [`kite grants`](../docs/agent-memory.md#grant-access-to-sensitive-notes) to list or revoke grants. KITE stores grants in the local memory database and drops expired entries on the next change. Damaged grants give no access. Archives include receipts but omit grants. JSONL contains full note text, including held notes, without read screening or receipts.
 
 When both input and output are terminals, the owner can read held notes under `kite.read.person`. Redirecting either stream applies the `cli` rules without grants.
 
@@ -265,25 +265,28 @@ The memory server reads every string a caller sends with a note, the same way wh
 | `source` | in note mode |
 | each topic | in label mode and in note mode; the topic keeps the classes of both readings (`tax_return` is `money` as a label, where `_` ends a word). Its `secret` comes from the note mode reading. |
 
-Each note takes the union of the classes found in its fields. KITE checks `talkOnly` classes for read-only notes from [attached memory](../docs/agent-memory.md#attach-existing-memory). These checks include cited lines and speaker names.
+Each note takes the union of the classes found in its fields. KITE sets `talk=True` when screening conversations, including group transcripts, and read-only notes from [attached memory](../docs/agent-memory.md#attach-existing-memory). These checks include cited lines and speaker names.
 
 ### Context words in a note
 
-A class's `context` list selects which of its `words` need context checks. Other words count on their own, even in code. Every word in a `never` class counts on its own.
+In notes and conversations, `health`, `salary`, `money`, `legal`, `family` and the talk-only `personal` class describe someone's own affairs. The [shared rules](values.json) apply to each occurrence. A work sentence and a disclosure can share a field.
 
-KITE checks each occurrence in this order.
+1. **Values** identify credentials and account or identity numbers independently. A money or pay label can also identify an amount. A product noun such as `payroll job` does not label a number elsewhere in the field.
+2. **Ownership and people** include a nearby personal pronoun, a name, a possessive or a relationship. `We` can describe individuals. Generic user capabilities, work roles, software compounds, administrative processes and policy statements do not establish ownership.
+3. **Implicit subjects** occur in personal notes. An appointment, pay review, medical result, court hearing or school pickup can stand on its own. Short headings and personal documents can identify private records. A date alone does not establish a person.
+4. **Explicit rules** take precedence. A class at `never` always checks its words. Added standalone words and words explicitly removed from `context` remain direct matches. The profile keeps its strong terms inside code. Context words in code need a qualifying value.
 
-1. **Value.** Even in code, the word counts if the field contains a strong value or its sentence contains another value before or after the word.
-2. **Possessive.** The word counts immediately after a possessive such as `your`, `Dana's` or 张三的. Whitespace, `*` and `_` may separate them.
-3. **Personal cue.** The word counts if the field contains a personal document or a separate cue such as `my`, `mom`, a time or a possessive name.
-4. **Named person.** The word counts if the sentence names a person or a Chinese name immediately precedes the word, unless the word forms part of a software term.
-5. **Software.** Otherwise the word counts unless its clause contains code or a software term outside the word itself.
+The note recognizer also checks `noteTerms` in [values.json](values.json) for medicines, specialists, procedures, income, credit, immigration, court proceedings and family events. They use the same person and product checks. Explicit policy words supply the explanation first. Conversation screening collects offsets for both sets of terms. The talk-only restriction still applies to `personal`.
+
+When work and a disclosure share a clause, a conjunction can separate the work action from the person's experience. A software term that directly qualifies the topic still matters, as in `surgery scheduling service`. Earnings verbs such as `takes home` and 每月实发 need a nearby amount. Amounts can use scales such as `grand` or 万. Product revenue and usage counts do not establish personal pay.
+
+A receipt needs ownership, a value or a purchase cue. Kinship terms can follow a possessive and up to two modifiers. Injury descriptions, rates of pay, debts and income also have phrase checks. Quoting or denying a personal fact can still disclose it. `kite policy explain` reports the matched words with their signals and identifies sensitive values by kind.
 
 | Note | Result | Reason |
 | --- | --- | --- |
 | `Kids mode` | No class | `mode` describes software. |
-| `Kids are 4 and 7. Keep this out of the repo.` | `family` | `repo` appears in a different sentence. |
-| `I moved the invoice job to cron.` | `money` | `I` is a personal cue. |
+| `Kids are 4 and 7. Keep this out of the repo.` | `family` | The first sentence gives the children's ages. |
+| `I moved the invoice job to cron.` | No class | The action concerns a scheduled job. |
 | `Priya out for surgery until the deploy freeze ends` | `health` | The sentence names a person. |
 | `Priya is refactoring the medical records importer` | No class | `medical records importer` is a software term. |
 | 张三做完手术，部署交给李四。 | `health` | The comma separates the two clauses. |
@@ -436,7 +439,7 @@ In fields about tests, KITE ignores published test cards and registry example IB
 
 KITE blanks code with spaces of equal length before checking cues and context words. Each blanked span counts as a software term. A trailing period after a source path such as `src/report.py` ends the sentence. Direct matches, context words labeling values and the health title pattern use the original text.
 
-- Fenced and inline code, calls such as `invoice()`, source paths such as `src/invoice.py` and dotted names such as `self.tax_rate` count as code. Dates, `SSN(000-12-3456)` and descriptions such as `MRI(brain + contrast)` remain text.
+- Fenced and inline code, route paths including Chinese segments, calls such as `invoice()`, source paths such as `src/invoice.py` and dotted names such as `self.tax_rate` count as code. Dates, `SSN(000-12-3456)` and descriptions such as `MRI(brain + contrast)` remain text.
 - Source extensions indicate code. Code folders and data extensions also indicate code outside personal folders. A home directory and its immediate children never count as code folders.
 - Personal folders and document extensions can identify personal documents. Files such as `scan.PDF` and `` `~/Downloads/labs.pdf` `` provide personal cues. Project files such as `README.md` do not. A document URL on a host other than GitHub, GitLab, Bitbucket or GitHub's content hosts counts as a personal document.
 - Email addresses, host names and other documents remain text. KITE ignores document extensions and software terms within documents. It reads Markdown link text separately from the target.
@@ -483,7 +486,7 @@ The ASCII terms of one list form one alternation in list order. The text is scan
 
 In note mode KITE scans the health title, standalone ASCII terms, ASCII context words labeling values, built-in labels, other ASCII context words, then standalone and contextual non-ASCII terms. Each group preserves list order. Context words count once per qualifying hit, even when both value and context checks pass.
 
-Context checks blank code and document extensions before applying `except`. Software and personal cues use the same text before class exceptions. Other checks use the text from step 1.
+Context, title and personal event checks blank code and document extensions before applying `except`. Software and personal cues use the same text before class exceptions. Other checks use the text from step 1.
 
 `matched` contains distinct keys per class. Conformance cases sort them by code point. Regex scans stop early once the shared hit count exceeds 50. Non-ASCII terms and independent [value checks](#values-in-a-note) can still add keys.
 
@@ -534,9 +537,9 @@ A note also counts a password said in a sentence, such as `the wifi password is`
 3. A separator: `is`, `was`, `is:` or `was:` with spaces or tabs before and after it, or `:` or `=` with optional spaces or tabs around it. Matching is case-insensitive except for `PIN`.
 4. The value, which counts when it is:
    - quoted in `"`, `'` or backticks and holds 4 to 400 characters after trimming white space, unless it is in backticks and is an environment variable's name: an uppercase ASCII letter followed only by uppercase letters, digits and `_` (`` `DB_PASSWORD` ``), which says where the password is kept rather than giving it; or
-   - unquoted, ends its clause, and holds 4 to 400 characters with a digit, an ASCII punctuation mark other than `-` and `_`, or both uppercase and lowercase letters. An unquoted value runs to the next white space, quote, backtick, bracket, `;` or `,`, and a trailing `.`, `:`, `!` or `?` belongs to the sentence, not to the value.
+   - unquoted and 4 to 400 characters long with a digit, an ASCII punctuation mark other than `-` and `_`, or both uppercase and lowercase letters. An unquoted value runs to the next white space, quote, backtick, bracket, `;` or `,`, and a trailing `.`, `:`, `!` or `?` belongs to the sentence, not to the value.
 
-An unquoted value ends its clause when what follows it is the end of the text or a line break, with nothing but spaces or tabs between, or one or more of `.`, `,`, `;`, `:`, `!`, `?`, `)`, `]` and closing quotes followed by the end of the text or white space, so a password inside quoted speech still counts. A value followed by more of the sentence (`SHA-256 hashed`, `Reset on Friday`, `self.pw2 in the fixture`) describes the password rather than giving it, and a value followed by `(`, `[` or `{` (`hashPassword(plain)`, `Annotated[str, ...]`) is code. Two unquoted values that end their clause are not values either:
+An unquoted value ends its clause when what follows it is the end of the text or a line break, with nothing but spaces or tabs between, or one or more of `.`, `,`, `;`, `:`, `!`, `?`, `)`, `]` and closing quotes followed by the end of the text or white space, so a password inside quoted speech still counts. When more words follow, a value must contain both an ASCII letter and a digit. KITE excludes member access, known technical terms and versioned words in this position. For example, `My password is Hunter2!x9 and my card` counts as a secret. Descriptions such as `SHA-256 hashed`, `Reset on Friday` and `self.pw2 in the fixture` pass, as do calls and indexing expressions such as `hashPassword(plain)` and `Annotated[str, ...]`. Two unquoted values that end their clause are not values either:
 
 - a member access with no digit, such as `config.password` in `password = config.password`, which is code;
 - a hyphen compound whose last part, in any case, is `only`, `protected`, `compliant`, `managed`, `generated`, `encrypted`, `hashed`, `encoded`, `enabled`, `based`, `free`, `safe`, `length`, `digit`, `digits`, `char`, `chars`, `character`, `characters`, `bit`, `bits`, `byte` or `bytes` (`MFA-protected`, `HTTPS-only`, `4-digit`). These words say how a password is kept or how long it is, and a chosen password rarely ends in one, so the list stays short.
@@ -545,7 +548,7 @@ The three kinds of value listed above never count here either: a template value,
 
 So `The admin password is stored in the team vault.`, `the password is auto-generated per user`, `The wifi password is <wifi-password>.`, `The password is SHA-256 hashed.`, `The password is MFA-protected.`, `password = hashPassword(plain)`, `` The password is `DB_PASSWORD` from the env file. `` and `The parser version pin is 2.31.0.` are stored, while the same password words followed by a quoted value, or by a value with a digit, a symbol or mixed case that ends its clause, are refused.
 
-Known limits, on both sides. A password followed by more words, such as `the wifi password is` and the value and then `until Friday`, is not recognized, because only a value that ends its clause is read. A password that is one plain word, all lowercase or all uppercase (a dictionary word, say), is not recognized when it is written unquoted, because it cannot be told apart from the next word of an ordinary sentence; neither is an unquoted password that ends in one of the hyphen parts above, nor one in backticks that is written like an environment variable's name. In the other direction, a quoted value counts whatever it holds, so a quoted description such as `the password is "SHA-256 hashed"` is still refused. An unquoted value stops at white space, a quote, a backtick, a bracket, `;` or `,`, so a password that holds one of these is read only up to it and, with more text after, is not recognized. Only the value right after the separator is read, so a sentence such as `the password was reset to` followed by the value is not recognized, and neither are other phrasings or languages.
+Known limits, on both sides. An unquoted password followed by more words can be missed if it looks like a version or lacks a letter or a digit. A password that is one plain word, all lowercase or all uppercase (a dictionary word, say), is not recognized when it is written unquoted, because it cannot be told apart from the next word of an ordinary sentence; neither is an unquoted password that ends in one of the hyphen parts above, nor one in backticks that is written like an environment variable's name. In the other direction, a quoted value counts whatever it holds, so a quoted description such as `the password is "SHA-256 hashed"` is still refused. An unquoted value stops at white space, a quote, a backtick, a bracket, `;` or `,`, so a password that holds one of these is read only up to it and, with more text after, is not recognized. Only the value right after the separator is read, so a sentence such as `the password was reset to` followed by the value is not recognized, and neither are other phrasings or languages.
 
 ### Value secrets
 
@@ -563,7 +566,9 @@ In note mode, KITE checks the whole field for credentials, including values insi
 
 **Labels.** A label needs a matching value. `Pin the numpy version`, `password reset flow` and `Sign-in: OIDC / OAuth2` pass. Separators include punctuation, assignment signs and words such as `is`. Up to four words can identify the credential, as in `the PIN for the office printer is 4455`. A label can end a camelCase name. Tables support up to 22 cells across and 20 rows below a header. SQL inserts pair columns with their values.
 
-**Codes and passwords.** KITE recognizes 4 to 12 digits for PINs and 3 to 12 for card security codes. All-zero codes, counts and plain years without a separator are excluded. Nonnumeric passwords without a separator must mix letters with digits or punctuation other than hyphens and underscores. Login pairs exclude protocol and version names. A security answer must end its clause. An answer label following a security question must appear on the same line within 160 units.
+**Codes and passwords.** KITE recognizes 4 to 12 digits for PINs and 3 to 12 for card security codes. A credential label also accepts English or Chinese digit words listed in `values.json`. The matcher reads up to 12 words, allowing spaces, tabs, commas, enumeration commas and hyphens between them. All-zero codes, counts and plain years without a separator are excluded. Nonnumeric passwords without a separator must mix letters with digits or punctuation other than hyphens and underscores. Login pairs exclude protocol and version names. A security answer must end its clause. An answer label following a security question must appear on the same line within 160 units.
+
+**Unlabelled passwords.** In notes, KITE checks isolated tokens of 10 to 64 characters for mixed case, digits, a symbol outside the Base64 alphabets and sufficient character variety. It requires at least two digits or two such symbols. It skips email addresses, repeated or sequential runs and common template shapes. A password made only of letters and numbers needs another signal. `kite policy explain` reports the kind of credential without printing its value.
 
 **Cards.** KITE checks 13 to 19 digits written together or in groups separated by spaces, slashes or hyphens. Lengths of 13, 14, 17 and 18 digits also require a card word in the field. Published test numbers and valid Chinese resident IDs are excluded. A security code beside `test card` or a published test number in a field about tests counts as test data. Masked cards can indicate `money` without revealing a full number.
 
@@ -583,7 +588,7 @@ In note mode, KITE checks the whole field for credentials, including values insi
 **PIN and other codes**
 
 ```
-(?<![A-Za-z0-9])pin(?:码|碼|コード|番号)|(?<![A-Za-z0-9])(?:(?:card|atm|debit|bank)?pin(?:[ \t_-]?(?:code|number|no|num))?|otp|one[ \t-]time[ \t-](?:code|password|passcode|pin)|(?:verification|2fa|mfa|sms|door|gate|alarm|disarm|lock|garage|keypad|entry|access|unlock|lockbox|login|log[ \t-]in|sign[ \t-]?in|auth|authentication|authenticator|confirmation)[ \t_-]code|(?:your|the|my)(?:[ \t]+[0-9]{1,2}[ \t-]?digit)?[ \t]+code|(?:safe|lock|locker|padlock)[ \t]+(?:combination|combo))(?![A-Za-z0-9])|验证码|驗證碼|校验码|校驗碼|动态码|動態碼|门禁码|門禁碼|暗証番号|暗証コード|認証コード|確認コード|認証番号|確認番号|ワンタイムパスワード
+(?<![A-Za-z0-9])pin(?:码|碼|コード|番号)|(?<![A-Za-z0-9])(?:(?:card|atm|debit|bank)?pin(?:[ \t_-]?(?:code|number|no|num))?|otp|one[ \t-]time[ \t-](?:code|password|passcode|pin)|(?:verification|2fa|mfa|sms|d\x6for|gate|alarm|disarm|lock|garage|keypad|entry|access|unlock|lockbox|locker|safe|entrance|intercom|pass|login|log[ \t-]in|sign[ \t-]?in|auth|authentication|authenticator|confirmation)[ \t_-]code|(?:your|the|my)(?:[ \t]+[0-9]{1,2}[ \t-]?digit)?[ \t]+code|(?:safe|lock|locker|padlock)[ \t]+(?:combination|combo))(?![A-Za-z0-9])|验证码|驗證碼|校验码|校驗碼|动态码|動態碼|门禁码|門禁碼|解锁码|解鎖碼|开门码|開門碼|进门码|進門碼|通行码|通行碼|暗証番号|暗証コード|認証コード|確認コード|認証番号|確認番号|ワンタイムパスワード
 ```
 
 **Code requiring a separator**
@@ -672,7 +677,7 @@ A read raises an alert when a High item enters the model context. A held note di
 
 ## Receipts
 
-KITE appends receipts to `<memory>.kite/receipts.jsonl` under the log's lock and flushes them before returning. When a note write is known to have committed before a receipt failure, KITE reports that the memory changed. An interruption can leave an attachment change pending. Run `kite memory attached` to finish recovery before retrying. For `agents.sqlite3`, the sidecar uses the XML alias, so the log is `agents.xml.kite/receipts.jsonl`. Access requests leave a receipt even if no notes are released. Attach and detach receipts record the name in `attached`, the project id and the operation id.
+KITE appends receipts to `$KITE_HOME/memory/agents.xml.kite/receipts.jsonl` by default and flushes them under the log's lock before returning. Every `.sqlite3` database uses the corresponding `.xml.kite` folder. See [custom database paths](../docs/agent-memory.md#files-backups-and-limits). When a note write is known to have committed before a receipt failure, KITE reports that the memory changed. An interruption can leave an attachment change pending. Run `kite memory attached` to finish recovery before retrying. Access requests leave a receipt even if no notes are released. Attach and detach receipts record the name in `attached`, the project id and the operation id.
 
 If a read stops while the receipt log lock is busy, KITE saves its receipt in `receipts.stopped/` beside the log. Readers include it there until the next writer appends it to the log.
 

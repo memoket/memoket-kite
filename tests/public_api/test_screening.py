@@ -12,6 +12,8 @@ from memoket_kite.mcp.screening import DialogueScreen
 
 @pytest.mark.parametrize("stop", [*".!?。！？；;", "\r", "\n", "\r\n", "\u2028", "\u2029"])
 def test_screen_preserves_public_clauses_and_spacing(stop):
+    if stop.isspace():
+        stop = "." + stop
     text = f"Ship today{stop}\tMy doctor called{stop}  OK"
     screen = DialogueScreen("team", [text])
     assert screen.field(text, "teamL1") == f"Ship today{stop}\t[held]{stop}  OK"
@@ -131,3 +133,79 @@ def test_screen_masks_quoted_copies_of_a_credential():
     assert visible == 'My password is [password]. Use "[password]". [held].'
     assert screen.private[0].original == "My doctor uses ([password])."
     assert screen.values == 3
+
+
+@pytest.mark.parametrize(
+    ("cue", "prefix", "held"),
+    [
+        ("My records.", "My records.", []),
+        ("My medical team called.", "[held].", ["My medical team called."]),
+    ],
+)
+def test_screen_keeps_a_product_sentence_separate_from_a_personal_cue(cue, prefix, held):
+    text = f"{cue} We shipped the medical records importer. Ship today."
+    screen = DialogueScreen("team", [text])
+    visible = screen.field(text, "teamL1")
+    assert visible == f"{prefix} We shipped the medical records importer. Ship today."
+    assert [row.original for row in screen.private] == held
+
+
+@pytest.mark.parametrize(
+    "held",
+    [
+        "My doctor saw Ms.\n  Canary today.",
+        "My doctor saw Ms.\n\nCanary today.",
+        "My doctor saw https://example.\norg/Canary today.",
+        "My daughter,\n Ms.\n Canary, arrived.",
+        "My doctor\n learned about\n Canary.",
+        "My doc\n  tor saw Canary today.",
+    ],
+)
+def test_screen_preserves_complete_wrapped_sentences(held):
+    text = f"{held}\n  Ship Friday."
+    screen = DialogueScreen("team", [text])
+    visible = screen.field(text, "teamL1")
+    assert "Canary" not in visible and "Ship Friday." in visible
+    assert [row.original for row in screen.private] == [held]
+
+
+def test_screen_protects_repeated_wrapped_credentials():
+    text = "My password is Hun\nter2!x9\nUse Hunter2!x9: once."
+    screen = DialogueScreen("team", [text])
+    visible = screen.field(text, "teamL1")
+    assert "Hun" not in visible and "ter2" not in visible and "x9" not in visible
+
+
+def test_unpunctuated_indented_continuations_stay_private():
+    text = "My doctor saw\n  Canary\n  this morning"
+    screen = DialogueScreen("team", [text])
+    assert "Canary" not in screen.field(text, "teamL1")
+    assert [row.original for row in screen.private] == [text]
+
+
+@pytest.mark.parametrize("label", ["My passport no.", "My passport Nr.", "My bank account no."])
+def test_screen_keeps_number_abbreviations_with_their_values(label):
+    held = f"{label} ZX5473912."
+    text = f"🌿 Start here. {held} Ship Tuesday."
+    screen = DialogueScreen("team", [text])
+    assert screen.field(text, "teamL1") == "🌿 Start here. [held]. Ship Tuesday."
+    assert [row.original for row in screen.private] == [held]
+
+
+def test_screen_holds_an_unassigned_value_even_with_another_hit_in_the_same_class():
+    text = "My passport is valid. ZX5473912. My passport expires in May."
+    screen = DialogueScreen("team", [text])
+    assert screen.field(text, "teamL1") == "[held]"
+    assert [row.original for row in screen.private] == [text]
+
+
+def test_screen_treats_a_negative_answer_as_a_sentence_boundary():
+    text = "My doctor said no. Ship Wednesday."
+    screen = DialogueScreen("team", [text])
+    assert screen.field(text, "teamL1") == "[held]. Ship Wednesday."
+
+
+def test_screen_rejects_compact_copies_of_fullwidth_identifiers():
+    text = "My passport no. ＺＸ５４７３９１２."
+    screen = DialogueScreen("team", [text])
+    assert screen.contains_value("reference_zx54_73912")

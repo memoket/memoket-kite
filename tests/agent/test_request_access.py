@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from datetime import datetime, timezone
 
 import pytest
 
@@ -194,6 +195,44 @@ async def test_only_current_ask_cards_in_this_project_can_be_requested(
     first, second = _records(reader)
     assert first["refused"] == second["refused"] == len(excluded)
     assert not first["notes"] and [row["id"] for row in second["notes"]] == [health]
+
+
+@pytest.mark.parametrize("choice", ["once", "always"])
+async def test_access_excludes_old_revisions_even_with_class_approval(open_as, choice):
+    writer, reader = open_as("cursor"), open_as()
+    old = remember_id(writer, VISIT)
+    current = remember_id(writer, "My dentist visit moved to Tuesday.", supersedes=[old])
+    expired = remember_id(writer, "My MRI was on Tuesday.", valid_until="2026-12-04")
+    excluded = [old, expired]
+    for key in excluded:
+        assert reader.history(key)["notes"][0]["requestable"] is False
+    questions = []
+    async with _client(reader, questions, choice) as client:
+        denied = {"granted": False, "not_requestable": excluded}
+        assert await _request(client, excluded) == denied
+        assert not questions
+        result = await _request(client, [*excluded, current])
+        assert result["not_requestable"] == excluded
+        assert [row["id"] for row in result["notes"]] == [current]
+        assert await _request(client, excluded) == denied
+    assert len(questions) == 1
+    assert [row["id"] for record in _records(reader) for row in record["notes"]] == [current]
+
+
+async def test_access_rechecks_expiry_after_approval(open_as, home):
+    key = remember_id(open_as("cursor"), VISIT, valid_until="2026-12-05")
+    reader = open_as()
+
+    async def approve_tomorrow(_context, _params):
+        reader._clock = lambda: datetime(2026, 12, 6, tzinfo=timezone.utc)
+        return types.ElicitResult(action="accept", content={"answer": "always"})
+
+    async with Client(
+        create_server(reader), mode="legacy", elicitation_callback=approve_tomorrow
+    ) as client:
+        assert await _request(client, [key]) == {"granted": False, "not_requestable": [key]}
+    assert not grants.load(home)
+    assert _records(reader)[-1]["refused"] == 1
 
 
 async def test_no_elicitation_returns_a_terminal_command_for_all_classes(open_as, demo):

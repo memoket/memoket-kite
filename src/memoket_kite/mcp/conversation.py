@@ -29,14 +29,44 @@ from memoket_kite.remember import build_session
 from memoket_kite.storage import append_locked
 
 
-def _public_vocabulary(screen: DialogueScreen, vocab: Vocab, hidden: set[str]) -> None:
-    """Limit the extraction prompt to public topic and entity codes."""
+def _held_labels(memory: Memory, policy: Policy) -> set[str]:
+    """Apply the dialogue policy to facts in a standalone evaluation file."""
+    store, vocab = memory._book._store, memory._book._vocab
+    hidden = set()
+    for fact in store.facts.values():
+        labels = topic_branch(fact.topics, vocab)
+        labels.update(entity_labels(fact.entities, vocab))
+        labels.update(fact.obj, fact.place, fact.event)
+        if not labels:
+            continue
+        text = [fact.text, fact.who, fact.unit, fact.unit_date, fact.t]
+        for key in fact.src:
+            line = store.lines[key]
+            text.extend((line.text, line.who))
+        classes = frozenset().union(*fact_classes(policy, text, labels))
+        if policy.tier_of(classes, "same-project") in {"ask", "never"}:
+            hidden.update(labels)
+    return hidden
+
+
+def _screen_labels(screen: DialogueScreen, vocab: Vocab, hidden: set[str]) -> None:
+    """Hold every name of a symbol if any of its labels is private."""
     for symbols in (vocab.topics, vocab.entities):
         for code in symbols:
-            labels = entity_labels([code], vocab) if symbols is vocab.entities else [code]
+            if symbols is vocab.entities:
+                labels = set(entity_labels([code], vocab))
+            else:
+                labels = {code, *vocab.topics[code].aliases}
             classes = frozenset().union(*fact_classes(screen.policy, (), labels))
-            if screen.contains_value(code) or screen.tier(code, classes) in {"ask", "never"}:
+            if screen.tier(code, classes) in {"ask", "never"} or any(
+                screen.contains_value(label) or screen.held_label(label) for label in labels
+            ):
+                screen.protect_labels(labels)
                 hidden.add(code)
+
+
+def _public_vocabulary(vocab: Vocab, hidden: set[str]) -> None:
+    """Keep the full taxonomy for local proposal validation, render only public codes."""
     public = copy(vocab)
     public.topics = {
         code: topic
@@ -63,12 +93,19 @@ def _accepted(
         text = xml_text(fact["content"])
         fact["content"] = text
         branch = topic_branch(fact["topics"], staged)
-        labels = list(branch)
-        labels.extend(code for key in ("obj", "place", "event") for code in fact.get(key, ()))
+        labels = [code for key in ("obj", "place", "event") for code in fact.get(key, ())]
         labels.extend(entity_labels(fact["entities"], staged))
         labels.extend(entity_labels(hidden.intersection(fact["entities"]), loaded))
-        classes = frozenset().union(*fact_classes(screen.policy, [text, fact["who"]], labels))
-        if any(screen.contains_value(value) for value in (text, fact["who"], *labels)):
+        fields = [text, fact["who"], fact.get("t", ""), fact.get("dur", "")]
+        classes = frozenset().union(*fact_classes(screen.policy, fields, [*labels, *branch]))
+        labels.extend(fact["topics"])
+        for code in branch - loaded.topics.keys():
+            if code in staged.topics:
+                labels.append(code)
+                labels.extend(staged.topics[code].parents)
+        if any(screen.contains_value(value) for value in (*fields, *labels)) or any(
+            screen.held_label(label) for label in labels
+        ):
             classes |= {"secret"}
         decision = screen.decision(text, classes)
         receipt.decided(decision.rule)
@@ -115,7 +152,8 @@ def remember_dialogue(
     tombstones: Sequence[Tombstone] = (),
     salt: bytes = b"",
 ) -> dict[str, object]:
-    hidden = set() if hidden is None else hidden
+    if hidden is None:
+        hidden = _held_labels(memory, policy)
     messages = [
         {**message, "time": xml_text(message["time"])} if "time" in message else message
         for message in messages
@@ -123,17 +161,23 @@ def remember_dialogue(
     fields = [value for message in messages for value in message.values()]
     if title is not None:
         fields.append(title)
+        hidden.add(title)
     with private.transaction(path) as db:
         screen = DialogueScreen(
             session_id,
             fields,
             policy,
+            hidden=hidden,
             caller=Caller.agent(receipt.agent),
             tombstones=tombstones,
             salt=salt,
             forgotten=private.forgotten(db),
         )
         dialogue, safe_title = screen.dialogue(messages, title)
+        _screen_labels(screen, memory._book._vocab, hidden)
+        screen.finalize(dialogue)
+        if date and screen.restricted_label(date):
+            raise KiteError("Cannot use the supplied date under the memory policy.")
         receipt.private_sentences = len(screen.private)
         previous = memory._book
         try:
@@ -146,7 +190,7 @@ def remember_dialogue(
             ]
             validate()
             loaded, staged, facts = memory._extract_session(
-                session, True, lambda vocab: _public_vocabulary(screen, vocab, hidden)
+                session, True, lambda vocab: _public_vocabulary(vocab, hidden)
             )
             kept = _accepted(screen, facts, loaded, staged, hidden, receipt, attachment)
             if available is not None and len(kept) > available:

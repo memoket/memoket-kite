@@ -246,6 +246,25 @@ def test_policy_show_prints_the_merged_policy(kite, write_policy):
     assert "escrow" in shown["classes"]["money"]["words"]
 
 
+def test_policy_explain_names_evidence_without_printing_the_password(kite):
+    value = "Yk8%aL3!q2Pz"
+    code, out, _ = kite("policy", "explain", "Zara's niece used " + value)
+    assert code == 0 and value not in out
+    assert "family (niece)" in out and "secret (password)" in out
+
+
+def test_policy_explain_shows_why_a_term_applies(kite):
+    code, out, _ = kite("policy", "explain", "My dentist called.")
+    assert code == 0 and "health (dentist) [first person]" in out
+
+
+def test_policy_explain_names_the_value_kind_without_printing_the_number(kite):
+    iban = "GB94FAKE00000000000000"
+    code, out, err = kite("policy", "explain", "-", stdin=iban)
+    assert code == 0 and "money (iban) [value]" in out
+    assert iban not in out + err
+
+
 def test_policy_explain_decides_your_write_as_yours(kite, write_policy):
     write_policy(
         {"rules": {"write": [{"id": "no-user", "if": {"agent": "user"}, "then": "refuse"}]}}

@@ -34,21 +34,33 @@ def attach(owner, path, name=None):
     return previews[0]
 
 
-def test_attach_requires_an_interactive_terminal(terminal, book, open_as):
+def test_attach_requires_an_interactive_terminal(terminal, book, open_as, monkeypatch):
     for stdin, stdout in [(True, False), (False, True)]:
         for operation in (("attach", str(book)), ("detach", "team-call")):
             code, _, error = terminal("memory", *operation, stdin=stdin, stdout=stdout)
             assert code == 1 and "interactive terminal" in error
     with pytest.raises(NoteError, match="interactive"):
         attach(open_as(), book)
+    monkeypatch.setattr("sys.stdin.readline", lambda: "Yes\n")
     code, preview, error = terminal("memory", "attach", str(book))
     assert code == 0, error
     assert "team-call: 3 notes, 1 shared, 1 held, 1 withheld" in preview
-    assert "family 1" in preview
+    assert preview.index("family 1") < preview.index("[y/N]") < preview.index("attached team-call")
     code, table, _ = terminal("memory", "attached", stdout=False)
     assert code == 0 and str(book) in table and "team-call" in table
     assert "team-call: 3 notes (ok)" in terminal("overview")[1]
     assert terminal("memory", "detach", "team-call")[0] == 0
+
+
+@pytest.mark.parametrize("answer", ["no\n", "\n", "", "maybe\n"])
+def test_attach_requires_explicit_confirmation(terminal, book, owner, monkeypatch, answer):
+    monkeypatch.setattr("sys.stdin.readline", lambda: answer)
+    code, preview, error = terminal("memory", "attach", str(book))
+    assert code == 1 and "cancelled" in error
+    assert preview.index("family 1") < preview.index("[y/N]")
+    assert not (owner.home / "attached.json").exists()
+    assert not attached_name(book, home=owner.home)
+    assert not read_receipts(owner)
 
 
 @pytest.mark.parametrize(
@@ -353,3 +365,23 @@ def test_attached_topics_count_once_per_note(owner, book, open_as):
     overview = open_as().overview()
     assert list(overview["totals"]["topics"].items()) == [("schedule", 1), ("calendar", 1)]
     assert overview["notes"][0]["topics"] == ["schedule", "calendar", "schedule"]
+
+
+@pytest.mark.parametrize("change", ["grant", "policy"])
+def test_attach_rechecks_access_after_confirmation(
+    owner, terminal, monkeypatch, book, write_policy, change
+):
+    def confirm():
+        if change == "grant":
+            owner.add_grant("codex", ["family"])
+        else:
+            rule = {"id": "allow-family", "if": {"class": "family"}, "then": "share"}
+            write_policy({"rules": {"read": [rule]}})
+        return "yes\n"
+
+    monkeypatch.setattr("sys.stdin.readline", confirm)
+    code, preview, error = terminal("memory", "attach", str(book))
+    assert "family 1" in preview
+    assert code == 1 and "preview" in error
+    assert not attached_name(book, home=owner.home)
+    assert all(event["op"] != "attach" for event in read_receipts(owner))
