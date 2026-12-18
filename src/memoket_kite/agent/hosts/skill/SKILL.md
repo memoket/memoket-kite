@@ -5,7 +5,7 @@ description: Shared memory across coding agents and sessions, kept by KITE on th
 
 # KITE shared memory
 
-The `kite_memory` tools let you share notes with the user and other agents across sessions. The same read policy covers read-only notes from attached memory.
+Use only the local `kite_memory` MCP tools (`kite-memory` in Gemini CLI) to store and read KITE memory. The same policy covers shared notes and conversations in attached memory.
 
 ## When to call each tool
 
@@ -17,6 +17,7 @@ The `kite_memory` tools let you share notes with the user and other agents acros
 - Use `request_access` only for notes marked `requestable: true` that the task needs. Group their ids in one call and explain why. Respect a refusal.
 - “Allow for this session” lets you read held notes in the approved classes in this project until disconnect. For a hold without a deciding class, it covers only the requested ids. It saves no grant and cannot authorize a merge, supersession, replacement or deletion.
 - Use `remember` for decisions and their reasons, user preferences, project conventions, todos and lessons that will matter in a later session.
+- Use `remember_conversation` to save a conversation to an attached memory. Give each message a `role` and `content`, plus `time` if known. If several memories are attached, pass the `memory` name from `overview`. KITE sends the screened dialogue to the configured model provider for extraction.
 - Use `forget` when the user says a note is wrong, outdated or private. Give the reason.
 
 ## Writing notes

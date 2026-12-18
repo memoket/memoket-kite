@@ -136,7 +136,7 @@ def configure_memory(commands: argparse._SubParsersAction, files: argparse.Argum
         "--private",
         type=Path,
         metavar="PATH",
-        help="forget private sentences by session id for this codebook",
+        help="forget private entries by session id for this codebook",
     )
     forget.set_defaults(run=_forget)
 
@@ -239,23 +239,22 @@ def configure_memory(commands: argparse._SubParsersAction, files: argparse.Argum
     export = upkeep.add_parser(
         "export",
         parents=[files],
-        help="write the memory, its salt, its receipts and the policy to one private file",
-        description="Write one private .tar.gz file with the memory file, its salt, its "
-        "receipts, the policy file and a manifest of checksums, for a backup or another "
-        "computer. The file holds the salt and the full text of every note. PATH must not "
-        "exist yet.",
+        help="write a private archive or export full notes as JSON lines",
+        description="Back up notes, receipts and a checksum manifest in a private .tar.gz "
+        "archive with salt and policy files when present. JSON lines include held text "
+        "without read screening. PATH must not exist yet.",
     )
     export.add_argument("path", type=Path, metavar="PATH", help="the file to write")
     export.add_argument(
         "--jsonl",
         action="store_true",
-        help="instead write every note with its full text as JSON lines, one note per line",
+        help="write full note text, including held notes, as JSON lines without receipts",
     )
     export.set_defaults(run=_memory_export)
     imported = upkeep.add_parser(
         "import",
         parents=[files],
-        help="install a file written by kite memory export",
+        help="install an archive written by kite memory export",
         description="Check an export's manifest, checksums and memory file, then install it. "
         "A memory without notes takes it directly. A memory with notes is replaced only with "
         "--replace, which first keeps the current memory as an export in its sidecar folder, "
@@ -272,8 +271,7 @@ def configure_memory(commands: argparse._SubParsersAction, files: argparse.Argum
     imported.add_argument(
         "--accept-policy",
         action="store_true",
-        help="when the export was made under other policy rules, let agents read its notes "
-        "under the rules of this KITE folder",
+        help="accept a policy mismatch only. All local write checks still apply",
     )
     imported.set_defaults(run=_memory_import)
     attach = upkeep.add_parser(
@@ -289,7 +287,9 @@ def configure_memory(commands: argparse._SubParsersAction, files: argparse.Argum
     attached = upkeep.add_parser("attached", parents=[files], help="list attached memory")
     attached.set_defaults(run=_memory_attached)
     private = upkeep.add_parser(
-        "private", parents=[location], help="show sentences held locally for a codebook"
+        "private",
+        parents=[location],
+        help="show private entries for a codebook, including retained metadata",
     )
     private.add_argument("path", type=Path, metavar="PATH")
     private.set_defaults(run=_memory_private)
@@ -391,9 +391,9 @@ def _memory_attached(args: argparse.Namespace) -> int:
 def _memory_private(args: argparse.Namespace) -> int:
     sentences = _memory(args, private=args.path).private_sentences(args.path)
     if not sentences:
-        print("no private sentences")
+        print("no private entries")
         return 0
-    rows = [("SESSION", "LINE", "PLACEHOLDER", "SENTENCE")]
+    rows = [("SESSION", "LINE", "PLACEHOLDER", "ENTRY")]
     for item in sentences:
         rows.append(
             (
@@ -573,7 +573,7 @@ def _forget(args: argparse.Namespace) -> int:
         count = _memory(args, private=args.private).forget_private(
             args.private, args.ids, reason=args.reason
         )
-        print(f"forgot {count} private sentence{'s' if count != 1 else ''}")
+        print(f"forgot {count} private {'entry' if count == 1 else 'entries'}")
         return 0 if count else 1
     result = _memory(args).forget(args.ids, reason=args.reason, chain=args.chain)
     for note_id in result["forgot"]:
@@ -892,7 +892,7 @@ def _receipt_row(record: dict) -> tuple[str, str, str, str, str]:
         if record.get(key):
             done.append(f"{record[key]} {key}")
     if count := record.get("private_sentences"):
-        done.append(f"{count} private sentence{'s' if count != 1 else ''}")
+        done.append(f"{count} private {'entry' if count == 1 else 'entries'}")
     if record.get("op") == "prune":
         done.extend(f"{record.get(key, 0)} {key}" for key in ("pruned", "deferred"))
     for key in ("forgot", "moved", "superseded", "merged", "withdrawn", "extended"):

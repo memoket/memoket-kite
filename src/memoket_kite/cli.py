@@ -158,8 +158,8 @@ def _policy_check(args: argparse.Namespace) -> int:
     )
     if policy.declared_base == "kite-default@0.1":
         print(
-            "Your kite-default@0.1 override no longer inherits kite.read.others-words, "
-            "so agents read other people's words in full unless another rule limits access."
+            "With your kite-default@0.1 override, agents can read quotes marked "
+            "speaker: other in full unless a rule limits access."
         )
     return 0
 

@@ -103,7 +103,7 @@ def transaction(path: Path) -> Iterator[sqlite3.Connection]:
         if prepared:
             raise
         raise StorageError(
-            "Could not save private sentences. KITE did not call the model provider."
+            "Could not save private entries. KITE did not call the model provider."
         ) from None
 
 
@@ -139,7 +139,7 @@ def write_private(
             if db is None:
                 connection.commit()
     except (OSError, StorageError, sqlite3.Error, ValueError):
-        raise StorageError("Could not save private sentences.") from None
+        raise StorageError("Could not save private entries.") from None
 
 
 def forget_private(
@@ -187,7 +187,7 @@ def forget_private(
                 db.commit()
                 edit.commit()
     except (OSError, sqlite3.Error, ValueError, TypeError):
-        raise StorageError("Could not forget private sentences.") from None
+        raise StorageError("Could not forget private entries.") from None
 
 
 def read_private(path: Path) -> list[PrivateSentence]:
@@ -224,4 +224,4 @@ def read_private(path: Path) -> list[PrivateSentence]:
                     )
                 return result
     except (OSError, StorageError, sqlite3.Error, ValueError, TypeError, RecursionError):
-        raise StorageError("Could not read private sentences.") from None
+        raise StorageError("Could not read private entries.") from None

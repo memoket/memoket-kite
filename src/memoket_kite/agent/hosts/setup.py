@@ -62,6 +62,8 @@ SHIPPED_SKILLS = frozenset(
         "848b807418314aaa2bf10c4f9a478a911dfe4c9fd3a7374dcee6eb963fe26fe3",
         "be3ca0343cbb06a490cf906a2aca391f10a455ef34420f7c1ae8a8b8fdef5fa6",
         "17473f98f9ea6da85efaad58108b42ab56a9dbd95db7fce887109bb490ca47a1",
+        "9ef5bea7b95d42d548722029b80bbd2910ee8dd99b28796f2cb44add1550f14d",
+        "617620a2c8b24bb444c18b906d50d474ddeef284ca81e5d0d32e7615d2f9c384",
     }
 )
 
@@ -427,7 +429,7 @@ def _retire(
     environ: Mapping[str, str],
     out: TextIO | None,
 ) -> None:
-    """Remove an unedited copy an earlier KITE put where Codex would list the skill twice.
+    """Remove a duplicate Codex skill when it matches an unedited KITE template.
 
     A copy in the shared skill's folder or in Claude Code's is that skill itself and is left
     alone, as is a file one of them links to. A link to one of them, a copy someone edited, or
@@ -477,7 +479,7 @@ def _retire(
 
 
 def _record_command(path: Path, kite: str, before: str | None) -> None:
-    """Write `kite.json` so the plugins can run this kite without relying on PATH.
+    """Save the executable path in `kite.json` for handoff in Claude Code.
 
     `before` is what the file held before the host commands ran; a file changed since stays.
     """
@@ -573,7 +575,6 @@ def setup(
     if entry and entry.matches and entry.scope == scope and not (force and entry.failure):
         if entry.failure:
             raise entry.cannot_start(host_name, server, f", then run {retry}")
-        # Running setup again is safe: the host keeps its entry, the skill and kite.json refresh.
         try:
             _refresh(skill, recorded, server[0], recorded_before, force)
         except _Changed as error:

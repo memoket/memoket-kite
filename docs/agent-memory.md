@@ -17,8 +17,9 @@ kite setup
 ```
 
 `kite setup` finds the agents on this computer and connects each one to the
-local MCP server `kite_memory`. Running it again changes nothing that is
-already in place. To connect only some agents, name them:
+local MCP server `kite_memory` (`kite-memory` in Gemini CLI). Running setup
+again can refresh the skill and `$KITE_HOME/kite.json` or remove an unedited
+duplicate Codex skill even if the registration matches. To select agents, run
 `kite setup cursor zed`. Without the `mcp` extra, setup stops before it
 changes anything and says what to install.
 
@@ -48,8 +49,8 @@ Setup installs the `kite-memory` skill in `~/.agents/skills`, which Codex and
 most other agents read, and in an agent's own skill folder where the agent
 does not read that one. Claude Desktop chat takes skills from your account
 instead: setup packs the skill as `kite-memory.zip` in `$KITE_HOME`, and you
-upload that ZIP in Customize > Skills, as setup reminds you. An
-unedited copy an earlier KITE put in `$CODEX_HOME/skills` is removed, so Codex
+upload that ZIP in Customize > Skills, as setup reminds you. Setup
+removes an unedited copy of the KITE skill in `$CODEX_HOME/skills` so Codex
 lists the skill once. A copy that is also Claude Code's skill stays. An edited
 copy, a copy reached through a link, or a link to another skill also stays,
 and setup says what to do with it.
@@ -99,8 +100,8 @@ An entry or skill that differs from KITE's is kept, and so is a
 `kite-memory.zip` whose skill differs or that setup cannot read: setup names it
 and goes on with the other agents. Use `kite setup NAME --force` to replace an
 entry. To replace an edited skill, delete it and run `kite setup NAME` again;
-`--force` replaces the skill too, along with the entry. A skill that an
-earlier KITE installed is upgraded without `--force`. Each result
+`--force` replaces the skill too, along with the entry. Setup updates unedited
+KITE skills without `--force`. Each result
 lists what setup did for that agent; after a failure it also gives the command
 that finishes the agent. For Claude Code and Codex, setup checks the effective
 server command and arguments before reporting success. Codex commands run from
@@ -205,7 +206,7 @@ keeping `everywhere` preferences, add this read rule to `$KITE_HOME/policy.json`
 | `history` | One `note_id` and optional `all_projects`. | Visible revisions of the note, with each decision before its successor. |
 | `request_access` | 1 to 100 `ids` and a nonblank `reason` up to 300 characters. | Approved notes or `"granted": false`. |
 | `remember` | `notes`, a batch of 1 to 20. | Per-note results, similar earlier notes and the ids of any superseded or removed notes. |
-| `remember_conversation` | A nonempty `messages` array. Each message has a nonblank `role` and `content` and an optional `time`, all strings. Optional `title` and `memory` strings. | A session id and counts of masked values and private sentences. |
+| `remember_conversation` | A nonempty `messages` array. Each message has a nonblank `role` and `content` and an optional `time`, all strings. Optional `title` and `memory` strings. | A session id and counts of masked values and private entries, including retained metadata. |
 | `forget` | 1 to 100 `ids`, optional `chain` (default false) and `reason` (`wrong`, `outdated`, `private`, or the default `unspecified`). | `forgot`, `not_found` and `guidance`. Source withdrawals add `withdrawn`. Dotted ids add a `read_only` list and instructions for the person to detach the memory. |
 
 ### Attach existing memory
@@ -226,7 +227,9 @@ kite memory detach team
 The preview counts shared, held and withheld notes under the CLI rules.
 It groups held notes by class and lists live grants that would release
 them. Review the preview and enter `y` or `yes` to attach. Pressing Enter,
-closing input or giving any other answer cancels the change.
+closing input or giving any other answer cancels the change. An attachment
+without append consent stays read-only. To enable appends, detach it and
+confirm a new attachment at a terminal. The file and directory must be writable.
 
 **Class grants and session approvals cover all matching held notes
 in the project**, including those added later. Detaching leaves the file
@@ -240,7 +243,8 @@ normalized file stem. The limits are 16 MiB per codebook and 20,000
 read-only notes in total. The registry stays local and is excluded from exports.
 
 The `attached` field in `overview` lists the project's attachments by name,
-note count and status. A missing, unreadable or oversized file contributes
+raw note count (including withheld notes) and status. A missing,
+unreadable or oversized file contributes
 no notes. Run `kite memory attached` for details. An unreadable registry
 disables reads from all attached memory. KITE checks for file changes on
 each read.
@@ -299,16 +303,20 @@ The same write rules check each extracted fact before KITE appends
 the session. KITE drops refused facts, including those in the `never` tier.
 It stores `ask` facts and checks access on each read.
 
-### Private sentences outside the codebook
+### Private entries outside the codebook
 
-KITE keeps the original sentences with recognized values masked, their
+`screened.private_sentences` counts held dialogue and retained metadata.
+The example above has three private entries, the title and both names,
+even though neither message is held.
+
+KITE keeps private entries with recognized values masked, their
 classes and their session and line ids in `<file>.kite/private.sqlite3`.
 Only the person can list them with `kite memory private PATH` at an
 interactive terminal. Both input and output must be terminals. An empty
-or missing store prints `no private sentences`. MCP reads and grants never
-return these sentences. Like keychain values, they stay out of exports.
+or missing store prints `no private entries`. MCP reads and grants never
+return these entries. Like keychain values, they stay out of exports.
 
-To erase the held sentences from a session, use the session id from the
+To erase private entries from a session, use the session id from the
 listing and the same XML path.
 
 ```bash
@@ -320,9 +328,10 @@ salted fingerprints in the notes database and beside the codebook. The
 codebook check applies even when a writer selects a different notes database
 or uses the evaluation server after detachment.
 Conversation writes, private reads and private deletions leave receipts with
-counts, without the private text or its classes. For a custom notes database,
-pass `--memory FILE` to both private commands. Unless you select another
-database, these commands use the one recorded at attachment time.
+counts, without the private text or its classes. For receipts and fingerprints,
+both commands use `--memory FILE` first, then `KITE_MEMORY`, then the database
+recorded for a registered attachment, then the default database. After detaching,
+pass `--memory FILE` to both private commands for a custom database.
 
 The codebook lock covers screening, extraction, private storage, append
 and receipt publication. A pending operation and a rollback copy in the
@@ -541,7 +550,7 @@ its id, action and deciding rule.
 | --- | --- |
 | `share` | Text, kind, topics, scope, source when present, project when present, writer and date. |
 | `summary` | A held note. You see its kind, classes, project when present, writer and date. Its text, source and topics stay private. |
-| `withhold` | The note is absent from results and totals. |
+| `withhold` | The note is absent from visible results and match counts. Attachment status includes it in the raw total. |
 
 A shared or held note also carries `"speaker": "other"` when it records
 someone else's words or has no recorded speaker. `kite recall` marks such a
@@ -617,10 +626,12 @@ together. For example, `pin: 4831` contains a secret, while `Pin the numpy
 version` does not. The checks also cover card numbers, wallet keys and
 seed phrases. They can miss passwords made of plain words.
 
-KITE stores sensitive notes such as health and salary information. Agents
-can read their own notes in the same project under `kite.read.own`. This
-requires origin `agent` and a matching writer. Other agents get a card
-unless you allow access. The `never` tier hides notes even from the writer.
+By default, agents can read their own sensitive notes in the same project
+under `kite.read.own`. This requires origin `agent` and a matching writer.
+KITE checks each contribution to a merged note. An unresolved `ask` gives
+the reader a card unless a session approval or grant covers the hold.
+Changing a class to `never` blocks reads and new writes without erasing
+existing notes.
 
 Overrides extending `kite-default@0.1` use 0.2. Your rules run after the
 `never` and forgotten-note checks and before the defaults. The defaults
@@ -792,7 +803,7 @@ KITE confirms that each new account is unused. It records the account
 identifiers and salted fingerprints of the exact values before writing the
 batch. These private records stay beside the receipt log, outside portable
 exports. Keep this folder with the database.
-An older account still uses the original memory prefix and name.
+If there is no recorded account identifier, KITE uses the memory prefix and name.
 
 SQLite commits each batch of names and placeholders together. Removal
 records the request when it erases the placeholder, even if the note is
@@ -899,8 +910,8 @@ there was none. The review's own receipt counts toward later reviews.
 | `kite memory extend ID --valid-until YYYY-MM-DD` | Extend a dated note, including one that expired. |
 | `kite memory prune` | Retire eligible fingerprints for close rewrites. Add `--every-days N` to skip runs that are not due. |
 | `kite memory repair` | Restore a damaged or missing file from its newest good snapshot, and tidy the memory's folder. See [Snapshots and repair](#snapshots-and-repair). |
-| `kite memory export PATH` | Write the memory, its salt, its receipts and the policy file to one private file. `--jsonl` writes every note with its full text instead. See [Back up and move](#back-up-and-move). |
-| `kite memory import PATH` | Install an export. `--replace` replaces a memory that has notes and keeps it to go back to. `--accept-policy` installs an export made under other policy rules. |
+| `kite memory export PATH` | Archive notes, receipts and any salt and policy files. `--jsonl` writes full note text, including held notes, without read screening or receipts. See [Back up and move](#back-up-and-move). |
+| `kite memory import PATH` | Install an export. `--replace` replaces a memory that has notes and keeps it to go back to. `--accept-policy` accepts only a policy mismatch. Local write checks still apply. |
 | `kite memory projects` | List the projects that have notes, with ids, note counts and the newest note. |
 | `kite memory move ID` | Run inside a project's new folder to move the notes of its old id there. |
 
@@ -1182,7 +1193,7 @@ to is ended instead, and the memory stays as it is.
 
 ### Back up and move
 
-Exports include receipts and placeholder notes. Grants, the index of secret
+Archives include receipts and placeholder notes. Grants, the index of secret
 names and keychain values stay on this computer. Import preserves the
 destination's local permissions and keychain items. On another computer,
 grant access again.
@@ -1227,10 +1238,10 @@ before indexing it.
 as JSON lines instead: one object per note with `id`, `kind`, `text`, `topics`,
 `source`, `scope`, `project`, `project_name`, `by`, `at`, `origin`, `speaker`,
 `trust`, `valid_until`, `superseded_by`, `superseded_at`,
-`superseded_by_agent` and `sources`. Here the main fields describe the original
-contribution and `sources` holds any additional ones. This is your view of
-the file, so read rules do not apply and held notes are included. The
-export has no limit on the number of notes.
+`superseded_by_agent`, `sources` and `primary_id`. Here the main fields describe the original
+contribution and `sources` holds any additional ones. JSONL bypasses read
+screening and includes held text. It contains no receipts and has no limit
+on the number of notes.
 
 `kite memory import PATH` accepts current archives and archives from KITE
 0.2 with `memory.xml`. Import checks the manifest, sizes, checksums, XML
@@ -1394,12 +1405,12 @@ Forgetting reaches the memory file and its folder only. Existing transcripts,
 model contexts, exports and other backups can still contain the original text.
 
 Use [the shared memory Python API](api.md#shared-agent-memory) for the same policy checks as the CLI.
-`Memory.load`, `memoket_kite.research.Codebook.load` and the [legacy server](mcp.md)
+`Memory.load`, `memoket_kite.research.Codebook.load` and the [evaluation server](mcp.md#engine-evaluation)
 refuse a governed XML file, checking the `governed` marker in the same read that
-loads it. Its notes reach a reader only through paths that apply the policy:
+loads it. The following interfaces apply the read policy:
 `kite recall`, `kite overview`, `kite history` and `kite memory review`, the `kite_memory` MCP
 server, and the `recall`, `query`, `overview`, `history` and `review` methods of the shared memory
-Python API.
+Python API. Full-text exports can include held notes without read screening.
 
 ## Remove it
 
@@ -1438,8 +1449,10 @@ for each listed name. Detaching removes the `<file>.kite/attached` marker
 and leaves the original codebook intact. Once the list is empty, remove
 `attached.json` and `attached.json.lock` if present.
 
-Detaching leaves private sentences in place. Use `kite memory private PATH`
+Detaching leaves private entries in place. Use `kite memory private PATH`
 and `kite forget --private PATH SESSION_ID` to erase individual sessions.
+After detaching, pass `--memory FILE` to both commands for a custom
+database so receipts and fingerprints go to the intended location.
 For a full erase, stop all servers using the codebook and remove
 `<file>.kite/private.sqlite3` and its `-journal`, `-wal` and `-shm` files if
 present. Remove `conversation.pending` and `conversation.previous` in that
