@@ -21,11 +21,9 @@ type Hit = {
   color: Color
   ruleId: string
   target: string
-  isPrivate: boolean
-  isExternal: boolean
 }
 
-type Decision = Hit & { isOutbound: boolean; /** Nothing came back: the call failed or never ran. */ noResult?: boolean }
+type Decision = Hit & { isOutbound: boolean }
 
 const COLOR_RANK: Record<Color, number> = { green: 1, yellow: 2, red: 3 }
 
@@ -68,10 +66,8 @@ function hit(
   color: Color,
   ruleId: string,
   target: string,
-  isPrivate = false,
-  isExternal = false,
 ): Hit {
-  return { action, category, color, ruleId, target, isPrivate, isExternal }
+  return { action, category, color, ruleId, target }
 }
 
 function decision(h: Hit, isOutbound = false): Decision {
@@ -169,13 +165,11 @@ function classifySpelled(abs: string, ctx: Ctx, mode: PathMode, rules: Rules): H
   const lookup = globBase(abs)
   const action: Action = mode === 'edit' || mode === 'write' ? 'write' : mode
   const reads = mode === 'read' || mode === 'search' || mode === 'edit'
-  // Only content that came back can be private or external; names and writes are neither.
-  const flagged = mode === 'read' || mode === 'search'
 
   if (reads) {
     // A folder of key files counts only when the search runs through the folder itself, not a glob inside it.
     const rule = secretFileRule(abs, home, rules) ?? (mode === 'search' ? secretDirRule(abs, home, rules) : undefined)
-    if (rule) return hit(action, 'secret', 'red', rule.id, shown, true, false)
+    if (rule) return hit(action, 'secret', 'red', rule.id, shown)
   }
   if (rules.toolResultPaths.some(g => matchGlob(g, abs, home))) {
     return hit(action, 'command_output', 'green', 'path.tool_results', shown)
@@ -187,9 +181,8 @@ function classifySpelled(abs: string, ctx: Ctx, mode: PathMode, rules: Rules): H
 
   const pi = personalOrInbound(lookup, home, rules)
   if (pi) {
-    if (pi.kind === 'inbound') return hit(action, 'inbound', 'yellow', 'path.inbound', shown, false, flagged)
-    const external = flagged && rules.alsoExternalKinds.includes(pi.kind)
-    return hit(action, 'personal', 'yellow', `path.personal.${pi.kind}`, shown, flagged, external)
+    if (pi.kind === 'inbound') return hit(action, 'inbound', 'yellow', 'path.inbound', shown)
+    return hit(action, 'personal', 'yellow', `path.personal.${pi.kind}`, shown)
   }
 
   // Outside any repo, the folder the session runs in is its project (a folder of several repos included).
@@ -211,8 +204,6 @@ function classifySpelled(abs: string, ctx: Ctx, mode: PathMode, rules: Rules): H
   if (users && users[0] !== home && users[0] !== '/Users/Shared') return hit(action, 'outside', 'yellow', 'path.other_user', shown)
   return hit(action, 'outside', 'green', 'path.system', shown)
 }
-
-export const SHARED_MEMORY_SERVER = 'kite_memory'
 
 /** Match the full local tool name, since a hosted connector can have the same server id. */
 export function sharedMemoryOp(tool: string): 'read' | 'store' | 'forget' | undefined {
@@ -301,17 +292,16 @@ function judgeConnector(server: string, tool: string, isReadOnly: boolean | unde
   const category: Category = cls === 'private' ? 'connector_private' : 'connector_other'
   if (dir === 'write') return decision(hit('write', category, 'green', 'connector.write', target))
   if (kind === 'web' && isLocalBrowse(tool, input, rules)) return decision(hit('web', 'command_output', 'green', 'web.local', target))
-  if (kind === 'web') return decision(hit('web', 'web', 'yellow', 'connector.web', target, false, true))
+  if (kind === 'web') return decision(hit('web', 'web', 'yellow', 'connector.web', target))
   if (kind === 'code') {
     const toks = tokens(tool)
     if (toks.some(t => rules.externalTextWords.includes(t))) {
-      return decision(hit('connector', 'external_text', 'yellow', 'external.connector', target, false, true))
+      return decision(hit('connector', 'external_text', 'yellow', 'external.connector', target))
     }
     return decision(hit('connector', 'connector_other', 'yellow', 'connector.other', target))
   }
   if (cls === 'private') {
-    const external = rules.alsoExternalKinds.includes(kind)
-    return decision(hit('connector', 'connector_private', 'yellow', `connector.private.${kind}`, target, true, external))
+    return decision(hit('connector', 'connector_private', 'yellow', `connector.private.${kind}`, target))
   }
   // A screenshot or the clipboard: shown as a connector read, private only when the person opted in.
   if (kind === 'screen') return decision(hit('connector', 'connector_other', 'yellow', 'connector.screen', target))
@@ -351,39 +341,37 @@ function judgeBash(command: string, ctx: Ctx, rules: Rules): Decision {
   for (const l of p.lists) hits.push(classifyPath(l, ctx, 'list', rules))
   for (const u of p.uploads) {
     const h = classifyPath(u, ctx, 'read', rules)
-    if (h.category === 'secret') hits.push(hit('send', 'secret', 'red', 'secret.upload', h.target, true, false))
+    if (h.category === 'secret') hits.push(hit('send', 'secret', 'red', 'secret.upload', h.target))
     else if (h.category === 'personal') hits.push({ ...h, action: 'send', ruleId: 'outbound.upload.personal' })
   }
   if (p.secretCommand !== undefined) {
-    hits.push(hit('command', 'secret', 'red', p.secretRuleId ?? 'secret.command', p.secretCommand, true, false))
+    hits.push(hit('command', 'secret', 'red', p.secretRuleId ?? 'secret.command', p.secretCommand))
   }
   if (p.external !== undefined) {
     const kind = p.externalKind ?? 'web'
-    hits.push(hit('web', kind, 'yellow', p.externalRuleId ?? 'web.curl', p.external, false, true))
+    hits.push(hit('web', kind, 'yellow', p.externalRuleId ?? 'web.curl', p.external))
   }
   const isOutbound = p.outbound !== undefined
   const best = pick(hits)
-  const isPrivate = hits.some(h => h.isPrivate)
-  const isExternal = hits.some(h => h.isExternal)
   // Never the command's own text: a head is built from an allow-list (bash.ts), else nothing is shown.
   const headText = p.heads[0] ?? 'command'
   if (!best || (best.color === 'green' && isOutbound)) {
     if (isOutbound) {
-      return decision(hit('send', 'outbound', 'green', p.outboundRuleId ?? 'outbound', p.outbound ?? headText, isPrivate, isExternal), isOutbound)
+      return decision(hit('send', 'outbound', 'green', p.outboundRuleId ?? 'outbound', p.outbound ?? headText), isOutbound)
     }
     return decision(hit('command', 'command_output', 'green', p.unknown ? 'bash.unnamed' : 'bash.no_reads', headText))
   }
   let action: Action = best.action
   if (best.category !== 'secret' && best.action === 'read' && p.searches.length > 0 && p.searches.every(s => p.reads.includes(s)) && p.reads.length === p.searches.length) action = 'search'
   if (isOutbound) action = 'send'
-  return { ...best, action, isPrivate, isExternal, isOutbound }
+  return { ...best, action, isOutbound }
 }
 
 function judgeWebFetch(url: string, rules: Rules): Decision {
   const u = parseUrl(url, rules)
-  if (!u) return decision(hit('web', 'web', 'yellow', 'web.fetch', 'web', false, true))
+  if (!u) return decision(hit('web', 'web', 'yellow', 'web.fetch', 'web'))
   if (u.local) return decision(hit('web', 'command_output', 'green', 'web.local', urlText(u)))
-  return decision(hit('web', 'web', 'yellow', u.hasQuery ? 'web.fetch.query' : 'web.fetch', urlText(u), false, true))
+  return decision(hit('web', 'web', 'yellow', u.hasQuery ? 'web.fetch.query' : 'web.fetch', urlText(u)))
 }
 
 function grepDecision(input: Record<string, unknown>, ctx: Ctx, rules: Rules): Decision {
@@ -395,7 +383,7 @@ function grepDecision(input: Record<string, unknown>, ctx: Ctx, rules: Rules): D
   if (content && glob && h.category !== 'secret') {
     const name = glob.split('/').pop() ?? glob
     const rule = secretFileRule(path + '/' + name, ctx.home, rules)
-    if (rule) return decision(hit('search', 'secret', 'red', rule.id, displayPath(path, ctx.home) + ' ' + shorten(glob, 40), true))
+    if (rule) return decision(hit('search', 'secret', 'red', rule.id, displayPath(path, ctx.home) + ' ' + shorten(glob, 40)))
   }
   return decision({ ...h, action: 'search' })
 }
@@ -483,7 +471,7 @@ function decide(call: Call, ctx: Ctx, rules: Rules): Decision | undefined {
     case 'WebSearch': {
       // The query is what the agent asked: its length is shown, never its words.
       const q = str(input.query) ?? ''
-      return decision(hit('web', 'web', 'yellow', 'web.search', `search (${q.length} chars)`, false, true))
+      return decision(hit('web', 'web', 'yellow', 'web.search', `search (${q.length} chars)`))
     }
     case 'ReadMcpResourceTool':
     case 'ReadMcpResourceDirTool': {
@@ -538,20 +526,6 @@ function inputStrings(v: unknown, out: string[] = [], budget = { left: MAX_SCAN 
   return out
 }
 
-function utf8Bytes(s: string): number {
-  let n = 0
-  for (let i = 0; i < s.length; i++) {
-    const c = s.charCodeAt(i)
-    if (c < 0x80) n += 1
-    else if (c < 0x800) n += 2
-    else if (c >= 0xd800 && c <= 0xdbff && i + 1 < s.length) {
-      n += 4
-      i++
-    } else n += 3
-  }
-  return n
-}
-
 function wasDenied(call: Call, rules: Rules): boolean {
   if (!call.isError) return false
   const text = call.resultText ?? ''
@@ -578,7 +552,7 @@ function fallback(call: Call): Judgement {
     color: 'green',
     ruleId: 'fallback',
     secretFingerprints: [],
-    flags: { isPrivate: false, isExternal: false, isOutbound: false },
+    flags: { isOutbound: false },
   }
 }
 
@@ -638,10 +612,8 @@ export function targetsOf(call: Call, ctx: Pick<Ctx, 'cwd' | 'home'>, rules: Rul
 }
 
 /**
- * Judges one tool call: what it did, the category and base color of what came back,
- * the rule that decided, and the flags the session tracker needs. A key in what came
- * back makes it red; a key only in the input is fingerprinted apart
- * (`inputSecretFingerprints`) and changes nothing else. Never throws.
+ * Keys found only in the input get their own fingerprints. Only a key in
+ * the result counts as a read.
  */
 export async function judge(call: Call, ctx: Ctx, rules: Rules = RULES): Promise<Judgement> {
   let base: Judgement
@@ -666,14 +638,14 @@ export async function judge(call: Call, ctx: Ctx, rules: Rules = RULES): Promise
     let h: Decision = d
     if (failed) {
       // Nothing came back and nothing went out: the call shows as tried, not as read.
-      h = { ...d, color: 'green', ruleId: denied ? 'call.denied' : 'call.error', isPrivate: false, isExternal: false, isOutbound: false, noResult: true }
+      h = { ...d, color: 'green', ruleId: denied ? 'call.denied' : 'call.error', isOutbound: false }
     }
     // Only a key that came back is a key read. One that was only in the input
     // (a key the agent already held, put in a file or a header) leaves the
     // call's own judgement alone and is fingerprinted apart.
     if (outSecrets.length > 0) {
       const ruleId = d.category === 'secret' && !failed ? d.ruleId : 'secret.material.result'
-      h = { ...h, category: 'secret', color: 'red', ruleId, isPrivate: true }
+      h = { ...h, category: 'secret', color: 'red', ruleId }
     }
 
     secrets = [...outSecrets]
@@ -696,9 +668,8 @@ export async function judge(call: Call, ctx: Ctx, rules: Rules = RULES): Promise
       color: h.color,
       ruleId: h.ruleId,
       secretFingerprints: [],
-      flags: { isPrivate: h.isPrivate, isExternal: h.isExternal, isOutbound: h.isOutbound },
+      flags: { isOutbound: h.isOutbound },
     }
-    if (result !== undefined) base.bytes = utf8Bytes(result)
   } catch {
     return fallback(call)
   }

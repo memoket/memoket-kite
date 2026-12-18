@@ -1,17 +1,16 @@
 {
   "name": "kite",
-  "version": "0.2.0",
-  "description": "See which memories your agent took, how sensitive each one is, and where it went.",
+  "version": "2.0.0",
+  "description": "See which notes Codex read and which KITE held back.",
   "author": { "name": "Memoket Inc.", "url": "https://github.com/memoket" },
   "homepage": "https://github.com/memoket/memoket-kite",
   "repository": "https://github.com/memoket/memoket-kite",
   "license": "Apache-2.0",
-  "mcpServers": "./.mcp.json",
   "hooks": "./hooks/hooks.json",
   "interface": {
-    "displayName": "KITE Memory Console",
+    "displayName": "KITE",
     "shortDescription": "See the memories Codex used in this thread.",
-    "longDescription": "Follow memory reads, sensitivity and destinations in a local side panel. Get an alert when Codex reads a high-risk memory or carries a memory to another host.",
+    "longDescription": "See memory reads and the number of held notes by class in the conversation. Get an alert when Codex reads a high-risk memory or carries a memory to another host.",
     "developerName": "Memoket",
     "category": "Productivity",
     "websiteURL": "https://github.com/memoket/memoket-kite"

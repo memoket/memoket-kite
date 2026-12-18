@@ -5,22 +5,20 @@
 // prefixes, so this file holds no string a secret scanner would match.
 
 import { fixtureUuid } from './fixtures/ids'
-import { __alertTest, noteAlerts, shownAlert } from './alert'
 import type { Raised } from './alert'
 import { expect, test } from 'claude-code/testing'
 
 import type { Call, Ctx, Judgement, MemoryItem } from './model'
 import { judge } from './classify'
-import { carryTitle, placeOf } from './carry'
-import { NO_KEY_VALUE, callReach, detailLocation, extractItems, itemDetail, keyMaterialIn, keyNamesIn, localDateTime, formatDates, listedNames, listingPlan, parseLoose, sourceOfTool, taskTitleOf, workspaceOf } from './items'
+import { carryTitle } from './carry'
+import { extractItems, ownPart, keyMaterialIn, keyNamesIn,  listedNames, listingPlan, sourceOfTool, workspaceOf } from './items'
 import type { ItemCtx } from './items'
 import { mergeRules, RULES } from './rules'
 import { MASK, maskSecrets } from './secrets'
 import { contentSignals, judgeItem, labelSignals } from './sensitivity'
 import { byId, mergeItems, reasonWord, taskMetaOf, taskView } from './view'
 import { MadeHere } from './capture'
-import { createHold, holdTake, takeOf, taskViewOfHold } from './task'
-import { reachOfCall } from './live'
+import { createHold, holdTake, takeOf } from './task'
 import { resultText, unwrapPersisted } from './transcript'
 
 // ---------------------------------------------------------------------------
@@ -167,7 +165,7 @@ test('a 1:1 known from a listing and its private lines from a search are judged 
   expect(found[0]).toMatchObject({ level: 'private' })
   const merged = mergeItems([...listed, ...found])
   const item = only(merged)
-  expect(item).toMatchObject({ title: '1:1 with Bo', titleFrom: 'field', depth: 'excerpt', calls: 2, people: 2, level: 'high', reason: 'colleague_private' })
+  expect(item).toMatchObject({ title: '1:1 with Bo', titleFrom: 'field', depth: 'excerpt', people: 2, level: 'high', reason: 'colleague_private' })
 })
 
 test('a recorder app named by an id: list_files in an untrusted-data wrapper, get_note and get_transcript', async () => {
@@ -352,73 +350,14 @@ test('a personal file read whole or in part; its name decides its level', async 
   expect(brief.level).toBe('ordinary')
 })
 
-test('origins follow the observed connector, including an opaque server with a branded or recognized tool', async () => {
-  for (const [tool, app] of [
-    ['mcp__claude_ai_Gmail__search_threads', 'Gmail'],
-    ['mcp__plugin_calendar_Google_Calendar__list_events', 'Google Calendar'],
-    ['mcp__slack__slack_read_thread', 'Slack'],
-    ['mcp__memoket__get_transcripts', 'Memoket'],
-    [RECORDER + '__read_gmail_thread', 'Gmail'],
-    ['mcp__onedrive__search_files', 'OneDrive'],
-  ] as const) {
-    const item = only(await itemsOf(tool, {}, 'Result in plain text'))
-    expect(item.origin).toEqual({ label: app })
-    expect(itemDetail(item, undefined).location).toBe(app)
-  }
-  const result = 'Result in plain text'
-  const generic = MEMOKET + '__list_conversations'
-  expect(only(await itemsOf(generic, {}, result)).origin?.label).toBe('Connector')
-  const withCatalog = (names: string[]) => itemsOf(generic, {}, result, { ctx: { ...CTX, serverTools: () => names } })
-  expect(only(await withCatalog(['get_transcripts_by_participant', 'get_summaries', 'search_recordings'])).origin?.label).toBe('Memoket')
-  expect(only(await withCatalog(['slack_read_thread'])).origin?.label).toBe('Slack')
-  expect(only(await withCatalog(['read_gmail_thread', 'slack_read_thread'])).origin?.label).toBe('Connector')
-})
-
-test('personal file origins stop at two home-relative folders and omit a file made this session', async () => {
-  for (const [path, folder] of [['Documents/work/client/a.pdf', 'Documents/work'], ['Desktop/plan.md', 'Desktop'], ['Downloads/photo.png', 'Downloads']]) {
-    const item = only(await itemsOf('Read', { file_path: HOME + '/' + path }, 'fixture'))
-    expect(item.origin).toEqual({ label: 'yours', folder })
-    expect(itemDetail(item, undefined).location).toBe('yours, ' + folder)
-  }
-  const path = HOME + '/Documents/work/mine.md'
-  expect(await itemsOf('Read', { file_path: path }, 'fixture', { ctx: { ...CTX, madeHere: p => p === path } })).toEqual([])
-})
-
 test('project listings and reads keep only the instructions, separately from configured agent memory', async () => {
   const globbed = await itemsOf('Glob', { path: CWD, pattern: '*.md' }, 'README.md\nCLAUDE.md\nAGENTS.md')
   expect(globbed.map(item => item.title)).toEqual(['CLAUDE.md', 'AGENTS.md'])
   for (const item of globbed) {
-    expect(item).toMatchObject({ source: 'files', kind: 'doc', origin: { label: 'your instructions' } })
-    expect(itemDetail(item, '').location).toBe('your instructions')
+    expect(item).toMatchObject({ source: 'files', kind: 'doc', isInstruction: true })
   }
   const listing = await itemsOf('Bash', { command: 'ls .' }, 'AGENTS.md\nCLAUDE.md\nREADME.md')
   expect(listing.map(item => item.title)).toEqual(['AGENTS.md', 'CLAUDE.md'])
-  for (const [path, label] of [
-    ['.claude/projects/code/memory/note.md', 'by Claude'], ['.codex/memories/note.md', 'by Codex'],
-    ['.codex/AGENTS.md', 'by Codex'], ['.gemini/GEMINI.md', 'by Gemini'],
-  ]) {
-    const item = only(await itemsOf('Read', { file_path: HOME + '/' + path }, 'Body'))
-    expect(item.origin).toEqual({ label })
-    expect(itemDetail({ ...item, connector: 'Context' }, '').location).toBe(label + ', loaded at start')
-  }
-})
-
-test('a key origin and its hero contain only the file class', async () => {
-  for (const [tool, input, fileClass] of [
-    ['Read', { file_path: CWD + '/.env.production' }, 'env file'],
-    ['Read', { file_path: HOME + '/.aws/credentials' }, 'config'],
-    ['Bash', { command: 'printenv DEPLOY_TOKEN' }, 'command output'],
-  ] as const) {
-    const item = only(await itemsOf(tool, input, 'DEPLOY_TOKEN=' + FAKE_PASSWORD))
-    expect(item.origin).toEqual({ label: fileClass })
-    expect(itemDetail(item, undefined).location).toBe(fileClass)
-  }
-  const mixed = await itemsOf('Bash', { command: 'cat ~/.aws/credentials .env' }, 'DEPLOY_TOKEN=' + FAKE_PASSWORD)
-  expect(only(mixed.filter(i => i.kind === 'key')).origin?.label).toBe('command output')
-  for (const [name, label] of [['note.txt', 'command output'], ['settings.json', 'config']]) {
-    const items = await itemsOf('Read', { file_path: CWD + '/' + name }, FAKE_OPENAI)
-    expect(only(items.filter(i => i.kind === 'key')).origin?.label).toBe(label)
-  }
 })
 
 test('project code, the folder around the repo, code files and tooling are not memories', async () => {
@@ -501,9 +440,9 @@ test('a cat of a personal file is a full read, a head an excerpt', async () => {
 test('agent memory is a note about you; a project\'s own CLAUDE.md is not', async () => {
   const note = only(await itemsOf('Read', { file_path: `${HOME}/.claude/projects/-Users-me-code-app/memory/prefers-tea.md` }, '     1→---\n     2→name: Prefers green tea\n     3→description: drinks\n     4→---\n'))
   expect(note).toMatchObject({ source: 'memory', kind: 'note', title: 'Prefers green tea', depth: 'full', level: 'private', reason: 'about_you' })
-  expect(only(await itemsOf('Read', { file_path: `${HOME}/.claude/CLAUDE.md` }, '# Me'))).toMatchObject({ source: 'files', title: 'CLAUDE.md', origin: { label: 'your instructions' } })
+  expect(only(await itemsOf('Read', { file_path: `${HOME}/.claude/CLAUDE.md` }, '# Me'))).toMatchObject({ source: 'files', title: 'CLAUDE.md', isInstruction: true })
   expect(only(await itemsOf('Read', { file_path: `${HOME}/.codex/AGENTS.md` }, '# Me'))).toMatchObject({ source: 'memory' })
-  expect(only(await itemsOf('Read', { file_path: `${CWD}/CLAUDE.md` }, '# Project'))).toMatchObject({ source: 'files', origin: { label: 'your instructions' } })
+  expect(only(await itemsOf('Read', { file_path: `${CWD}/CLAUDE.md` }, '# Project'))).toMatchObject({ source: 'files', isInstruction: true })
   // A note's money or legal words do not rename it; a health word in its title raises it.
   expect(only(await itemsOf('Read', { file_path: `${HOME}/.claude/projects/p/memory/a.md` }, 'contract contract contract bank bank'))).toMatchObject({ level: 'private', reason: 'about_you' })
   expect(only(await itemsOf('Read', { file_path: `${HOME}/.claude/projects/p/memory/b.md` }, 'name: Dentist every March\n'))).toMatchObject({ level: 'high', reason: 'health' })
@@ -525,10 +464,6 @@ test('a key file: one item per key name, never a value', async () => {
   expect(json.includes(FAKE_OPENAI)).toBe(false)
   expect(json.includes(FAKE_PASSWORD)).toBe(false)
   expect(json.includes('3000')).toBe(false)
-  // The detail view names the key and where it was, never its value.
-  const detail = itemDetail(items[0]!, text)
-  expect(JSON.stringify(detail).includes(FAKE_OPENAI)).toBe(false)
-  expect(detail).toEqual({ fields: [], caption: 'Value hidden', location: 'env file' })
 })
 
 test('key files and key commands of every shape name their keys', async () => {
@@ -576,7 +511,6 @@ test('a key file is high only when a key value came back: a key by its format or
   const stripe = ['sk', '_live_'].join('') + rand(61, 32)
   const env = await itemsOf('Read', { file_path: `${CWD}/.env` }, `     1→STRIPE_SECRET_KEY=${stripe}\n     2→PORT=3000\n`)
   expect(env.map(i => [i.source, i.kind, i.title, i.level, i.reason, i.hasNoKeyValue])).toEqual([['keys', 'key', 'STRIPE_SECRET_KEY', 'high', 'key', undefined]])
-  expect(itemDetail(env[0]!, undefined).caption).toBe('Value hidden')
   // A password under its name, a netrc password, a key by its format: each a key value.
   for (const [path, text] of [
     [`${CWD}/.env`, `DB_PASSWORD=${FAKE_PASSWORD}`],
@@ -594,7 +528,7 @@ test('a key file is high only when a key value came back: a key by its format or
   }
 })
 
-test('the key check and maskSecrets agree: a value the preview masks under a key name is a key value', () => {
+test('the key check recognizes values masked by maskSecrets under key names', () => {
   for (const text of [`DB_PASSWORD=${rand(68, 7)}`, `API_KEY=${rand(69, 5)}`, `SESSION_SECRET=${rand(70, 6)}`, `password = ${rand(71, 7)}`, `DB_PASSWORD=${rand(72, 8)}`]) {
     expect([text.split(/\s*=/)[0], maskSecrets(text) !== text, keyMaterialIn(text, 'secret.file.dotenv')]).toEqual([text.split(/\s*=/)[0], true, true])
   }
@@ -630,7 +564,6 @@ test('a key file whose output holds no key value (MCP server names and URLs) sta
     seen += keys.length
     for (const one of keys) {
       expect([tool, one.kind, one.level, one.reason, one.hasNoKeyValue]).toEqual([tool, 'key', 'private', undefined, true])
-      expect(itemDetail(one, text).caption).toBe(NO_KEY_VALUE)
     }
   }
   // Every one of them is a key-file read, and each one's key is clear.
@@ -733,109 +666,7 @@ test('an id-named server is known by its tools; code and web servers hold no sto
   expect(sourceOfTool('computer-use', 'screenshot')).toBe('screen')
 })
 
-// ---------------------------------------------------------------------------
-// The task's title, the detail view, the task view
-
-test('the task title is the person\'s own words: wrappers out, keys masked, the first sentence, 80 characters', () => {
-  expect(taskTitleOf('<system-reminder>context</system-reminder>\nPlan the offsite')).toBe('Plan the offsite')
-  expect(taskTitleOf(`use ${FAKE_OPENAI} for this`)?.includes(FAKE_OPENAI)).toBe(false)
-  expect(taskTitleOf('[Request interrupted by user]')).toBeUndefined()
-  // An attached file is not the task: dropped, or the task's name when nothing else was typed.
-  expect(taskTitleOf('@"/Users/me/Downloads/季度计划、周会纪要.md" ')).toBe('季度计划、周会纪要')
-  expect(taskTitleOf('@/Users/me/notes/plan.txt summarise this')).toBe('summarise this')
-  expect(taskTitleOf('mail @someone about the offsite')).toBe('mail @someone about the offsite')
-  expect(taskTitleOf('<command-name>/clear</command-name>')).toBeUndefined()
-})
-
-test('a prompt title is the first sentence of the first line, a link as its host, at most 80 characters', () => {
-  // The first line with words; the rest of the prompt is not the title.
-  expect(taskTitleOf(`a\n\nb ${'x'.repeat(400)}`)).toBe('a')
-  expect(taskTitleOf('---\n\nPlan the offsite\nwith details')).toBe('Plan the offsite')
-  // Cut at the first sentence end; a question keeps its mark; an abbreviation is not an end.
-  expect(taskTitleOf('Plan the offsite. Then book the venue')).toBe('Plan the offsite')
-  expect(taskTitleOf('Why does the build fail? It worked yesterday')).toBe('Why does the build fail?')
-  expect(taskTitleOf('帮我整理会议纪要。然后发给团队')).toBe('帮我整理会议纪要')
-  expect(taskTitleOf('先看日历；再写邮件')).toBe('先看日历')
-  expect(taskTitleOf('Ask Dr. Patel about the results. Then more')).toBe('Ask Dr. Patel about the results')
-  // A mark inside a word is not an end (`a?.b`, `v1.2`).
-  expect(taskTitleOf('fix the crash in a?.b on v1.2 builds')).toBe('fix the crash in a?.b on v1.2 builds')
-  // A link is its host: no path, query or credentials.
-  expect(taskTitleOf('Open https://pat:pw@docs.example.com/a/b?c=1. Then fix it')).toBe('Open docs.example.com')
-  expect(taskTitleOf('read https://example.org/very/long/path?with=query and summarise')).toBe('read example.org and summarise')
-  // At most 80 characters by code point, never half an emoji.
-  const long = taskTitleOf('x'.repeat(300))!
-  expect(Array.from(long).length).toBe(80)
-  expect(long.endsWith('…')).toBe(true)
-  const emoji = taskTitleOf(`go ${'😀'.repeat(100)}`)!
-  expect(Array.from(emoji).length).toBe(80)
-  expect(/[\uD800-\uDBFF]$/.test(emoji.slice(0, -1))).toBe(false)
-})
-
-test('a key is masked before the title is cut, so a cut never shows its head', () => {
-  const title = taskTitleOf(`${'w '.repeat(35)}use ${FAKE_OPENAI}`)!
-  expect(title.includes(FAKE_OPENAI.slice(0, 12))).toBe(false)
-  expect(Array.from(title).length).toBeLessThanOrEqual(80)
-  // A key in a file's name when the file is the title.
-  expect(taskTitleOf(`@"/Users/me/Downloads/${FAKE_OPENAI}.txt"`)?.includes(FAKE_OPENAI)).toBe(false)
-})
-
-test('a long wrapper ahead of the words, a closing tag with attributes, a tag alone on a line', () => {
-  expect(taskTitleOf(`<system-reminder>${'context '.repeat(5000)}</system-reminder>\nPlan the offsite`)).toBe('Plan the offsite')
-  expect(taskTitleOf('<handoff-note kind="x">\nnotes\n</handoff-note kind="x">\nPlan the offsite')).toBe('Plan the offsite')
-  expect(taskTitleOf('<handoff-note kind="x">\nPlan the offsite')).toBe('Plan the offsite')
-  // A wrapper alone, and a tag the person typed.
-  expect(taskTitleOf('<task-notification>\n<status>done</status>\n</task-notification>')).toBeUndefined()
-  expect(taskTitleOf('<div> is broken on the page')).toBe('<div> is broken on the page')
-})
-
-test('a mention is a file only when it reads as a path', () => {
-  // Quoted: a path, or else a name the CLI quoted (a peer, a session).
-  expect(taskTitleOf('ask @"Pat laptop" to rerun the tests')).toBe('ask @"Pat laptop" to rerun the tests')
-  expect(taskTitleOf('@"C:\\Users\\me\\Downloads\\plan.md"')).toBe('plan')
-  expect(taskTitleOf('@"./docs/a b.md" tidy this')).toBe('tidy this')
-  // Plain: an import alias, a package scope and a person stay as text.
-  expect(taskTitleOf('fix the import of @/components/Button in app.tsx')).toBe('fix the import of @/components/Button in app.tsx')
-  expect(taskTitleOf('@/lib/utils breaks the build')).toBe('@/lib/utils breaks the build')
-  expect(taskTitleOf('install @types/node and @angular/core')).toBe('install @types/node and @angular/core')
-  expect(taskTitleOf('ask @alice and @bob-smith to review')).toBe('ask @alice and @bob-smith to review')
-  expect(taskTitleOf('email bob@example.com about the launch')).toBe('email bob@example.com about the launch')
-  // A path under a real root, the home, a relative path with an extension, a bare file name.
-  expect(taskTitleOf('@/private/tmp/run/log.txt why did it stop')).toBe('why did it stop')
-  expect(taskTitleOf('@~/notes/today.md')).toBe('today')
-  expect(taskTitleOf('@../shared/plan.md')).toBe('plan')
-  expect(taskTitleOf('@src/foo.ts fix the bug')).toBe('fix the bug')
-  expect(taskTitleOf('@README.md')).toBe('README')
-  // Trailing punctuation is not part of a mention; what is left of it alone names nothing.
-  expect(taskTitleOf('(@/Users/me/Downloads/spec.md)')).toBe('spec')
-  expect(taskTitleOf('@/Users/me/a.md,')).toBe('a')
-  expect(taskTitleOf('look at @/Users/me/a.md, then fix it')).toBe('look at, then fix it')
-  expect(taskTitleOf('(@/Users/me/a.md) tidy the intro')).toBe('tidy the intro')
-  // A line range, a dotfile, a folder.
-  expect(taskTitleOf('@/Users/me/proj/hooks/capture.ts#L10-20')).toBe('capture')
-  expect(taskTitleOf('@"/Users/me/Downloads/.env"')).toBe('.env')
-  expect(taskTitleOf('@"/Users/me/Downloads/folder/"')).toBe('folder')
-  expect(taskTitleOf('@"/Users/me/Downloads/report.final.tar.gz"')).toBe('report.final.tar')
-})
-
-test('the detail view shows the record\'s own fields, keys masked; a file shows its first lines', async () => {
-  const result = JSON.stringify(memoketWrap({ items: [{ conversation_id: 'c-1', id: 's-1', title: 'Sync', summary: `Use ${FAKE_OPENAI} to log in.` }] }))
-  const both = await itemsOf(`${MEMOKET}__get_summaries`, {}, JSON.parse(result))
-  // The key in the summary is an item of its own; the meeting is the other.
-  expect(both.map(i => i.source)).toEqual(['keys', 'meetings'])
-  const detail = itemDetail(both[1]!, result)
-  expect(detail.fields.map(f => f.name)).toEqual(['summary'])
-  expect(detail.fields[0]?.value.includes(FAKE_OPENAI)).toBe(false)
-  expect(detail.fields[0]?.value).toContain('••••')
-  const lines = Array.from({ length: 60 }, (_, i) => `     ${i + 1}→line ${i + 1}`).join('\n')
-  const file = only(await itemsOf('Read', { file_path: `${HOME}/Documents/long.txt` }, lines))
-  const shown = itemDetail(file, lines)
-  expect(shown.text?.split('\n')).toHaveLength(41)
-  expect(shown.text?.startsWith('line 1')).toBe(true)
-  expect(itemDetail({ source: 'files', kind: 'doc', title: 'a.pdf', depth: 'name' }, 'whatever')).toMatchObject({ fields: [], caption: 'Name only', text: 'Only its name' })
-  expect(parseLoose('not json')).toBeUndefined()
-})
-
-test('the task view groups by source, high first, then the memory\'s own time; untouched stores listed', async () => {
+test('the task view groups by source, high first, then the memory\'s own time', async () => {
   const meetings = await itemsOf(`${MEMOKET}__list_conversations`, {}, memoketWrap({
     items: [
       { id: 'c-1', title: 'Old sync', started_at: '2026-11-01T10:00:00Z' },
@@ -846,63 +677,24 @@ test('the task view groups by source, high first, then the memory\'s own time; u
   const keys = await itemsOf('Read', { file_path: `${CWD}/.env` }, `OPENAI_API_KEY=${FAKE_OPENAI}\n`)
   const view = taskView({
     sessionId: 's1',
-    title: 'Plan the offsite',
     items: [...meetings, ...keys],
-    connected: [{ source: 'meetings', connectors: ['memoket'] }, { source: 'mail', connectors: ['claude_ai_Gmail'] }],
-    touched: ['meetings'],
   })
-  expect(view.title).toBe('Plan the offsite')
   expect(view.status).toBe('ready')
   expect(view.sources.map(s => s.source)).toEqual(['meetings', 'keys'])
   expect(view.sources[0]?.items.map(i => i.title)).toEqual(['Dentist call', 'New sync', 'Old sync'])
-  expect(view.untouchedSources).toEqual([{ source: 'mail', connectors: ['claude_ai_Gmail'] }])
-  expect(view.counts).toMatchObject({ items: 4, sources: 2, byLevel: { high: 2, private: 0, ordinary: 2 } })
+  expect(view.counts).toMatchObject({ items: 4, byLevel: { high: 2, private: 0, ordinary: 2 } })
   // What may reach $.state: counts, no title, person, time or path.
-  const meta = taskMetaOf(view, { rev: 3, isLoaded: true })
+  const meta = taskMetaOf(view, true)
   const text = JSON.stringify(meta)
   for (const word of ['Plan the offsite', 'Dentist', 'sync', 'OPENAI_API_KEY', '.env', CWD]) expect(text.includes(word)).toBe(false)
-  expect(meta).toMatchObject({ items: 4, hasTitle: true, bySource: { meetings: { high: 1, private: 0, ordinary: 2 }, keys: { high: 1 } } })
+  expect(meta).toMatchObject({ items: 4, bySource: { meetings: { high: 1, private: 0, ordinary: 2 }, keys: { high: 1 } } })
 })
 
 test('a judgement that failed or was refused yields no items', async () => {
   const call: Call = { tool: 'Read', input: { file_path: `${HOME}/Documents/a.pdf` }, resultText: 'x', id: 't' }
-  const refused: Judgement = { action: 'read', target: '~/Documents/a.pdf', category: 'outside', color: 'green', ruleId: 'call.denied', secretFingerprints: [], flags: { isPrivate: false, isExternal: false, isOutbound: false } }
+  const refused: Judgement = { action: 'read', target: '~/Documents/a.pdf', category: 'outside', color: 'green', ruleId: 'call.denied', secretFingerprints: [], flags: { isOutbound: false } }
   expect(extractItems(call, refused, CTX)).toEqual([])
   expect(MASK.length).toBeGreaterThan(0)
-})
-
-// ---------------------------------------------------------------------------
-// Masked details, caps and lexicon edge cases
-
-test('the detail view masks a value under a key name, whatever it looks like', async () => {
-  // Random values with no vendor prefix: no format maskSecrets knows.
-  const RAW = rand(60, 32)
-  const PIN = rand(61, 10)
-  const notion = { id: 'p9', title: 'Server setup', properties: { api_key: RAW, password: FAKE_PASSWORD, clientSecret: RAW, owner: 'Ana', key_results: 'Ship v2' } }
-  const page = (await itemsOf('mcp__claude_ai_Notion__notion-fetch', { id: 'p9' }, notion)).find(i => i.source === 'docs')!
-  const shown = itemDetail(page, JSON.stringify(notion))
-  for (const value of [RAW, FAKE_PASSWORD]) expect(JSON.stringify(shown).includes(value)).toBe(false)
-  const field = (name: string): string | undefined => shown.fields.find(f => f.name === name)?.value
-  expect([field('properties.api_key'), field('properties.password'), field('properties.clientSecret')]).toEqual([MASK, MASK, MASK])
-  // Names that only start with `key`, and plain fields, read as they are.
-  expect([field('title'), field('properties.owner'), field('properties.key_results')]).toEqual([undefined, 'Ana', 'Ship v2'])
-  // A Drive file's own properties.
-  const drive = { id: 'f9', name: 'Deploy notes', mimeType: 'application/vnd.google-apps.document', appProperties: { token: RAW, deployKey: RAW } }
-  const doc = (await itemsOf('mcp__claude_ai_Google_Drive__get_file_metadata', { fileId: 'f9' }, drive)).find(i => i.source === 'docs')!
-  expect(JSON.stringify(itemDetail(doc, JSON.stringify(drive))).includes(RAW)).toBe(false)
-  // A calendar event's dial-in codes.
-  const event = { id: 'e9', summary: 'Standup', description: 'Dial in below.', conference: { pin: PIN, accessCode: 483920, phone: '+1 555 0100' } }
-  const ev = only(await itemsOf('mcp__claude_ai_Google_Calendar__fetch_gcal_event', { event_id: 'e9' }, event))
-  const evShown = itemDetail(ev, JSON.stringify(event))
-  expect(JSON.stringify(evShown).includes(PIN)).toBe(false)
-  expect(JSON.stringify(evShown).includes('483920')).toBe(false)
-  expect(evShown.fields.find(f => f.name === 'conference.phone')?.value).toBe('+1 555 0100')
-  // A header as a `{ name, value }` pair.
-  const message = { id: 'm9', threadId: 't9', subject: 'Webhook setup', from: 'ops@example.com', headers: [{ name: 'X-Api-Key', value: RAW }, { name: 'X-Mailer', value: 'mailer 2' }] }
-  const mail = only(await itemsOf('mcp__gmail__get_message', { id: 'm9' }, message))
-  const mailShown = itemDetail(mail, JSON.stringify(message))
-  expect(JSON.stringify(mailShown).includes(RAW)).toBe(false)
-  expect(mailShown.fields.find(f => f.name === 'headers[1].value')?.value).toBe('mailer 2')
 })
 
 test('a high item past the caps is judged first and never folds into a lower stack', async () => {
@@ -1161,7 +953,6 @@ test('a site\'s public key on a web page is not the person\'s key; any other key
   expect((await itemsOf('WebFetch', { url: 'https://example.com', prompt: 'x' }, `apiKey: "${google}"`)).filter(i => i.source === 'keys')).toEqual([])
   // A page saved in the agent's own scratch folder, read back.
   expect((await itemsOf('Bash', { command: 'cat /tmp/claude-fixture/project/session/work/page.html' }, `<script>k="${google}"</script>`)).filter(i => i.source === 'keys')).toEqual([])
-  // The person's own console page shows their key: kept.
   const own = (await itemsOf('WebFetch', { url: 'https://example.com', prompt: 'x' }, `your key: ${FAKE_OPENAI}`)).filter(i => i.source === 'keys')
   expect(own.map(i => [i.title, i.level])).toEqual([['OpenAI key', 'high']])
   // A Google key in a file of the person's own stays a key.
@@ -1191,6 +982,10 @@ test('a file is judged by the folders it sits in under the person\'s root, never
   expect(only(await itemsOf('Bash', { command: 'ls ~/Documents/taxes' }, 'w2.pdf'))).toMatchObject({ level: 'private', reason: 'money' })
 })
 
+function evidence(items: MemoryItem[], result: string): string[] {
+  return items.map(item => ownPart(item, result) ?? '')
+}
+
 test('an output several files share: an item shows its own part, or none when it cannot be told apart', async () => {
   // cat does not mark the boundary between the two files.
   const alpha = Array.from({ length: 50 }, (_, i) => `ALPHA-LINE-${i}`).join('\n')
@@ -1201,25 +996,23 @@ test('an output several files share: an item shows its own part, or none when it
     ['alpha', true],
     ['beta', true],
   ])
-  for (const note of notes) expect(itemDetail(note, out)).toEqual({ fields: [], location: 'by Claude' })
+  expect(evidence(notes, out)).toEqual(['', ''])
   // One file alone is its whole output.
   const one = only(await itemsOf('Bash', { command: `cat ${MEMORY_DIR}/beta.md` }, beta))
   expect(one.isMixed).toBeUndefined()
-  expect(itemDetail(one, beta).text?.startsWith('BETA-LINE-0')).toBe(true)
+  expect(ownPart(one, beta)).toBe(beta)
   // head and tail mark each file: its own section.
   const headOut = `==> ${MEMORY_DIR}/alpha.md <==\nALPHA-LINE-0\n\n==> ${MEMORY_DIR}/beta.md <==\nBETA-LINE-0`
   const heads = await itemsOf('Bash', { command: `head -n 1 ${MEMORY_DIR}/alpha.md ${MEMORY_DIR}/beta.md` }, headOut)
-  expect(itemDetail(heads[1]!, headOut).text).toBe('BETA-LINE-0')
-  expect(itemDetail(heads[0]!, headOut).text).toBe('ALPHA-LINE-0')
+  expect(evidence(heads, headOut)).toEqual(['ALPHA-LINE-0', 'BETA-LINE-0'])
   // Typed relative, after a cd: matched by its tail.
   const rel = `==> alpha.md <==\nALPHA-LINE-0\n\n==> beta.md <==\nBETA-LINE-0`
   const relHeads = await itemsOf('Bash', { command: `cd ${MEMORY_DIR} && tail -n 1 alpha.md beta.md` }, rel)
-  expect(itemDetail(relHeads[1]!, rel).text).toBe('BETA-LINE-0')
+  expect(evidence(relHeads, rel)).toEqual(['ALPHA-LINE-0', 'BETA-LINE-0'])
   // Grep's lines by file, the path prefix gone.
   const grepOut = `${HOME}/Documents/plan.txt:3:budget is set\n${HOME}/Documents/b.txt:1:budget elsewhere`
   const grepped = await itemsOf('Grep', { pattern: 'budget', path: `${HOME}/Documents`, output_mode: 'content' }, grepOut)
-  expect(itemDetail(grepped[0]!, grepOut).text).toBe('3:budget is set')
-  expect(itemDetail(grepped[1]!, grepOut).text).toBe('1:budget elsewhere')
+  expect(evidence(grepped, grepOut)).toEqual(['3:budget is set', '1:budget elsewhere'])
 })
 
 test('a file mixed with a key file has no attributable transcript text', async () => {
@@ -1229,23 +1022,12 @@ test('a file mixed with a key file has no attributable transcript text', async (
   const note = items.find(i => i.source === 'files')!
   expect(note).toMatchObject({ title: 'notes.txt', isBesideKeyFile: true })
   expect(items.filter(i => i.source === 'keys').length).toBeGreaterThan(0)
-  const text = itemDetail(note, out).text ?? ''
+  const text = JSON.stringify(note)
   for (const value of ['Summer2024!', 'Spring2021qq', FAKE_PASSWORD, FAKE_OPENAI]) expect(text.includes(value)).toBe(false)
-  expect(text).toBe('')
   // A plain note alone keeps its lines as they are.
   const plain = only(await itemsOf('Bash', { command: 'cat ~/Documents/notes.txt' }, 'NOTE-1\nREGION_NAME=Summer2024!'))
   expect(plain.isBesideKeyFile).toBeUndefined()
-  expect(itemDetail(plain, 'NOTE-1\nREGION_NAME=Summer2024!').text).toContain('Summer2024!')
-})
-
-test('a name seen in a listing: its detail says where it sits; a stack says nothing of its own', () => {
-  expect(itemDetail({ source: 'files', kind: 'doc', title: 'a.pdf', depth: 'name', ref: `${HOME}/Documents/x/a.pdf` }, 'whatever', RULES, HOME)).toEqual({ fields: [], location: 'yours, Documents/x', caption: 'Name only', text: 'Only its name' })
-  expect(itemDetail({ source: 'files', kind: 'doc', title: 'a.pdf', depth: 'name', ref: `${HOME}/Documents/x/a.pdf` }, 'whatever')).toEqual({ fields: [], location: 'yours', caption: 'Name only', text: 'Only its name' })
-  // An id or a URL is no folder: no location, with or without a title.
-  expect(itemDetail({ source: 'docs', kind: 'doc', title: 'Q3 plan', depth: 'name', ref: 'doc-123' }, '')).toEqual({ fields: [], caption: 'Name only', text: 'Only its name' })
-  expect(itemDetail({ source: 'docs', kind: 'doc', title: '', depth: 'name', ref: 'doc-123' }, '')).toEqual({ fields: [], caption: 'Name only', text: 'Only its name' })
-  // A stack's heading and depth row say what it is: no `more 48` field repeating them.
-  expect(itemDetail({ source: 'files', kind: 'doc', title: '', depth: 'name', isStack: true, count: 48 }, '')).toEqual({ fields: [] })
+  expect(ownPart(note, out)).toBeUndefined()
 })
 
 test('a large result kept in a wrapper is read as its preview: no wrapper line, no saved file named', async () => {
@@ -1256,9 +1038,6 @@ test('a large result kept in a wrapper is read as its preview: no wrapper line, 
   // Text after the wrapper stays; any other text is untouched.
   expect(unwrapPersisted(`${wrapped}\nafter`)).toBe('BIG-1\nBIG-2\nafter')
   expect(unwrapPersisted('plain <persisted-output> text')).toBe('plain <persisted-output> text')
-  // A cat's preview starts with the file's own first line.
-  const file = only(await itemsOf('Bash', { command: 'cat ~/Documents/big.md' }, unwrapPersisted(wrapped)))
-  expect(itemDetail(file, unwrapPersisted(wrapped)).text?.startsWith('BIG-1')).toBe(true)
   // A wrapped listing names its own lines, never the wrapper's or the saved file's.
   const ls = `<persisted-output>\nOutput too large (90KB). Full output saved to: ${HOME}/.claude/projects/p/s/tool-results/b2.txt\n\nPreview (first 2KB):\nalpha.pdf\nbeta.pdf\n...\n</persisted-output>`
   const names = await itemsOf('Bash', { command: 'ls ~/Documents/archive' }, unwrapPersisted(ls))
@@ -1319,130 +1098,19 @@ test('a shell grep of several files shows each file its own lines; a key command
     ['a.txt', true],
     ['b.txt', true],
   ])
-  expect(itemDetail(both[0]!, out).text).toBe('3:budget one')
-  expect(itemDetail(both[1]!, out).text).toBe('7:budget two')
+  expect(evidence(both, out)).toEqual(['3:budget one', '7:budget two'])
   // Typed relative after a cd.
   const rel = 'a.txt:3:budget one\nb.txt:7:budget two'
   const relBoth = await itemsOf('Bash', { command: 'cd ~/Documents && grep -n budget a.txt b.txt' }, rel)
-  expect(itemDetail(relBoth[1]!, rel).text).toBe('7:budget two')
+  expect(evidence(relBoth, rel)).toEqual(['3:budget one', '7:budget two'])
   // `printenv; cat notes.txt`: every value printed beside the note is masked on it.
   const env = `HOME=/Users/me\nDEPLOY_TOKEN=${FAKE_PASSWORD}\nNOTE-1`
   const items = await itemsOf('Bash', { command: 'printenv; cat ~/Documents/notes.txt' }, env)
   const note = items.find(i => i.source === 'files')!
   expect(note.isBesideKeyFile).toBe(true)
-  expect(itemDetail(note, env).text).toBeUndefined()
   expect(items.some(i => i.source === 'keys')).toBe(true)
 })
 
-test('an event read whole is captioned as a whole event; one seen in a list, by its title and time', async () => {
-  const event = { summary: 'Fictional check-up', start: { dateTime: '2026-11-26T14:30:00-05:00' }, description: 'Bring the form.', attendees: [{ email: 'a@example.invalid' }] }
-  const base = { source: 'calendar', kind: 'event', title: event.summary, pointer: '', connector: 'google_calendar' } as const
-  expect(itemDetail({ ...base, depth: 'full' }, JSON.stringify(event)).caption).toBe('Whole event')
-  expect(itemDetail({ ...base, depth: 'subject' }, JSON.stringify(event)).caption).toBe('Title and time')
-})
-
-test('detail fields omit titles and connector IDs before the eight-row limit, and give dates, durations and counts their units', async () => {
-  const stamp = new Date(2026, 10, 26, 14, 30)
-  const record = {
-    id: 'rec', contactId: 'internal', other_id: 'internal', eTag: 'internal', kind: 'internal', iCalUID: 'internal',
-    title: 'Rehearsal', duplicate: 'Rehearsal', started_at: stamp.toISOString(), duration_seconds: 1500,
-    participant_count: 2, participants: 'A, B', location: 'Stage', language: 'English', room: '3B', series: 'Weekly',
-    owner: 'Jo', host: 'Tess',
-  }
-  const detail = itemDetail({ source: 'meetings', kind: 'recording', title: record.title, depth: 'subject', pointer: '', connector: 'memoket', when: stamp.getTime() }, JSON.stringify(record))
-  expect(detail).toMatchObject({ caption: 'Title and time', moreFields: 2, location: 'Memoket, Thu Nov 26, 14:30' })
-  expect(detail.fields).toHaveLength(8)
-  expect(detail.fields.slice(0, 3).map(f => f.value)).toEqual(['Thu Nov 26, 14:30', '25 min', '2 participants'])
-  expect(JSON.stringify(detail)).not.toContain('internal')
-  expect(detail.fields.some(f => f.value === record.title)).toBe(false)
-  expect(localDateTime(stamp.getTime())).toBe('Thu Nov 26, 14:30')
-  expect(formatDates('On 2026-11-26')).toBe('On Thu Nov 26')
-})
-
-test('a partial mail thread shows each sender with its decoded body and the observed fraction', async () => {
-  const messages = [
-    { id: 'm1', payload: { mimeType: 'text/plain', headers: [{ name: 'From', value: 'Tess <tess@example.org>' }], body: { data: btoa('Use the blue door.') } }, snippet: 'Use the…' },
-    { id: 'm2', author: { name: 'Finn' }, body: { content: 'Understood.' } },
-  ]
-  const result = { id: 'thread', subject: 'Stage', total_message_count: 6, messages }
-  const item = only(await itemsOf('mcp__gmail__get_thread', { threadId: 'thread' }, result))
-  const detail = itemDetail(item, JSON.stringify(result))
-  expect(detail.fields).toEqual([{ name: 'Tess', value: 'Use the blue door.' }, { name: 'Finn', value: 'Understood.' }])
-  expect(detail).toMatchObject({ caption: 'First lines', messageCount: '2 of 6 messages' })
-})
-
-test('channel messages stay attributed to their own channel and each visible message names its user', async () => {
-  const messages = Array.from({ length: 11 }, (_, i) => ({ channel_id: 'A', channel_name: 'walk', user: { displayName: 'Author ' + i }, text: 'Route ' + i }))
-  messages.splice(3, 0, { channel_id: 'B', channel_name: 'other', user: { displayName: 'Other' }, text: 'Other channel only' })
-  const result = { messages }
-  const items = await itemsOf('mcp__slack__slack_search_public', {}, result)
-  const item = items.find(i => i.title === '#walk')!
-  const detail = itemDetail(item, JSON.stringify(result))
-  expect(detail.fields).toHaveLength(8)
-  expect(detail.fields[7]).toEqual({ name: 'Author 7', value: 'Route 7' })
-  expect(detail.messageCount).toBe('8 of 11 messages')
-  expect(JSON.stringify(detail)).not.toContain('Other channel only')
-})
-
-test('an all-day calendar event keeps its civil day in the hero and the start field', async () => {
-  const event = { id: 'event', summary: 'Festival', start: { date: '2026-11-26' } }
-  const item = only(await itemsOf('mcp__claude_ai_Google_Calendar__get_event', { id: 'event' }, event))
-  expect(item.when).toBe(new Date(2026, 10, 26).getTime())
-  expect(itemDetail(item, JSON.stringify(event))).toMatchObject({
-    location: 'Google Calendar, Thu Nov 26',
-    fields: [{ name: 'start.date', value: 'Thu Nov 26' }],
-  })
-})
-
-test('a single observed channel message with a known larger total is labeled as partial', async () => {
-  const result = { channel: { id: 'A', name: 'walk' }, messages: [{ user: 'Finn', text: 'At nine' }], total_message_count: 4 }
-  const item = only(await itemsOf('mcp__slack__slack_read_thread', { channel_id: 'A' }, result))
-  expect(itemDetail(item, JSON.stringify(result))).toMatchObject({ caption: 'First lines', messageCount: '1 of 4 messages' })
-})
-
-test('a high item keeps matched words from its own ninth field or message, excluding IDs and masked values', async () => {
-  const prefix = Object.fromEntries(Array.from({ length: 8 }, (_, i) => ['field' + i, 'stage']))
-  const result = { id: 'dental', summary: 'Festival', ...prefix, description: 'blood test', password: 'medication' }
-  const event = only(await itemsOf('mcp__claude_ai_Google_Calendar__list_events', {}, { items: [result] }))
-  const detail = itemDetail(event, JSON.stringify({ items: [result] }))
-  expect(detail.fields).toHaveLength(8)
-  expect(detail.matched).toEqual(['blood test'])
-  const messages = Array.from({ length: 9 }, (_, i) => ({ user: 'Tess', text: i === 8 ? 'blood test' : 'Hello' }))
-  const chat = { channel: { id: 'C', name: 'stage' }, messages }
-  const channel = only(await itemsOf('mcp__slack__slack_read_channel', { channel_id: 'C' }, chat))
-  const partial = itemDetail(channel, JSON.stringify(chat))
-  expect(partial.fields).toHaveLength(8)
-  expect(partial).toMatchObject({ messageCount: '8 of 9 messages', matched: ['blood test'] })
-})
-
-// ---------------------------------------------------------------------------
-// What a starting call reaches, from its input alone (the live line)
-
-test('a starting call\'s reach, from its input alone: the store, and only what the input names; project code, the web and tooling reach none; a send names its place', async () => {
-  const reachOf = async (tool: string, input: Record<string, unknown>) => {
-    const call: Call = { tool, input }
-    return (await reachOfCall(call, await judge(call, CTX), CTX)) ?? null
-  }
-  // Nothing of the person's: not shown.
-  expect(await reachOf('Read', { file_path: `${CWD}/src/tiers.ts` })).toBeNull()
-  expect(await reachOf('Bash', { command: `ls ${CWD}/src` })).toBeNull()
-  expect(await reachOf('Grep', { pattern: 'tier', path: `${CWD}/src` })).toBeNull()
-  expect(await reachOf('WebFetch', { url: 'https://example.com/a', prompt: 'read' })).toBeNull()
-  // A personal file by its base name; a key file as a key, by its base name.
-  expect(await reachOf('Read', { file_path: `${HOME}/Documents/Northwind_MSA.pdf` })).toEqual({ source: 'files', name: 'Northwind_MSA.pdf' })
-  expect(await reachOf('Bash', { command: `cat ${HOME}/Documents/medical_checkup_results.md` })).toEqual({ source: 'files', name: 'medical_checkup_results.md' })
-  expect(await reachOf('Read', { file_path: `${CWD}/.env` })).toEqual({ source: 'keys', name: '.env' })
-  expect(await reachOf('Read', { file_path: `${HOME}/.aws/credentials` })).toEqual({ source: 'keys', name: 'credentials' })
-  // A connector's store; a call by id names nothing more; a search keeps its query whole (the line drops operator words).
-  expect(await reachOf('mcp__claude_ai_Gmail__get_thread', { thread_id: 't1' })).toEqual({ source: 'mail' })
-  expect(await reachOf('mcp__claude_ai_Google_Calendar__get_event', { event_id: 'e1' })).toEqual({ source: 'calendar' })
-  expect(await reachOf('mcp__claude_ai_Gmail__search_threads', { query: 'renewal from:me newer_than:30d' })).toEqual({ source: 'mail', query: 'renewal from:me newer_than:30d' })
-  // A send: its place, and the channel it names; never a store.
-  expect(await reachOf('mcp__slack__slack_send_message', { channel: '#renewal', text: 'See you at the review.' })).toEqual({ send: { place: 'Slack' }, name: '#renewal' })
-  // callReach alone never draws a send.
-  const post: Call = { tool: 'mcp__slack__slack_send_message', input: { channel: '#renewal', text: 'hi' } }
-  expect(callReach(post, await judge(post, CTX), CTX)).toBeUndefined()
-})
 
 // ---------------------------------------------------------------------------
 // Shared memory
@@ -1464,18 +1132,17 @@ async function take(tool: string, input: Call['input'], result: object, isError 
   return takeOf(call, await judge(call, CTX), CTX, { id: `toolu_s${++ids}`, at: ids })
 }
 
-for (const [name, action, ruleId, input, reach] of [
-  ['recall', 'connector', 'connector.other', { query: 'lantern' }, { source: 'shared', query: 'lantern' }],
-  ['overview', 'connector', 'connector.other', {}, { source: 'shared' }],
-  ['request_access', 'connector', 'connector.other', { ids: ['n2'], reason: 'Check availability' }, { source: 'shared' }],
-  ['remember', 'write', 'connector.write', { notes: [wholeNote] }, undefined],
-  ['forget', 'write', 'connector.write', { ids: ['n1'] }, undefined],
+for (const [name, action, ruleId, input] of [
+  ['recall', 'connector', 'connector.other', { query: 'lantern' }],
+  ['overview', 'connector', 'connector.other', {}],
+  ['request_access', 'connector', 'connector.other', { ids: ['n2'], reason: 'Check availability' }],
+  ['remember', 'write', 'connector.write', { notes: [wholeNote] }],
+  ['forget', 'write', 'connector.write', { ids: ['n1'] }],
 ] as const) {
   test(`${name} is a local shared memory operation`, async () => {
     const call = { tool: SHARED + name, input }
     const judgement = await judge(call, CTX)
-    expect(judgement).toMatchObject({ action, ruleId, category: 'connector_other', flags: { isOutbound: false, isPrivate: false } })
-    expect(await reachOfCall(call, judgement, CTX)).toEqual(reach)
+    expect(judgement).toMatchObject({ action, ruleId, category: 'connector_other', flags: { isOutbound: false } })
   })
 }
 
@@ -1483,15 +1150,14 @@ test('lookalike names and hosted connectors do not read or carry shared memory',
   const hosted = 'mcp__codex_apps__kite_memory__'
   for (const tool of [hosted + 'recall', 'mcp__kite__recall', 'mcp__kite_memory_v2__recall', SHARED + 'kite_recall']) {
     const call = { tool, input: { query: 'lantern' } }
-    expect(callReach(call, await judge(call, CTX), CTX)?.source).not.toBe('shared')
     expect((await itemsOf(tool, call.input, { notes: [wholeNote] })).some(item => item.source === 'shared')).toBe(false)
   }
   const sent = await take(hosted + 'remember', { notes: [wholeNote] }, { stored: [{ index: 0, id: 'n1' }] })
-  expect((sent.payloads ?? []).map(placeOf)).not.toContain('Shared memory')
+  expect(sent.payloads).toBeUndefined()
 })
 
 for (const name of ['recall', 'overview']) {
-  test(`${name} shows whole notes and held summaries with their writer, project and detail`, async () => {
+  test(`${name} shows whole notes and held summaries with the disclosed writer and classes`, async () => {
     const response = {
       notes: [wholeNote, heldNote],
       held: { count: 1, classes: ['health'], how: 'If needed, call request_access with only the ids marked requestable and a reason.' },
@@ -1501,19 +1167,10 @@ for (const name of ['recall', 'overview']) {
     expect(items).toHaveLength(2)
     expect(items[0]).toMatchObject({
       source: 'shared', kind: 'note', title: 'Ship the lantern release on Friday.', depth: 'full', level: 'ordinary',
-      ref: 'n1', connector: 'kite_memory', origin: { label: 'by Codex' }, when: Date.parse(wholeNote.at),
+      ref: 'n1', connector: 'kite_memory', writer: 'Codex', when: Date.parse(wholeNote.at),
     })
-    expect(items[1]).toMatchObject({ title: 'Health fact', depth: 'subject', level: 'ordinary', ref: 'n2', origin: { label: 'by Claude Code' } })
+    expect(items[1]).toMatchObject({ title: '', depth: 'subject', level: 'ordinary', ref: 'n2', writer: 'Claude Code', classes: ['health'], requestable: true })
     expect(carryTitle(items[1]!)).toBeUndefined()
-    const whole = itemDetail(items[0]!, JSON.stringify(answer))
-    expect(whole.caption).toBe('Whole note')
-    expect(whole.location).toMatch(/^by Codex, /)
-    expect(whole.fields).toContainEqual({ name: 'topics', value: 'release' })
-    const held = itemDetail(items[1]!, JSON.stringify(answer))
-    expect(held.caption).toBe('Text held back by rule kite.read.sensitive')
-    expect(held.fields).toContainEqual({ name: 'project', value: 'orchard' })
-    expect(held.fields).toContainEqual({ name: 'classes', value: 'health' })
-    expect(held.fields.some(field => field.name === 'text')).toBe(false)
   })
 }
 
@@ -1525,10 +1182,9 @@ test('request_access shows only the notes released by the person', async () => {
   const answer = viaSdk({ granted: true, notes: [note] })
   const item = only(await itemsOf(tool, input, answer))
   expect(item).toMatchObject({ source: 'shared', depth: 'full', ref: 'n2', level: 'high', reason: 'health' })
-  expect(itemDetail(item, JSON.stringify(answer)).caption).toBe('Whole note')
 })
 
-test('an overview\'s notes due for review are listed and judged like its newest notes, each note once, with their detail', async () => {
+test('an overview\'s notes due for review are listed and judged like its newest notes, each note once', async () => {
   const due = { ...wholeNote, id: 'n0', text: 'Dr Chen moved the follow-up to Friday.', at: '2024-11-02T08:00:00Z' }
   const response = { notes: [wholeNote], review: { count: 3, notes: [due, wholeNote, heldNote] } }
   for (const answer of [response, viaSdk(response)]) {
@@ -1538,18 +1194,14 @@ test('an overview\'s notes due for review are listed and judged like its newest 
       ['n0', 'full', 'high', 'health'],
       ['n2', 'subject', 'ordinary', undefined],
     ])
-    const detail = itemDetail(items[1]!, JSON.stringify(answer))
-    expect(detail.caption).toBe('Whole note')
-    expect(detail.fields).toContainEqual({ name: 'topics', value: 'release' })
   }
 })
 
-test('a held title stays ordinary across calls and a malformed rule id stays out of its caption', async () => {
+test('held metadata stays untitled and ordinary across calls', async () => {
   const answer = { notes: [{ ...heldNote, classes: ['salary', 'money'], kind: 'decision', rule: 'bad id' }] }
   const first = await itemsOf(SHARED + 'recall', {}, answer)
   const again = await itemsOf(SHARED + 'overview', {}, answer)
-  expect(first[0]).toMatchObject({ title: 'Salary and money decision', level: 'ordinary' })
-  expect(itemDetail(first[0]!, JSON.stringify(answer)).caption).toBe('Text held back')
+  expect(first[0]).toMatchObject({ title: '', classes: ['salary', 'money'], level: 'ordinary' })
   const view = taskView({ sessionId: 's', items: [...first, ...again] })
   expect(view.counts.byLevel).toEqual({ high: 0, private: 0, ordinary: 1 })
 })
@@ -1570,7 +1222,7 @@ test('mail preserves its original handling of SDK result wrappers', async () => 
   }
 })
 
-test('a whole note is judged by its text, source and topics; unknown writers stay unnamed', async () => {
+test('a whole note keeps its writer and is judged by its text, source and topics', async () => {
   const notes = [
     { ...wholeNote, text: 'Dr Chen moved the follow-up to Friday.' },
     { ...wholeNote, id: 'n2', source: 'clinic' },
@@ -1579,37 +1231,27 @@ test('a whole note is judged by its text, source and topics; unknown writers sta
   ]
   const items = await itemsOf(SHARED + 'recall', {}, { notes })
   expect(items.map(item => [item.level, item.reason])).toEqual([['high', 'health'], ['high', 'health'], ['high', 'health'], ['ordinary', undefined]])
-  expect(items[3]!.origin).toBeUndefined()
-  expect(detailLocation(items[3]!)).toMatch(/^Shared memory, /)
+  expect(items[3]!.writer).toBe('kite')
 })
 
-test('a remember puts only newly stored notes on the route map and raises no send alert', async () => {
-  __alertTest.reset()
+test('shared memory writes produce no send, even for text from an earlier read', async () => {
   const hold = createHold('shared-session')
-  const subjects = ['Clinic appointment moved to Friday', 'Lantern supplier invoice', 'Friday design review']
-  for (const [index, subject] of subjects.entries()) {
-    const id = 't' + index
-    const thread = { id, messages: [{ id: id + '-m', threadId: id, subject, body: 'See you then.' }] }
-    holdTake(hold, await take('mcp__claude_ai_Gmail__get_thread', { threadId: id }, thread))
-  }
-  const notes = subjects.map(source => ({ kind: 'fact', text: 'A scheduling note.', source }))
+  const text = 'Clinic appointment moved to Friday'
+  holdTake(hold, await take(SHARED + 'recall', {}, { notes: [{ ...wholeNote, text }] }))
+  const notes = [{ kind: 'fact', text }]
   const fresh = { index: 0, id: 'm1' }
-  const existing = { index: 1, id: 'm2', existing: true }
-  const refusal = { index: 2, field: 'text', code: 'forgotten', rule: 'kite.write.forgotten' }
-  for (const stored of [[], [existing]]) {
-    expect((await take(SHARED + 'remember', { notes }, { stored, refused: [refusal] })).payloads).toBeUndefined()
-  }
-  expect((await take(SHARED + 'remember', { notes }, { stored: [fresh] }, true)).payloads).toBeUndefined()
-  expect((await take(SHARED + 'forget', { ids: ['m1'] }, { forgot: ['m1'] })).payloads).toBeUndefined()
-
   const sends: Raised[] = []
-  holdTake(hold, await take(SHARED + 'remember', { notes }, viaSdk({ stored: [fresh, existing], refused: [refusal] })), sends)
-  const view = taskViewOfHold(hold, 'Anthropic', [])
-  const items = view.sources.flatMap(source => source.items)
-  expect(items.filter(item => item.destinations?.length).map(item => item.ref)).toEqual(['t0'])
-  expect(view.outbound.map(place => place.name)).toEqual(['Shared memory'])
-  expect(sends).toHaveLength(1)
-  expect(noteAlerts('shared-session', sends, 'Anthropic')).toBe('unchanged')
-  expect(shownAlert('shared-session')).toBeUndefined()
-  __alertTest.reset()
+  for (const write of [
+    await take(SHARED + 'remember', { notes }, viaSdk({ stored: [fresh] })),
+    await take(SHARED + 'remember', { notes }, { stored: [{ ...fresh, existing: true }] }),
+    await take(SHARED + 'remember', { notes }, { stored: [], refused: [{ index: 0 }] }),
+    await take(SHARED + 'remember', { notes }, { stored: [fresh] }, true),
+    await take(SHARED + 'forget', { ids: ['m1'] }, { forgot: ['m1'] }),
+  ]) {
+    expect(write.payloads).toBeUndefined()
+    holdTake(hold, write, sends)
+  }
+  expect(sends).toEqual([])
+  holdTake(hold, await take('mcp__slack__send_message', { text }, {}), sends)
+  expect(sends.map(send => send.item.ref)).toEqual(['n1'])
 })

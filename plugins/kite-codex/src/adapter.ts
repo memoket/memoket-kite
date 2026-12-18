@@ -61,7 +61,7 @@ function shellFailed(response: unknown): boolean {
   return !header || /^(?:Chunk ID: [^\r\n]+\r?\n)?Wall time: \d+(?:\.\d+)? seconds\r?\nProcess exited with code [1-9]\d*\r?\n(?:Original token count: \d+\r?\n)?Output:\r?\n$/.test(header)
 }
 
-export function normalizeCall(toolName: string, toolInput: unknown, toolResponse?: unknown, id?: string, failed = false): Call {
+export function normalizeCall(toolName: string, toolInput: unknown, toolResponse?: unknown, id?: string): Call {
   let name = toolName.replace(/^functions\./, '')
   let input = fields(toolInput)
   if (name === 'exec_command' || name === 'shell_command' || name === 'Bash') {
@@ -83,7 +83,7 @@ export function normalizeCall(toolName: string, toolInput: unknown, toolResponse
   if (id) call.id = id
   const result = responseText(toolResponse)
   if (result !== undefined) call.resultText = result
-  if (failed || (name === 'Bash' && shellFailed(toolResponse)) || (typeof toolResponse === 'object' && fields(toolResponse).isError === true)) call.isError = true
+  if ((name === 'Bash' && shellFailed(toolResponse)) || (typeof toolResponse === 'object' && fields(toolResponse).isError === true)) call.isError = true
   return call
 }
 

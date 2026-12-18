@@ -1,5 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
+import { cardNotes } from './cards'
 import { isProviderHost, raisesSendAlert } from './carry'
 import { policies } from './fixtures/conformance'
 import { fakeDollar } from './fixtures/task-host'
@@ -183,7 +184,7 @@ test("the model provider's own API host is known for each provider either host n
   expect(isProviderHost(undefined, 'Anthropic')).toBe(false)
 })
 
-test("a send to the provider's host or a trusted host keeps quiet, and so does one below the send level or into the shared memory", () => {
+test("a send to the provider's host or a trusted host keeps quiet, and so does one below the send level", () => {
   const policy = merged({ places: { trusted: ['*.example.org'] }, alerts: { send: 'private' } })
   const web = (host?: string) => ({ name: 'Web', host })
   expect(raisesSendAlert('high', web('paste.example.net'), 'Anthropic', policy)).toBe(true)
@@ -193,7 +194,6 @@ test("a send to the provider's host or a trusted host keeps quiet, and so does o
   expect(raisesSendAlert('high', web('files.example.org'), 'Anthropic', policy)).toBe(false)
   expect(raisesSendAlert('high', web(), 'Anthropic', policy)).toBe(true)
   expect(raisesSendAlert('ordinary', web('paste.example.net'), 'Anthropic', DEFAULT_POLICY)).toBe(true)
-  for (const level of ['high', 'private', 'ordinary'] as const) expect(raisesSendAlert(level, { name: 'Shared memory' }, 'Anthropic', DEFAULT_POLICY)).toBe(false)
 })
 
 test('policy.json is read at start and again when it changes; a broken one leaves the defaults and counts its errors', async () => {
@@ -266,17 +266,31 @@ for (const strict of [true, false]) {
   })
 }
 
-test('KITE_HOME follows the CLI: absolute on any system, ~ and a leading ~/ are the home folder, anything else relative is refused', () => {
+test('held cards keep custom class names even when they match alert reasons', () => {
+  const classes = ['colleague_private', 'personal', 'mail_full', 'key', 'others_words', 'about_you']
+  const [note] = cardNotes([{ id: 'read:0', toolUseId: 'read', source: 'shared', title: '', kind: 'note', depth: 'subject', level: 'ordinary', classes }])
+  expect(note?.held).toBe('colleague_private, Personal, mail_full, key, others_words, about_you')
+})
+
+test('KITE_HOME follows the CLI on the current host', () => {
   const home = '/home/fictional'
   expect(kiteHomeFrom(undefined, home)).toBe(`${home}/.local/share/kite`)
   expect(kiteHomeFrom('', home)).toBe(`${home}/.local/share/kite`)
   expect(kiteHomeFrom('~', home)).toBe(home)
   expect(kiteHomeFrom('~/kite-data/', home)).toBe(`${home}/kite-data`)
   expect(kiteHomeFrom('/srv/kite//', home)).toBe('/srv/kite')
-  expect(kiteHomeFrom('C:\\Garden\\kite\\', home)).toBe('C:\\Garden\\kite')
-  expect(kiteHomeFrom('C:/', home)).toBe('C:/')
-  expect(kiteHomeFrom('\\\\garden-share\\tools\\kite', home)).toBe('\\\\garden-share\\tools\\kite')
-  for (const relative of ['kite-data', './kite', '~other/kite', 'C:kite', '\\kite']) expect(kiteHomeFrom(relative, home)).toBeUndefined()
+  const windows = 'C:\\Users\\Reader'
+  expect(kiteHomeFrom('~', windows)).toBe(windows)
+  expect(kiteHomeFrom('~/kite-data/', windows)).toBe(windows + '/kite-data')
+  expect(kiteHomeFrom('/srv/kite', windows)).toBeUndefined()
+  for (const value of ['C:\\Garden\\kite', 'C:/', 'D:/config', '\\\\garden-share\\tools\\kite']) {
+    expect(kiteHomeFrom(value, windows)).toBe(value)
+    expect(kiteHomeFrom(value, home)).toBeUndefined()
+  }
+  for (const relative of ['kite-data', './kite', '~other/kite', 'C:kite', '\\kite', '~\\kite']) {
+    expect(kiteHomeFrom(relative, home)).toBeUndefined()
+    expect(kiteHomeFrom(relative, windows)).toBeUndefined()
+  }
   expect(['/usr/bin/kite', 'C:/Garden/bin/kite.exe', 'D:\\bin\\kite.exe', '\\\\garden-share\\tools\\kite.exe'].every(isAbsolutePath)).toBe(true)
   expect(['kite', 'bin/kite', 'C:kite.exe', '\\\\garden-share', '~/bin/kite'].some(isAbsolutePath)).toBe(false)
 })

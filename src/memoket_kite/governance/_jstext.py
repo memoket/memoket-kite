@@ -38,5 +38,5 @@ def from_utf16_view(text: str) -> str:
 
 
 def js_trim(text: str) -> str:
-    """Strip the same whitespace characters as the Console."""
+    """Strip the same whitespace characters as the plugin."""
     return text.strip(_SPACE_SET)

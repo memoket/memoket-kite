@@ -396,12 +396,12 @@ def test_a_policy_source_reports_a_file_that_is_not_utf8(tmp_path):
 
 
 @pytest.mark.parametrize("value", ["~", "~/kite-home"])
-def test_kite_home_reads_a_tilde_like_both_console_plugins(monkeypatch, value):
+def test_kite_home_reads_a_tilde_like_both_plugins(monkeypatch, value):
     monkeypatch.setenv("KITE_HOME", value)
     assert kite_home() == Path(value).expanduser()
 
 
-def test_kite_home_refuses_another_users_tilde_like_both_console_plugins(monkeypatch):
+def test_kite_home_refuses_another_users_tilde_like_both_plugins(monkeypatch):
     monkeypatch.setenv("KITE_HOME", "~reader/kite")
     with pytest.raises(ConfigurationError, match="relative"):
         kite_home()

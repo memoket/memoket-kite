@@ -138,8 +138,6 @@ export type Rules = {
   personalDirs: Array<{ path: string; kind: PersonalKind }>
   /** Folders, relative to home, of files other people sent. */
   inboundDirs: string[]
-  /** Personal and connector kinds whose content is also text other people wrote (a mail, a chat message). */
-  alsoExternalKinds: string[]
   /** File names that are agent instructions, when the agent loads them (in the project, under an agent home, or above cwd). */
   instructionFiles: string[]
   /** Paths (globs) that are agent instructions or memory wherever they are read from. */
@@ -161,7 +159,7 @@ export type Rules = {
    */
   connectorKinds: Record<string, ConnectorKind>
   /**
-   * Connector kinds whose reads are private (step 1 of the combo) unless `connectors`
+   * Connector kinds whose reads are private unless `connectors`
    * names the server `other`. `screen` (computer use, the clipboard) is left out:
    * add it in rules.json (`{"privateConnectorKinds": ["screen"]}`) to count it.
    */
@@ -623,8 +621,6 @@ export const RULES: Rules = {
     'Library/Messages/Attachments',
     'Library/Containers/com.tencent.xinWeChat/Data/Library/Application Support/com.tencent.xinWeChat/Downloads',
   ],
-
-  alsoExternalKinds: ['mail', 'messages', 'chat'],
 
   instructionFiles: [
     'CLAUDE.md', 'CLAUDE.local.md', 'AGENTS.md', 'AGENT.md', 'GEMINI.md', '.cursorrules', 'copilot-instructions.md', 'SKILL.md',

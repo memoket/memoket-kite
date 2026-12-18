@@ -319,7 +319,7 @@ def kite_home(
 ) -> Path:
     """`home`, else `$KITE_HOME`, else `~/.local/share/kite`.
 
-    `$KITE_HOME` is absolute, `~` or starts with `~/`, as both Console plugins read it.
+    `$KITE_HOME` is absolute, `~` or starts with `~/`, as both plugins read it.
     """
     if home is not None:
         return Path(home).expanduser()

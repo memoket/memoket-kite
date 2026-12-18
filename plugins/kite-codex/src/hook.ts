@@ -1,8 +1,8 @@
 import { HOOK_EVENTS, observe, runtimeEnv } from './alerts'
-import { MAX_RECORD_BYTES } from './limits'
 import { pruneThreads } from './retention'
 
-// The host can close its end of the alert pipe while this detached hook is completing.
+const MAX_RECORD_BYTES = 16 * 1024 * 1024
+
 process.stdout.on('error', () => {})
 
 try {
@@ -21,5 +21,5 @@ try {
   }
 } catch {
   // A malformed event or unavailable data directory may have no safe place to record a failure.
-  // The detached hook must still exit successfully and keep host and tool details off stdout.
+  // The hook must still exit successfully and keep host and tool details off stdout.
 }

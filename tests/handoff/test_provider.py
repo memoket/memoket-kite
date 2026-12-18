@@ -90,6 +90,6 @@ def test_an_endpoint_host_is_shown_but_the_receipt_keeps_no_host(
 @pytest.mark.parametrize(
     "case", json.loads(CASES.read_text("utf-8"))["cases"], ids=lambda case: case["id"]
 )
-def test_provider_names_follow_the_cases_the_codex_pane_also_runs(case):
+def test_provider_names_match_shared_cases(case):
     got = provider_name(case["config"], case.get("modelProvider"), case.get("ossBase"))
     assert got == case["expect"]

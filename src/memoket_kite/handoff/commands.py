@@ -51,7 +51,7 @@ def configure_handoff(handoff: argparse.ArgumentParser) -> None:
         "--check", action="store_true", help="only print what would cross; import and keep nothing"
     )
     asked.add_argument(
-        "--prepare", action="store_true", help="prepare approval with pane labels from stdin"
+        "--prepare", action="store_true", help="prepare approval with item labels from stdin"
     )
     asked.add_argument("--yes", action="store_true", help="continue without asking")
     send.add_argument("--json", action="store_true", help="print the result as JSON")
@@ -131,7 +131,6 @@ def _handoff_to_codex(args: argparse.Namespace) -> int:
                 prepare_to_codex(server, args.transcript, _handoff_policy(args.home), labels)
             )
         return 0
-    # The pane passes its own session's file, but a path typed in a terminal can be wrong.
     try:
         args.transcript.expanduser().open("rb").close()
     except OSError:

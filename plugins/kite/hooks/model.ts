@@ -31,12 +31,7 @@ export type Category =
   | 'agent' // subagent / skill / todo bookkeeping
   | 'user' // what the person typed or attached
 
-/** What the session tracker needs to know about one call. */
 export type Flags = {
-  /** Read private content: a secret, a personal file, a private connector. */
-  isPrivate: boolean
-  /** Read content someone else wrote: web, inbound file, external text. */
-  isExternal: boolean
   /** Sent something out (git push, curl -d, gh comment, mail, non-read-only connector send). */
   isOutbound: boolean
 }
@@ -47,7 +42,6 @@ export type Judgement = {
   /** Short display target: a path (home shown as ~), a domain + path, `server/tool`, or a command head. */
   target: string
   category: Category
-  /** Color before the session tracker escalates the call. */
   color: Color
   /** Stable id of the rule that decided, e.g. `secret.file.dotenv`, `path.project`. */
   ruleId: string
@@ -56,14 +50,12 @@ export type Judgement = {
   /**
    * Salted fingerprints of keys that appeared in the call's input (a key
    * the agent already held, written into a file or a header). Not a read:
-   * they leave category, color, isPrivate and secretFingerprints alone.
+   * they leave category, color and secretFingerprints alone.
    */
   inputSecretFingerprints?: string[]
   /** Key assignment name or format to its own output fingerprints. Ephemeral, never serialized. */
   outputKeyFingerprints?: Map<string, string[]>
   flags: Flags
-  /** Bytes that came back to the model, when known. */
-  bytes?: number
 }
 
 /** One tool call as the classifier sees it. */
@@ -89,32 +81,10 @@ export type Ctx = {
   cwdRepo?: string
   /** Git root of an absolute path, when it is in one. Answers from a map the capture layer filled. */
   repoOf: (absPath: string) => string | undefined
-  /** Per-install random salt for secret fingerprints. */
+  /** Random salt for secret fingerprints. */
   salt: string
   /** Where an absolute path lands with every symbolic link followed. Answers from a map the capture layer filled; undefined when not resolved. */
   realOf?: (absPath: string) => string | undefined
-}
-
-/**
- * One row of the access log. No file content, command output, message text
- * or secret is ever stored in it.
- */
-export type Access = Judgement & {
-  /** tool_use_id */
-  id: string
-  sessionId: string
-  /** Set for a subagent's call. The danger-combo tracker keeps one context per agentId. */
-  agentId?: string
-  /** Epoch ms. */
-  at: number
-  tool: string
-  /** Final color after the session tracker. */
-  finalColor: Color
-  /** Set when the tracker made this call red: it completed a danger combo. */
-  completesCombo?: boolean
-  source: 'live' | 'backfill'
-  /** Where the preview can be read back from on demand. */
-  transcriptPath?: string
 }
 
 // ---------------------------------------------------------------- memory items
@@ -156,20 +126,16 @@ export const LEVEL_RANK: Readonly<Record<ItemLevel, number>> = { ordinary: 0, pr
 /** A built-in or user-defined policy class. Custom names stay in memory. */
 export type ItemSignal = string
 
-/** A policy class or a fixed Console reason such as `about_you`. */
+/** A policy class or a fixed reason such as `about_you`. */
 export type ItemReason = string
 
-/** A place a memory went. `name`: the host the request named, else the place's fixed label. Module memory only. */
-export type Destination = { name: string; at: number; count?: number }
-
 export type MemoryItem = {
-  /** A readable source and, for a personal file, its short folder relative to home. Module memory only. */
-  origin?: { label: string; folder?: string }
-  loadedAtStart?: boolean
-  /** The agent whose conversation this one continues, when the item was taken there (`Claude Code`). A name, no content. */
-  importedFrom?: string
-  /** Further destinations observed for this item. Module memory only. */
-  destinations?: Destination[]
+  isInstruction?: boolean
+  /** Only fields disclosed by shared memory. Held notes carry no body or title. */
+  writer?: string
+  recording?: boolean
+  classes?: string[]
+  requestable?: boolean
   /** `${toolUseId}:${index}`. */
   id: string
   source: ItemSource
@@ -195,28 +161,18 @@ export type MemoryItem = {
   members?: MemoryItem[]
   /** The source's own id for it (conversation id, thread id, event id, path): the same memory across calls. */
   ref?: string
-  /** Where the item sits in the call's parsed JSON result (`result.items.3`), for the detail view. */
+  /** Where the item sits in the call's parsed JSON result (`result.items.3`). */
   pointer?: string
   /** Additional records contributing to the same thread, channel or recording in this call. */
   otherPointers?: string[]
   /** How many people took part, when known (a 1:1 or a DM is 2). */
   people?: number
-  /** How long a meeting ran, in minutes, when the source said. */
-  minutes?: number
   /** It carries other people's own words (transcript lines, chat messages, a mail body). */
   othersWords?: boolean
   /** Classes of words its content (not its title) touched; derived, never the words. */
   signals?: ItemSignal[]
-  /**
-   * Read in one output with other files that cannot be told apart (`cat a b`
-   * prints no markers): the output is not this item's alone, so its detail
-   * can re-read the selected file from disk. A flag, no content.
-   */
+  /** Several files shared an output without distinct markers. */
   isMixed?: boolean
-  /**
-   * Its output also held a key file's values (`cat notes.txt .env`): only lines
-   * attributable to the selected file may appear in its detail.
-   */
   isBesideKeyFile?: boolean
   /**
    * A key file read whose output held no key value (MCP server names and
@@ -228,7 +184,6 @@ export type MemoryItem = {
   tool?: string
   at?: number
   agentId?: string
-  transcriptPath?: string
 }
 
 /** A held note exposes metadata while its text, topics and source stay private. */

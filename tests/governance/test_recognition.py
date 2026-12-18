@@ -345,14 +345,14 @@ def test_an_unknown_mode_is_refused():
         recognize("text", POLICY, "title")
 
 
-def test_the_console_and_the_specification_use_the_same_note_patterns():
-    _assert_note_patterns_match_the_console()
+def test_the_plugin_and_the_specification_use_the_same_note_patterns():
+    _assert_note_patterns_match_the_plugin()
     _assert_note_patterns_match_the_specification()
 
 
-def _assert_note_patterns_match_the_console():
+def _assert_note_patterns_match_the_plugin():
     root = Path(__file__).resolve().parents[2]
-    console = (root / "plugins" / "kite" / "hooks" / "sensitivity.ts").read_text(encoding="utf-8")
+    plugin = (root / "plugins" / "kite" / "hooks" / "sensitivity.ts").read_text(encoding="utf-8")
     shared = {
         "DESCRIPTION": ("y", ""),
         "WEB_HOST": ("i", "full"),
@@ -399,17 +399,17 @@ def _assert_note_patterns_match_the_console():
     for name, (flags, anchored) in shared.items():
         pattern = _note_pattern(f"_{name}")
         pattern = {"full": f"^(?:{pattern})$", "start": f"^(?:{pattern})"}.get(anchored, pattern)
-        assert f"const {name} = /{pattern}/{flags}\n" in console, name
+        assert f"const {name} = /{pattern}/{flags}\n" in plugin, name
     doctor = module._NOTE_TITLE_PATTERNS["health"].pattern
-    assert f"const NOTE_DOCTOR = /{doctor}/g\n" in console
-    assert f"const FOLD_RUNS = '{module._FOLD_RUNS}'\n" in console
-    assert f"const CODE_TAIL = '{module._CODE_TAIL}'\n" in console
-    assert f"const COMPOUND_GAP = /^(?:{_note_pattern('_COMPOUND_GAP')})$/\n" in console
+    assert f"const NOTE_DOCTOR = /{doctor}/g\n" in plugin
+    assert f"const FOLD_RUNS = '{module._FOLD_RUNS}'\n" in plugin
+    assert f"const CODE_TAIL = '{module._CODE_TAIL}'\n" in plugin
+    assert f"const COMPOUND_GAP = /^(?:{_note_pattern('_COMPOUND_GAP')})$/\n" in plugin
     function_words = " ".join(sorted(module._FUNCTION_WORDS))
-    assert f"const FUNCTION_WORDS = new Set('{function_words}'.split(' '))\n" in console
+    assert f"const FUNCTION_WORDS = new Set('{function_words}'.split(' '))\n" in plugin
     for name in ("_UNITS", "_REFERENCES"):
         words = ", ".join(f"'{word}'" for word in sorted(getattr(module, name)))
-        assert f"= new Set([{words}])\n" in console, name
+        assert f"= new Set([{words}])\n" in plugin, name
 
 
 def _assert_note_patterns_match_the_specification():

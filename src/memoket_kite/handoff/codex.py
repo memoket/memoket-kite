@@ -90,7 +90,7 @@ def _imported_titles() -> dict[str, str]:
 
 
 def _named(thread: dict, titles: dict[str, str]) -> dict:
-    """The thread with the name the Codex pane shows: its own, else the imported session's."""
+    """Prefer the thread's own name, falling back to the imported session's title."""
     if thread.get("name") or not isinstance(thread.get("id"), str):
         return thread
     title = titles.get(thread["id"].lower())
@@ -135,7 +135,7 @@ def _destination(server: AppServer, source: str) -> tuple[str | None, str]:
 def prepare_to_codex(
     server: AppServer, transcript: Path, policy: Policy, labels: Sequence[str] = ()
 ) -> dict:
-    """Bind the full transcript check and masked pane labels to the same file revision."""
+    """Bind the full transcript check and masked item labels to the same file revision."""
     path = Path(transcript).expanduser().absolute()
     revision = _stamp(path)
     transcript_data = conversation.read_transcript(path)

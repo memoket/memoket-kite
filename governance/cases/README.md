@@ -4,12 +4,12 @@ These cases define the expected results for [KITE Memory Policy 0.2](../README.m
 
 | File | Input | Expected | Run by |
 | --- | --- | --- | --- |
-| `recognition.json` | a text, a mode, whether it is talk | classes and matched strings | the Python implementation and the Memory Console |
+| `recognition.json` | a text, a mode, whether it is talk | classes and matched strings | the Python implementation and the plugins |
 | `decisions.json` | a note, a request, an optional override | action, rule id and optional `asked` flag | the Python implementation |
 | `policies.json` | an override file | valid or not, and where the errors are | every implementation that reads `policy.json` |
-| `variants.json` | sensitive examples grouped by concept and developer notes | classes in note mode | Python and Console tests |
+| `variants.json` | sensitive examples grouped by concept and developer notes | classes in note mode | Python and plugin tests |
 
-Each of the first three files uses `{"version": "0.1", "cases": [...]}`. Give each case a descriptive `id` of lowercase words joined by hyphens, unique across the three files. Runners reject unknown versions, empty case lists, missing or extra fields and incorrect types before running any cases.
+Each file except `variants.json` uses `{"version": "0.1", "cases": [...]}`. Give each case a descriptive `id` of lowercase words joined by hyphens, unique across the three files. Runners reject unknown versions, empty case lists, missing or extra fields and incorrect types before running any cases.
 
 ## Key placeholders
 
@@ -17,7 +17,7 @@ Use `{{key:FORMAT}}` in recognition `text` and decision `note.text` or `note.top
 
 1. Number placeholders from zero, left to right, separately in each string.
 2. Hash the UTF-8 bytes of `<case id>#<number>` with SHA-256. For more bytes, hash the previous 32-byte digest and append the new digest.
-3. Take the first `length` bytes. Map each byte `b` to `alphabet[b % len(alphabet)]` and prepend the format's prefix.
+3. Take `length` bytes from the start of the stream. Map each byte `b` to `alphabet[b % len(alphabet)]` and prepend the format's prefix.
 
 | FORMAT | Prefix | Alphabet | Length after the prefix | Found as |
 | --- | --- | --- | --- | --- |
@@ -41,7 +41,7 @@ Use `{{key:FORMAT}}` in recognition `text` and decision `note.text` or `note.top
 | hex | `0123456789abcdef` |
 | base32 | `ABCDEFGHIJKLMNOPQRSTUVWXYZ234567` |
 
-Worked example: the seed `readme-example#0` has a digest that starts with the bytes `cc 1d 78 df 31 cc`, which `generic` turns into `Sd6lxS`. Byte 33 of the stream is the first byte of the next block, `8d`.
+Worked example: the seed `readme-example#0` has a digest that starts with the bytes `cc 1d 78 df 31 cc`, which `generic` turns into `Sd6lxS`. The next block begins at byte 33 with `8d`.
 
 The format ids come from the [secret detector](../../plugins/kite/hooks/secrets.ts). The generated value must also pass its randomness check. If a new case happens to generate a placeholder word or a run of five characters, choose another id.
 

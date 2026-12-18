@@ -1,29 +1,27 @@
 # Continue a conversation in another agent
 
-In Claude Code, press **Continue in Codex**, choose it from a transcript
-row's desktop menu, or type `/kite codex` yourself. To bring a conversation
-back, open **In Codex** and press **Continue here** beside its title, or press
-**Continue in Claude Code** in the Codex pane.
-The list shows up to 20 conversations of this project, newest first, with
-their age. A conversation belongs to the project when Codex started it in the
-same folder, a subfolder, a parent folder below your home folder, or another
-folder or worktree of the same repository. Opening or refreshing the list reads the
-newest 100 conversations Codex lists, and 100 more when fewer than 20 match.
+Type `/kite codex` in Claude Code to continue the current conversation in
+Codex. To bring a Codex conversation into Claude Code, run
+`kite handoff codex-threads` in a terminal, then type `/kite continue THREAD`
+in Claude Code. Replace `THREAD` with the conversation ID.
 
-Each press prepares one handoff. The card names the receiving provider, by the
-host of its endpoint when Codex uses a custom one (an international host name
-shows as **Model provider**), and shows the sensitive items that would go with
-the conversation. Keys and
-high or private items can bring up the card for any provider, including
-**On this machine**. Policy words such as health or family appear as a
-summary. Words alone do not require confirmation. Choose **Continue** to
-use the prepared handoff or **Cancel** to discard it. A second press is
-ignored while the first handoff is checking, waiting or running.
+The plugin checks what the conversation would carry. If it finds keys or
+sensitive personal items, Claude Code asks you to **Continue** or **Cancel**.
+The question names the receiving provider, shows up to five items with
+masked labels and summarizes other policy classes. A mention of a topic
+such as health or family alone does not require confirmation. The same
+checks apply to local providers, shown as **On this machine**. For custom
+Codex endpoints, KITE shows the host when possible and uses **Model provider**
+for international hostnames.
 
-If the conversation or destination changes, KITE asks you to press again.
-For Claude Code, it checks the transcript's size and modification time.
-For Codex, it checks the turn count and last item ID. It also checks the
-receiving Claude session before appending. A new press prepares a new card.
+Only one handoff runs at a time. KITE waits for recent tool results to be
+checked. If that check is incomplete, try the command again.
+Before importing into Codex, KITE checks
+the transcript's size and modification time, the destination thread and
+the provider. If a confirmed import fails because something changed,
+`/kite codex` checks once more. It asks again if the destination or
+sensitive summary changes. In the other direction, KITE checks the Codex
+turn count, last item ID, receiving Claude session and provider.
 
 ## Setup
 
@@ -32,18 +30,13 @@ With Claude Code and Codex installed, run these commands in a terminal.
 ```bash
 python -m pip install "memoket-kite[mcp]"
 kite setup claude
-codex plugin marketplace add memoket/memoket-kite
-codex plugin add kite@memoket
 ```
 
-Restart Codex. In its hook settings, review and trust KITE's five command hooks.
-
-In Claude Code, install the plugin and open its pane.
+Then install the KITE plugin in Claude Code.
 
 ```text
 /plugin marketplace add memoket/memoket-kite
 /plugin install kite@memoket
-/kite
 ```
 
 Setup records the executable in `$KITE_HOME/kite.json`. KITE looks for Codex
@@ -52,12 +45,18 @@ a local `codex app-server` over standard input and output.
 
 ## Claude Code to Codex
 
+After `/kite codex`, Claude Code reports the result in the conversation.
+If Codex imported the thread but failed to open it, the result includes
+the command to open it again.
+
+To check or import a specific transcript from a terminal, use these commands.
+
 ```bash
 kite handoff to-codex --transcript PATH --check --json
 kite handoff to-codex --transcript PATH
 ```
 
-The check reads custom and AI titles, the first message, message text,
+The check reads custom and AI titles, the opening message, message text,
 tool inputs and tool results. KITE identifies secrets across the full
 fields, masks repeated values, then applies display and importer limits
 before counting. The terminal summary includes the provider, distinct key
@@ -75,10 +74,19 @@ After import, Codex opens the thread with `Continue` in its composer.
 `kite handoff open THREAD` retries opening it. Repeating a handoff appends
 new source turns or reopens the existing thread. If you have continued the
 thread in Codex, return to that thread to continue working there. Codex imports
-nothing more into a thread that was archived or deleted; restore it in Codex,
+nothing more into a thread that was archived or deleted. Restore it in Codex
 or start a new Claude Code session.
 
 ## Codex to Claude Code
+
+`/kite continue THREAD` appends the approved conversation as one message.
+Claude Code stores it in the session transcript. KITE accepts the command
+only when you send it yourself. The check uses typed tool records to identify
+sensitive file names. Quoting a command in a message does not create a tool
+record.
+
+To list recent threads, preview the check or export a packet in the terminal,
+use these commands. A standalone export needs no confirmation.
 
 ```bash
 kite handoff codex-threads --json
@@ -86,16 +94,22 @@ kite handoff from-codex THREAD --check
 kite handoff from-codex THREAD --json
 ```
 
-The list contains `id`, `title` and `updatedAt` in Unix seconds. The packet's
-`text` contains user and assistant speech. Its `tools` array holds tool
+The list includes up to 20 matching threads, from newest to oldest, with `id`, `title`
+and `updatedAt` in Unix seconds. From a project folder, KITE includes
+subfolders, parent folders below your home and other folders or worktrees
+of the same project. It checks the newest 100 threads, then up to 100 more
+if fewer than 20 match.
+
+The packet's `text` contains user and assistant speech. Its `tools` array holds tool
 names and masked, clipped inputs. Tool output, including failed results
 and results bundled with user text, stays behind. Unclear imported tool
 blocks are omitted. The packet keeps the newest turns within a 40,000-character
 budget. If the newest turn alone exceeds the budget, the packet keeps the
 start of the instruction and the end of the reply. A line counts the speech
 characters and tool entries left out of that turn. The `turns` and `omitted`
-fields count turns kept and turns left out. The plugin supplies the receiving session's provider. A standalone
-export defaults to Anthropic and accepts `--provider NAME`.
+fields count turns kept and turns left out. The plugin supplies the receiving
+session's provider. A standalone export defaults to Anthropic and accepts
+`--provider NAME`.
 
 ```json
 {"thread":"ID","title":"Retry in fetch","text":"User: Add a retry.",
@@ -103,55 +117,34 @@ export defaults to Anthropic and accepts `--provider NAME`.
  "crossing":{"to":"Anthropic","secrets":0,"classes":{},"items":[]}}
 ```
 
-**Continue here** appends the approved packet as one message in the receiving
-Claude session. Claude Code stores that message in its own transcript.
-`/kite continue THREAD`, typed in a Claude session, does the same for one
-Codex thread id. KITE runs it only when you send it from the prompt yourself.
-The **From Codex** group uses the packet's typed tool records to identify
-referenced files. A quoted command in conversation text cannot create a tool
-record.
+### Open Claude Code from a terminal
 
-### Starting from Codex
-
-**Continue in Claude Code** in the Codex pane runs
-`kite handoff to-claude THREAD`. It opens Claude Code with
-`/kite continue THREAD` waiting in the prompt, and nothing crosses until you
-send it there. The check and the card then work as for **Continue here**.
+`kite handoff to-claude THREAD` opens Claude Code with `/kite continue THREAD`
+waiting in the prompt. The conversation stays in Codex until you send the
+command. To print the link without opening Claude Code, run
 
 ```bash
 kite handoff to-claude THREAD --no-open --json
 ```
 
-With the Claude desktop app installed, KITE opens `claude://code/new` and you
-choose the folder on its new-session page. When you send the prefilled line,
-the Claude plugin checks the conversation. Your message becomes "Continue this
-conversation from Codex" with the masked conversation attached, so Claude
-picks it up right away. If something sensitive would go with it, Claude asks
-first in its own dialog, and Cancel sends nothing. Without the plugin, the
-model sees only the line; the `kite-memory` skill tells it not to read the
-Codex conversation itself. Otherwise it opens the terminal
-link `claude-cli://open` in the thread's folder. Claude Code registers that
-link after its first interactive session. `--via desktop` or `--via cli`
-picks one, and `--no-open` only prints the link. Opening Claude Code writes
-no receipt; the export does.
+KITE tries the installed desktop app using `claude://code/new`.
+Choose the folder on the new-session page. When you send the prefilled
+line, the plugin checks the conversation and asks for confirmation if needed.
+Your message becomes "Continue this conversation from Codex" with the
+masked conversation attached.
 
-## Imported history in the Codex pane
-
-The pane labels recognized imported items **from Claude Code**. It reconstructs
-calls from standalone importer notes in imported turns. A quoted example
-inside a longer message does not create a call. Items initially show as
-having come with the conversation. They count toward the provider route
-once the model answers a turn of that thread's own. The title comes from a masked source
-when available, with a neutral conversation title as fallback.
+If the desktop app is unavailable, KITE uses `claude-cli://open` in the
+thread's folder. Claude Code registers that link after an interactive
+session. Use `--via desktop` or `--via cli` to choose a specific app.
+Opening Claude Code writes no receipt. Exporting the packet does.
 
 ## Known limits
 
-- The **In Codex** list shows your own conversation titles as Codex supplies them.
-- The desktop link has no folder setting, so a session opened from Codex starts in the folder Claude chooses.
-- If content is added between the final check and the move to Codex, Codex reads the conversation as it stands at import time.
-- Behind an API gateway, the card names the vendor the receiving agent reports.
+- The desktop link has no folder setting.
+- If content changes after the final check, Codex reads the transcript as it stands at import time.
+- Behind an API gateway, KITE names the vendor the receiving agent reports.
 - A standalone message shaped exactly like an imported tool note can be read as one.
-- The check reads the whole transcript, so a session of tens of megabytes can take longer to check than the Claude Code Console waits.
+- The plugin allows two minutes per handoff command. Large transcripts can take longer to check.
 
 ## Receipts
 
@@ -165,7 +158,7 @@ under `custom`. Endpoint hostnames are recorded as `Model provider`.
 | --- | --- |
 | `imported` | Codex created a thread or appended new turns. |
 | `reopened` | The existing Codex thread had nothing new to import. |
-| `exported` | KITE released the prepared packet. When using the plugin, Claude Code appends it afterward. |
+| `exported` | KITE released the prepared packet. Claude Code may still need to accept it. |
 | `cancelled` | The person declined the terminal confirmation. |
 | `failed` | The approved import could not complete. |
 

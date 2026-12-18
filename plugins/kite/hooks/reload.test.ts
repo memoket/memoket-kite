@@ -1,9 +1,8 @@
 import { expect, mock, test } from 'claude-code/testing'
 
-import { __taskTest, __test as queueTest, ensureTaskLoaded, liveViewOf, noteMessage, noteTurn, resumeLive, runTaskLoad } from './capture'
+import { __taskTest, __test as queueTest, ensureTaskLoaded, noteMessage, runTaskLoad } from './capture'
 import { fakeDollar, LIVE, SESSION } from './fixtures/task-host'
 import { NOW, REPO } from './fixtures/transcripts'
-import { paneModel } from './ui/draw'
 
 function meetingCall(id: string, title: string): string {
   const use = { type: 'tool_use', id, name: 'mcp__memoket-prod__list_conversations', input: {} }
@@ -57,7 +56,7 @@ test('a zero-byte transcript remains eligible for a load until the first populat
   expect(__taskTest.view()?.counts.items).toBe(1)
 })
 
-test('opening an old session reads it back with no tool call: a client attaching or /kite asks for the load', async (_, on) => {
+test('opening an old session reads it back with no tool call: a client attaching asks for the load', async (_, on) => {
   __taskTest.reset()
   queueTest.reset()
   const clock = mock.clock(on, { now: NOW })
@@ -75,35 +74,7 @@ test('opening an old session reads it back with no tool call: a client attaching
   expect(__taskTest.view()?.counts.items).toBe(1)
 })
 
-test('a reload mid-session gives a session whose main turn started its live line back, at rest; a session opened for reading gets none', async () => {
-  __taskTest.reset()
-  const fake = fakeDollar({})
-  const host = fake.$ as unknown as Record<string, Record<string, unknown>>
-  const $ = { ...host, session: { ...host.session, surfaces: async () => ['desktop'] }, ui: { invalidate: () => undefined } } as never
-  const sessionId = await (host.session!.id as () => Promise<string>)()
-  const settle = async (): Promise<void> => {
-    for (let i = 0; i < 20; i++) await Promise.resolve()
-  }
-  // Opened for reading: no main turn ever started, so a reload draws no line.
-  await resumeLive($)
-  expect(liveViewOf(sessionId, 320)).toBeUndefined()
-  await noteTurn($, true)
-  await settle()
-  expect(liveViewOf(sessionId, 320)?.shelfSrc).toContain('infinite')
-  // The module is loaded again: its memory is gone, $.state is not.
-  __taskTest.reset()
-  expect(liveViewOf(sessionId, 320)).toBeUndefined()
-  await resumeLive($)
-  const back = liveViewOf(sessionId, 320)
-  expect(back?.rowAlt).toBe('Idle')
-  expect(back?.words).toBeNull()
-  expect(back?.shelfSrc).not.toContain('infinite')
-  // What $.state keeps of it: the session's id, nothing else.
-  expect([...fake.state.entries()].filter(([key]) => key.includes('liveStarted')).map(([, held]) => held.value)).toEqual([{ shape: 'live-1', value: sessionId }])
-  __taskTest.reset()
-})
-
-test('a reload rebuilds each place\'s host from the transcript, in memory only; a place whose host cannot be known shows its label', async () => {
+test('a reload keeps send hosts and note titles out of host state', async () => {
   __taskTest.reset()
   const at = (s: number): string => new Date(NOW + s * 1000).toISOString()
   const base = { sessionId: SESSION, cwd: REPO }
@@ -117,14 +88,9 @@ test('a reload rebuilds each place\'s host from the transcript, in memory only; 
     ...pair(5, 'search', 'WebSearch', { query: 'Fictional workshop' }, 'ok'),
     ...pair(7, 'push', 'Bash', { command: 'git push origin main' }, 'ok'),
   ]
-  // The module is loaded again: its memory is gone, and the read-back replays the session through the same carry.
   const fake = fakeDollar({ [LIVE]: { text: lines.map(line => JSON.stringify(line)).join('\n') + '\n', mtimeMs: NOW } })
   await runTaskLoad(fake.$)
-  const view = __taskTest.view()!
-  expect(view.outbound.map(place => place.name)).toEqual(['git push', 'Web', 'hooks.example.net'])
-  expect(view.sources[0]?.items[0]?.destinations?.map(place => place.name)).toEqual(['Web', 'hooks.example.net'])
-  expect(paneModel(view).delivery?.places).toEqual([{ name: 'git push', count: 0 }, { name: 'Web', count: 1 }, { name: 'hooks.example.net', count: 1 }])
-  // $.state holds counts only: no host, no title.
+  expect(__taskTest.view()?.sources[0]?.items[0]?.title).toBe('Fictional workshop')
   const state = JSON.stringify([...fake.state.values()]).toLowerCase()
   for (const marker of ['hooks.example.net', 'fictional workshop']) expect(state).not.toContain(marker)
   __taskTest.reset()

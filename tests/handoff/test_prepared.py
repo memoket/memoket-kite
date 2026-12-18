@@ -18,7 +18,7 @@ from memoket_kite.handoff.server import AppServer, HandoffError
 from .test_from_codex import thread, turn, user
 from .test_to_codex import SESSION, THREAD, found, write_session
 
-CHANGED = "This conversation changed; press again"
+CHANGED = "This conversation changed. Try again."
 GENERIC = "Codex did not answer. Try again."
 
 
@@ -102,7 +102,7 @@ def test_incomplete_preparation_never_executes(codex, capsys, monkeypatch):
     assert execute({}, capsys, monkeypatch) == (
         1,
         "",
-        "kite: The handoff check was incomplete. Press again.\n",
+        "kite: The handoff check was incomplete. Try again.\n",
     )
     assert not codex.methods()
 
@@ -234,7 +234,7 @@ def test_export_rejects_free_text_in_place_of_a_session_id(
     assert execute(approved, capsys, monkeypatch) == (
         1,
         "",
-        "kite: The handoff check was incomplete. Press again.\n",
+        "kite: The handoff check was incomplete. Try again.\n",
     )
     assert not (kite_home / "handoffs.jsonl").exists()
 
@@ -249,7 +249,7 @@ def test_a_thread_removed_during_approval_reports_a_changed_conversation(
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="symlinks need extra rights on Windows")
-def test_symlinked_project_paths_keep_the_spelling_bound_to_the_press(
+def test_symlinked_project_paths_keep_the_spelling_bound_to_the_approval(
     codex, project, capsys, monkeypatch
 ):
     source = write_session(project / "sessions")
@@ -273,7 +273,7 @@ def test_a_positive_key_count_without_a_masked_row_is_an_incomplete_check(
     assert execute(approved, capsys, monkeypatch) == (
         1,
         "",
-        "kite: The handoff check was incomplete. Press again.\n",
+        "kite: The handoff check was incomplete. Try again.\n",
     )
     assert "externalAgentConfig/import" not in codex.methods()
 

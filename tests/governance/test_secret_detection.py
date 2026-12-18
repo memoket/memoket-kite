@@ -1,4 +1,4 @@
-"""Secret spans and differences between Console and note assignments."""
+"""Secret spans and differences between plugin and note assignments."""
 
 import pytest
 
@@ -190,7 +190,7 @@ def test_a_weak_name_needs_a_random_value_that_mixes_two_kinds_of_character():
         "OPENAI_API_KEY=process.env.OPENAI_KEY_2",
     ],
 )
-def test_weak_names_template_values_and_references_are_secrets_only_to_the_console(text):
+def test_weak_names_template_values_and_references_are_secrets_only_to_the_plugin(text):
     assert holds_secret(text)
     assert not holds_note_secret(text)
 
@@ -219,7 +219,7 @@ def prose_values() -> dict[str, str]:
         "PASSWORD IS {}",
     ],
 )
-def test_a_password_said_in_prose_is_a_secret_in_a_note_but_not_to_the_console(template, shape):
+def test_a_password_said_in_prose_is_a_secret_in_a_note_but_not_to_the_plugin(template, shape):
     text = template.format(prose_values()[shape])
     assert holds_note_secret(text)
     assert not holds_secret(text)
@@ -277,7 +277,7 @@ def test_an_unquoted_prose_value_runs_from_4_to_400_utf16_units():
     assert not holds_note_secret("The door PIN is " + str(400 + 82))
     assert holds_note_secret("the password is " + "Ab1" * 133 + "A")
     assert not holds_note_secret("the password is " + "Ab1" * 134)
-    # Three astral characters are six units in the Console's count and carry no letter class.
+    # Three astral characters are six units in the plugin's count and carry no letter class.
     assert not holds_note_secret("the password is " + EMOJI * 3)
 
 

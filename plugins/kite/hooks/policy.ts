@@ -1,6 +1,6 @@
-// Console policy precedence: shipped profile, legacy word lists, then a valid policy.json.
+// Plugin policy precedence: shipped profile, legacy word lists, then a valid policy.json.
 
-import { isAbsolutePath, isWindowsPath } from './paths'
+import { isWindowsPath } from './paths'
 import { LEVEL_RANK, type ItemLevel } from './model'
 import type { Policy, PolicyClass, ReadRule, SendLevel, WriteRule } from './policy-data'
 
@@ -90,15 +90,15 @@ export function sendAlerts(level: ItemLevel, policy: Policy): boolean {
 /**
  * KITE's own folder, where policy.json and kite.json live, as the CLI reads
  * `$KITE_HOME`: `~` or a leading `~/` is the home folder, any other relative
- * value is refused (undefined) so the Console never reads a file the CLI does
+ * value is refused (undefined) so the plugin never reads a file the CLI does
  * not. Unset or empty, ~/.local/share/kite.
  */
 export function kiteHomeFrom(configured: string | undefined, home: string): string | undefined {
   if (!configured) return `${home}/.local/share/kite`
-  const expand = configured.startsWith('~/') || (isWindowsPath(home) && configured.startsWith('~\\'))
-  const dir = configured === '~' ? home : expand ? home + configured.slice(1) : configured
-  if (!isAbsolutePath(dir)) return undefined
-  const trimmed = dir.replace(/[\\/]+$/, '')
+  const windows = isWindowsPath(home)
+  const dir = configured === '~' ? home : configured.startsWith('~/') ? home + configured.slice(1) : configured
+  if (windows ? !isWindowsPath(dir) : !dir.startsWith('/')) return undefined
+  const trimmed = dir.replace(windows ? /[\\/]+$/ : /\/+$/, '')
   // A root keeps its separator: `C:` alone names a drive's working folder, not its root.
   return trimmed === '' || /^[A-Za-z]:$/.test(trimmed) ? dir : trimmed
 }
@@ -139,7 +139,7 @@ function stringsAt(lists: unknown, name: string): string[] | undefined {
 type Check = (value: unknown, path: string, errors: Set<string>) => void
 
 export const RULE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
-const CLASS_NAME = /^[a-z][a-z0-9_-]{0,31}$/
+export const CLASS_NAME = /^[a-z][a-z0-9_-]{0,31}$/
 const TERM = /^\s*(?!!)\S/
 const TERM_EDIT = /^!?\s*[^\s!]/
 const LABEL = '[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?'

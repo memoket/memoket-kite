@@ -9,7 +9,7 @@ The `kite_memory` tools let you share notes with the user and other agents acros
 
 ## When to call each tool
 
-- Use `overview` at the start of a task to see project topics and notes. It shows stored notes first, then read-only notes from attached memory in reverse source order.
+- Use `overview` at the start of a task to see project topics and notes. It shows stored notes followed by read-only notes from attached memory in reverse source order.
 - Use `recall` before a decision with a few keywords. Set `all_projects` only when the user asks for something from another project. Those notes come back labeled with their project.
 - Use `query` with a plan for filters, counts or lists of values. When `recall` returns `held_matches`, run `query` with `where.classes` to find held notes. Set `where.part` to a list of attachment names or `["notes"]` for agent notes. Use `select` with `topics`, `who` (subjects), `entities`, `units` or `classes` for vocabulary.
 - Ids containing `.~` identify read-only notes from attached memory. The writer (`by`) is the attachment name. Only the person can detach it.
@@ -42,7 +42,7 @@ The `kite_memory` tools let you share notes with the user and other agents acros
 
 ## Continuing a Codex conversation in Claude Code
 
-- A message that is only `/kite continue <id>` is for the KITE Memory Console plugin, which checks what crosses before it adds the conversation. If you receive it, do not read the Codex conversation, its files or `kite handoff` output yourself. Tell the user to install or reload the KITE plugin and send the line again.
+- A message that is only `/kite continue <id>` is for the KITE plugin, which checks what crosses before it adds the conversation. If you receive it, do not read the Codex conversation, its files or `kite handoff` output yourself. Tell the user to install or reload the KITE plugin and send the line again.
 
 ## Reading notes
 

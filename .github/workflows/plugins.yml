@@ -1,4 +1,4 @@
-name: Memory Console plugins
+name: KITE plugins
 
 on:
   pull_request:
@@ -39,8 +39,6 @@ jobs:
             .agents/plugins/marketplace.json
       - run: npm ci --no-audit --no-fund
       - name: Run tests and compare shipped files with a fresh build
-        env:
-          KITE_HEADLESS_CHROME: google-chrome
         run: npm test
 
   claude:

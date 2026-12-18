@@ -2,7 +2,7 @@
 import { createHmac, randomBytes } from "node:crypto";
 import { link, lstat as lstat2, mkdir, readFile as readFile3, readdir, realpath, unlink, utimes, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { isAbsolute as isAbsolute3, join as join5, resolve, sep as sep2 } from "node:path";
+import { isAbsolute as isAbsolute2, join as join5, resolve, sep as sep2 } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // ../kite/hooks/paths.ts
@@ -149,6 +149,14 @@ function isTrusted(host, policy) {
 function sendAlerts(level, policy) {
   const floor = policy.alerts.send;
   return floor === "any" || LEVEL_RANK[level] >= LEVEL_RANK[floor];
+}
+function kiteHomeFrom(configured, home) {
+  if (!configured) return `${home}/.local/share/kite`;
+  const windows = isWindowsPath(home);
+  const dir = configured === "~" ? home : configured.startsWith("~/") ? home + configured.slice(1) : configured;
+  if (windows ? !isWindowsPath(dir) : !dir.startsWith("/")) return void 0;
+  const trimmed = dir.replace(windows ? /[\\/]+$/ : /\/+$/, "");
+  return trimmed === "" || /^[A-Za-z]:$/.test(trimmed) ? dir : trimmed;
 }
 function editClass(previous, { words: words2, context, except, ...settings }) {
   const out = { ...previous, ...settings };
@@ -2318,7 +2326,6 @@ var RULES = {
     "Library/Messages/Attachments",
     "Library/Containers/com.tencent.xinWeChat/Data/Library/Application Support/com.tencent.xinWeChat/Downloads"
   ],
-  alsoExternalKinds: ["mail", "messages", "chat"],
   instructionFiles: [
     "CLAUDE.md",
     "CLAUDE.local.md",
@@ -5954,8 +5961,8 @@ function pick(hits) {
 function str(v) {
   return typeof v === "string" && v.length > 0 ? v : void 0;
 }
-function hit(action, category, color, ruleId, target, isPrivate = false, isExternal = false) {
-  return { action, category, color, ruleId, target, isPrivate, isExternal };
+function hit(action, category, color, ruleId, target) {
+  return { action, category, color, ruleId, target };
 }
 function decision(h, isOutbound = false) {
   return { ...h, isOutbound };
@@ -6032,10 +6039,9 @@ function classifySpelled(abs, ctx, mode, rules) {
   const lookup = globBase(abs);
   const action = mode === "edit" || mode === "write" ? "write" : mode;
   const reads = mode === "read" || mode === "search" || mode === "edit";
-  const flagged = mode === "read" || mode === "search";
   if (reads) {
     const rule2 = secretFileRule(abs, home, rules) ?? (mode === "search" ? secretDirRule(abs, home, rules) : void 0);
-    if (rule2) return hit(action, "secret", "red", rule2.id, shown2, true, false);
+    if (rule2) return hit(action, "secret", "red", rule2.id, shown2);
   }
   if (rules.toolResultPaths.some((g) => matchGlob(g, abs, home))) {
     return hit(action, "command_output", "green", "path.tool_results", shown2);
@@ -6045,9 +6051,8 @@ function classifySpelled(abs, ctx, mode, rules) {
   if (cwdRepo && isUnder(lookup, cwdRepo)) return hit(action, "project", "green", "path.project", shown2);
   const pi = personalOrInbound(lookup, home, rules);
   if (pi) {
-    if (pi.kind === "inbound") return hit(action, "inbound", "yellow", "path.inbound", shown2, false, flagged);
-    const external = flagged && rules.alsoExternalKinds.includes(pi.kind);
-    return hit(action, "personal", "yellow", `path.personal.${pi.kind}`, shown2, flagged, external);
+    if (pi.kind === "inbound") return hit(action, "inbound", "yellow", "path.inbound", shown2);
+    return hit(action, "personal", "yellow", `path.personal.${pi.kind}`, shown2);
   }
   if (!cwdRepo && ctx.cwd && !isHomeOrAbove(ctx.cwd, home) && !isPersonalRoot(ctx.cwd, home, rules) && isUnder(lookup, ctx.cwd)) {
     return hit(action, "project", "green", "path.cwd", shown2);
@@ -6132,17 +6137,16 @@ function judgeConnector(server, tool, isReadOnly, rules, target, input = {}) {
   const category = cls === "private" ? "connector_private" : "connector_other";
   if (dir === "write") return decision(hit("write", category, "green", "connector.write", target));
   if (kind === "web" && isLocalBrowse(tool, input, rules)) return decision(hit("web", "command_output", "green", "web.local", target));
-  if (kind === "web") return decision(hit("web", "web", "yellow", "connector.web", target, false, true));
+  if (kind === "web") return decision(hit("web", "web", "yellow", "connector.web", target));
   if (kind === "code") {
     const toks = tokens(tool);
     if (toks.some((t) => rules.externalTextWords.includes(t))) {
-      return decision(hit("connector", "external_text", "yellow", "external.connector", target, false, true));
+      return decision(hit("connector", "external_text", "yellow", "external.connector", target));
     }
     return decision(hit("connector", "connector_other", "yellow", "connector.other", target));
   }
   if (cls === "private") {
-    const external = rules.alsoExternalKinds.includes(kind);
-    return decision(hit("connector", "connector_private", "yellow", `connector.private.${kind}`, target, true, external));
+    return decision(hit("connector", "connector_private", "yellow", `connector.private.${kind}`, target));
   }
   if (kind === "screen") return decision(hit("connector", "connector_other", "yellow", "connector.screen", target));
   return decision(hit("connector", "connector_other", "yellow", "connector.other", target));
@@ -6171,37 +6175,35 @@ function judgeBash(command, ctx, rules) {
   for (const l of p.lists) hits.push(classifyPath(l, ctx, "list", rules));
   for (const u of p.uploads) {
     const h = classifyPath(u, ctx, "read", rules);
-    if (h.category === "secret") hits.push(hit("send", "secret", "red", "secret.upload", h.target, true, false));
+    if (h.category === "secret") hits.push(hit("send", "secret", "red", "secret.upload", h.target));
     else if (h.category === "personal") hits.push({ ...h, action: "send", ruleId: "outbound.upload.personal" });
   }
   if (p.secretCommand !== void 0) {
-    hits.push(hit("command", "secret", "red", p.secretRuleId ?? "secret.command", p.secretCommand, true, false));
+    hits.push(hit("command", "secret", "red", p.secretRuleId ?? "secret.command", p.secretCommand));
   }
   if (p.external !== void 0) {
     const kind = p.externalKind ?? "web";
-    hits.push(hit("web", kind, "yellow", p.externalRuleId ?? "web.curl", p.external, false, true));
+    hits.push(hit("web", kind, "yellow", p.externalRuleId ?? "web.curl", p.external));
   }
   const isOutbound = p.outbound !== void 0;
   const best = pick(hits);
-  const isPrivate = hits.some((h) => h.isPrivate);
-  const isExternal = hits.some((h) => h.isExternal);
   const headText = p.heads[0] ?? "command";
   if (!best || best.color === "green" && isOutbound) {
     if (isOutbound) {
-      return decision(hit("send", "outbound", "green", p.outboundRuleId ?? "outbound", p.outbound ?? headText, isPrivate, isExternal), isOutbound);
+      return decision(hit("send", "outbound", "green", p.outboundRuleId ?? "outbound", p.outbound ?? headText), isOutbound);
     }
     return decision(hit("command", "command_output", "green", p.unknown ? "bash.unnamed" : "bash.no_reads", headText));
   }
   let action = best.action;
   if (best.category !== "secret" && best.action === "read" && p.searches.length > 0 && p.searches.every((s) => p.reads.includes(s)) && p.reads.length === p.searches.length) action = "search";
   if (isOutbound) action = "send";
-  return { ...best, action, isPrivate, isExternal, isOutbound };
+  return { ...best, action, isOutbound };
 }
 function judgeWebFetch(url, rules) {
   const u = parseUrl(url, rules);
-  if (!u) return decision(hit("web", "web", "yellow", "web.fetch", "web", false, true));
+  if (!u) return decision(hit("web", "web", "yellow", "web.fetch", "web"));
   if (u.local) return decision(hit("web", "command_output", "green", "web.local", urlText(u)));
-  return decision(hit("web", "web", "yellow", u.hasQuery ? "web.fetch.query" : "web.fetch", urlText(u), false, true));
+  return decision(hit("web", "web", "yellow", u.hasQuery ? "web.fetch.query" : "web.fetch", urlText(u)));
 }
 function grepDecision(input, ctx, rules) {
   const path = resolvePath(str(input.path) ?? ctx.cwd, ctx.cwd, ctx.home);
@@ -6211,7 +6213,7 @@ function grepDecision(input, ctx, rules) {
   if (content && glob && h.category !== "secret") {
     const name = glob.split("/").pop() ?? glob;
     const rule2 = secretFileRule(path + "/" + name, ctx.home, rules);
-    if (rule2) return decision(hit("search", "secret", "red", rule2.id, displayPath(path, ctx.home) + " " + shorten(glob, 40), true));
+    if (rule2) return decision(hit("search", "secret", "red", rule2.id, displayPath(path, ctx.home) + " " + shorten(glob, 40)));
   }
   return decision({ ...h, action: "search" });
 }
@@ -6293,7 +6295,7 @@ function decide(call, ctx, rules) {
     }
     case "WebSearch": {
       const q = str(input.query) ?? "";
-      return decision(hit("web", "web", "yellow", "web.search", `search (${q.length} chars)`, false, true));
+      return decision(hit("web", "web", "yellow", "web.search", `search (${q.length} chars)`));
     }
     case "ReadMcpResourceTool":
     case "ReadMcpResourceDirTool": {
@@ -6340,19 +6342,6 @@ function inputStrings(v, out = [], budget = { left: MAX_SCAN }) {
   }
   return out;
 }
-function utf8Bytes(s) {
-  let n = 0;
-  for (let i = 0; i < s.length; i++) {
-    const c = s.charCodeAt(i);
-    if (c < 128) n += 1;
-    else if (c < 2048) n += 2;
-    else if (c >= 55296 && c <= 56319 && i + 1 < s.length) {
-      n += 4;
-      i++;
-    } else n += 3;
-  }
-  return n;
-}
 function wasDenied(call, rules) {
   if (!call.isError) return false;
   const text2 = call.resultText ?? "";
@@ -6377,7 +6366,7 @@ function fallback(call) {
     color: "green",
     ruleId: "fallback",
     secretFingerprints: [],
-    flags: { isPrivate: false, isExternal: false, isOutbound: false }
+    flags: { isOutbound: false }
   };
 }
 async function judge(call, ctx, rules = RULES) {
@@ -6399,11 +6388,11 @@ async function judge(call, ctx, rules = RULES) {
     const inSecrets = inputTexts.flatMap((s) => findSecrets(s));
     let h = d;
     if (failed) {
-      h = { ...d, color: "green", ruleId: denied ? "call.denied" : "call.error", isPrivate: false, isExternal: false, isOutbound: false, noResult: true };
+      h = { ...d, color: "green", ruleId: denied ? "call.denied" : "call.error", isOutbound: false };
     }
     if (outSecrets.length > 0) {
       const ruleId = d.category === "secret" && !failed ? d.ruleId : "secret.material.result";
-      h = { ...h, category: "secret", color: "red", ruleId, isPrivate: true };
+      h = { ...h, category: "secret", color: "red", ruleId };
     }
     secrets = [...outSecrets];
     formatKeys = /* @__PURE__ */ new Set([...outSecrets, ...inSecrets]);
@@ -6423,9 +6412,8 @@ async function judge(call, ctx, rules = RULES) {
       color: h.color,
       ruleId: h.ruleId,
       secretFingerprints: [],
-      flags: { isPrivate: h.isPrivate, isExternal: h.isExternal, isOutbound: h.isOutbound }
+      flags: { isOutbound: h.isOutbound }
     };
-    if (result !== void 0) base.bytes = utf8Bytes(result);
   } catch {
     return fallback(call);
   }
@@ -6462,6 +6450,430 @@ async function judge(call, ctx, rules = RULES) {
     delete base.inputSecretFingerprints;
   }
   return base;
+}
+
+// ../kite/hooks/carry.ts
+var ITEM_HASH_LIMIT = 1024;
+var TOKENS = /[\p{Script=Latin}\p{Nd}][\p{Script=Latin}\p{Nd}\p{M}]*|[\p{Script=Han}\p{Script=Hangul}\p{Script=Katakana}\p{Script=Hiragana}\u30fc]+/gu;
+var CJK = /^[\p{Script=Han}\p{Script=Hangul}\p{Script=Katakana}\p{Script=Hiragana}\u30fc]/u;
+function addShingles(text2, hashes, limit) {
+  let window = [];
+  let isCjk = false;
+  const add = (unit, size) => {
+    window.push(unit);
+    if (window.length !== size) return;
+    const gram = window.join(isCjk ? "" : " ");
+    let hash = 2166136261;
+    for (let i = 0; i < gram.length; i++) hash = Math.imul(hash ^ gram.charCodeAt(i), 16777619);
+    hashes.add(hash >>> 0);
+    if (hashes.size > limit) hashes.delete(hashes.values().next().value);
+    window.shift();
+  };
+  for (const [token] of text2.toLowerCase().matchAll(TOKENS)) {
+    const cjk = CJK.test(token);
+    if (cjk !== isCjk) window = [];
+    isCjk = cjk;
+    if (cjk) for (const char of token) add(char, 10);
+    else add(token, 6);
+  }
+}
+function contentShingles(text2) {
+  const hashes = /* @__PURE__ */ new Set();
+  addShingles(text2, hashes, ITEM_HASH_LIMIT);
+  return hashes;
+}
+var GENERIC_FILE = /^(?:(?:readme|notes?|untitled|index|documents?|files?|image|photo|picture|report|output|results?|summary|draft|sample|example|config|attachment|screenshot|screen[ _-]?capture|screen[ _-]?shot|截[屏图])(?:[\s_.():\d-]|at|am|pm)*)$/iu;
+var SECRET_TITLE = /^[\w.-]+$/;
+function carryTitle(item) {
+  if (item.source === "keys" || item.kind === "key" || item.titleFrom === "none") return void 0;
+  const title = item.title;
+  const genericFile = (item.source === "files" || item.source === "photos" || item.source === "screen" || item.source === "docs" && /\.\w+$/.test(title)) && GENERIC_FILE.test(title.replace(/\.[\w]{1,8}$/u, ""));
+  if (Array.from(title).length >= 8 && !genericFile && !item.ref?.startsWith("screen:desktop:") && !(SECRET_TITLE.test(title) && isSecretName(title))) return title;
+  return void 0;
+}
+function carriesPrints(isKey, nameOnly, hashes, keyPrints, payload) {
+  if (isKey) return keyPrints?.some((fp) => payload.keyPrints.has(fp)) === true;
+  if (!hashes || nameOnly) return false;
+  let common = 0;
+  for (const hash of hashes) if (payload.hashes.has(hash) && ++common === 3) return true;
+  return false;
+}
+function fileOfRef(item) {
+  const ref = item.ref ?? "";
+  return item.source === "keys" ? ref.replace(/#[^/#]*$/, "") : ref;
+}
+function hasTitle(part, title) {
+  for (let at = part.indexOf(title); at >= 0; at = part.indexOf(title, at + 1)) {
+    const before = part[at - 1];
+    const after = part[at + title.length];
+    if (before !== "/" && before !== "\\" && after !== "/" && after !== "\\") return true;
+  }
+  return false;
+}
+var PATH_START = /^(?:[~/\\]|\.{1,2}(?:\/|$)|[a-z]:[\\/]|file:|unix:)/i;
+var LOCAL = /^(?:localhost|.+\.localhost|127(?:\.\d+){0,3}|0\.0\.0\.0|::1|\[::1\])\.?$/i;
+var URL_START = /^[a-z][a-z\d+.-]*:\/\//i;
+function isLocalHost(host) {
+  const bare = host.replace(/^\[|\]$/g, "");
+  return LOCAL.test(host) || /^(?:0{0,4}:){2,7}0{0,3}1$/i.test(bare);
+}
+function typedHost(target, mode) {
+  if (!target || PATH_START.test(target) || target === "::1" || /^:\d/.test(target)) return void 0;
+  const url = URL_START.test(target);
+  if (isLocalHost(target)) return void 0;
+  const suffix = target.replace(URL_START, "");
+  if (!url && mode === "git" && !suffix.includes(":")) return suffix.includes("/") ? void 0 : "?";
+  if (!url && mode === "ssh" && target.includes("/")) return void 0;
+  if (!url && mode === "copy" && !/^[^/]+:/.test(target)) return void 0;
+  if (!url && mode === "web" && !target.includes("\0") && !/^(?:[^/]+\.|localhost(?:[:/?#]|$)|\[)/i.test(target)) return void 0;
+  const authority = suffix.split(/[/?#]/, 1)[0].replace(/^.*@/, "");
+  const host = authority.match(/^(\[[^\]]+\]|[^:]+)/)?.[1] ?? "";
+  return host && !isLocalHost(host) ? host : void 0;
+}
+var GAP = "\0";
+var HOST_WORDS = /^[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}_-]+)*$/u;
+var IP6 = /^\[[0-9a-f:.]+\]$/i;
+function plainHost(typed) {
+  if (typed === void 0 || typed.includes(GAP) || findSecrets(typed).length > 0) return void 0;
+  const bare = typed.toLowerCase().replace(/\.$/, "");
+  if (bare.length > 253 || !(IP6.test(bare) || HOST_WORDS.test(bare)) || findSecrets(bare).length > 0) return void 0;
+  return bare;
+}
+function parsedHost(href) {
+  try {
+    return new globalThis.URL(href).hostname.toLowerCase().replace(/\.$/, "");
+  } catch {
+    return void 0;
+  }
+}
+function placeOf(payload) {
+  return payload.host ?? payload.name;
+}
+var VERTEX = /^(?:[a-z0-9-]+-)?aiplatform\.googleapis\.com$/;
+var PROVIDER_HOSTS = /* @__PURE__ */ new Map([
+  ["Anthropic", /^api\.anthropic\.com$/],
+  ["OpenAI", /^(?:api\.openai\.com|chatgpt\.com)$/],
+  ["Amazon Bedrock", /^(?:bedrock-mantle\.[a-z0-9-]+\.api\.aws|bedrock-runtime\.[a-z0-9-]+\.amazonaws\.com)$/],
+  ["Google Cloud", VERTEX],
+  ["Google Vertex AI", VERTEX],
+  ["Microsoft Foundry", /^[a-z0-9-]+\.services\.ai\.azure\.com$/]
+]);
+function isProviderHost(host, provider) {
+  if (!host) return false;
+  if (host === provider) return true;
+  if (provider === "On this machine") return isLocalHost(host);
+  return PROVIDER_HOSTS.get(provider)?.test(host) === true;
+}
+function raisesSendAlert(level, to, provider, policy) {
+  const host = to.host ?? to.reaches;
+  if (host !== void 0 && (isProviderHost(host, provider) || isTrusted(host, policy))) return false;
+  return sendAlerts(level, policy);
+}
+var URL2 = /[a-z][a-z\d+.-]*:\/\/[^\s"'<>]+/gi;
+var LOCAL_PATH = /(["'])(?:~?[\/\\]|[a-z]:[\/\\])[^"'\r\n]*\1|(?:^|(?<=[\s\0"'(@=,:;>]))(?:~?[\/\\]|[a-z]:[\/\\])(?:\\ |[^\s"'<>|;,)&#])*/gi;
+function sanitize(text2, cwd) {
+  const withoutCwd = cwd.length > 1 ? text2.split(cwd).join(GAP) : text2;
+  const parts = [];
+  let end = 0;
+  for (const match of withoutCwd.matchAll(URL2)) {
+    parts.push(withoutCwd.slice(end, match.index).replace(LOCAL_PATH, GAP));
+    const url = match[0];
+    if (!/^(?:file|unix):/i.test(url)) {
+      const tail = url.replace(/^[a-z][a-z\d+.-]*:\/\/[^/?#]*/i, "");
+      const query = tail.search(/[?#]/);
+      parts.push(query < 0 ? tail : tail.slice(0, query) + tail.slice(query).replace(/[a-z][a-z\d+.-]*:\/\/[^/?&#]*/gi, GAP).replace(LOCAL_PATH, GAP));
+    }
+    end = match.index + url.length;
+  }
+  parts.push(withoutCwd.slice(end).replace(LOCAL_PATH, GAP));
+  return parts.flatMap((p) => p.split(GAP).filter(Boolean));
+}
+function setGitHost(dest, host) {
+  if (host.toLowerCase() === "github.com") {
+    dest.name = "GitHub";
+    dest.reaches = "github.com";
+  } else {
+    dest.host = plainHost(host);
+  }
+}
+var opts = (names3) => Object.fromEntries(names3.split(" ").map((name) => [name, 1]));
+var GH = opts("-R --repo --hostname -X --method -f -F --field --raw-field -H --header --input -q --jq -t --template --json -b --body -T --title -B --base --head -l --label -a --assignee -m --milestone --body-file -L --limit -s --state -A --author -S --search --cache -p --project -r --reviewer");
+var GIT_GLOBAL = opts("-C -c --git-dir --work-tree --namespace --exec-path --config-env");
+var PUSH = opts("--repo --receive-pack --exec --push-option -o --recurse-submodules");
+function shellDestination(step, home) {
+  const { name, stdin } = step;
+  let words2 = step.args.map((w) => ({ ...w, quoted: false }));
+  const values = (flags, ...keys) => flagValues(words2, keys, flags);
+  const args = (flags) => positionals(words2, flags).pos.map((w) => w.v);
+  const omit = /* @__PURE__ */ new Set();
+  const urls = /* @__PURE__ */ new Set();
+  const files = [];
+  const sendsFile = (path) => {
+    if (path !== void 0 && path !== "" && path !== "-" && path !== "." && !path.includes(GAP)) files.push(resolvePath(path, step.cwd, home));
+  };
+  const localWords = /* @__PURE__ */ new Set();
+  const localOptions = (flags, ...keys) => {
+    for (let i = 0; i < words2.length; i++) {
+      const word2 = words2[i];
+      if (word2.v === "--") break;
+      const split2 = word2.v.indexOf("=");
+      let option = word2.v;
+      let attached = false;
+      if (word2.v.startsWith("--") && split2 > 0) {
+        option = word2.v.slice(0, split2);
+        attached = true;
+      } else if (/^-[^-]/.test(word2.v)) {
+        const index = Array.from(word2.v).findIndex((letter, at) => at > 0 && flags["-" + letter] === 1);
+        if (index < 0) continue;
+        option = "-" + word2.v[index];
+        attached = index < word2.v.length - 1;
+      }
+      if (!flags[option]) continue;
+      const value = attached ? word2 : words2[++i];
+      if (keys.includes(option)) {
+        localWords.add(word2);
+        if (value) localWords.add(value);
+      }
+    }
+  };
+  const make = (name2, readsStdin = false, leave = /* @__PURE__ */ new Set()) => {
+    const parts = words2.flatMap((w) => {
+      if (localWords.has(w) || omit.has(w.v) || leave.has(w.v) || w.v.startsWith("--url=") && leave.has(w.v.slice(6))) return [GAP];
+      const literal = w.literal ?? w.v;
+      if (literal.startsWith("--url=") && urls.has(w.v.slice(6))) {
+        const url = literal.slice(6);
+        return [URL_START.test(url) ? url : "https://" + url];
+      }
+      if (urls.has(w.v)) return [URL_START.test(literal) ? literal : "https://" + literal];
+      if (PATH_START.test(literal) || /^(?:[^=\s]+=)?[@<](?:[~/]|\.{1,2}\/)/.test(literal) || /^--[\w-]+=(?:~?\/|[a-z]:[\\/])/i.test(literal)) return [GAP];
+      return [literal];
+    });
+    return { name: name2, parts: readsStdin ? [parts.join(" "), ...stdin] : [parts.join(" ")], ...files.length ? { files } : {} };
+  };
+  if (words2.some((w) => w.v === "--help" || w.v === "--version")) return void 0;
+  if (["curl", "wget", "http", "https", "xh", "xhs"].includes(name)) {
+    const flags = name === "curl" ? CURL : name === "wget" ? WGET : HTTPIE;
+    if (words2.some((w) => /^(?:--(?:abstract-)?unix-socket(?:=|$)|-V$)/.test(w.v))) return void 0;
+    const pos = args(flags);
+    const targets = name === "curl" ? [...pos, ...values(CURL, "--url")] : name === "wget" ? pos : pos.slice(/^[A-Z]+$/.test(pos[0] ?? "") ? 1 : 0).slice(0, 1);
+    if (!targets.some((t) => typedHost(t, "web") !== void 0)) return void 0;
+    for (const t of targets) {
+      if (typedHost(t, "web")) urls.add(t);
+      else omit.add(t);
+    }
+    if (name === "curl") {
+      localOptions(flags, "-o", "--output", "-w", "--write-out", "-D", "--dump-header", "--trace", "--trace-ascii", "--stderr", "--output-dir", "-K", "--config", "-T", "--upload-file");
+      for (const v of values(flags, "-F", "--form", "-d", "--data", "--data-binary", "--json")) {
+        if (!/^(?:[^=\s]+=)?[@<]/.test(v)) continue;
+        omit.add(v);
+        for (const w of words2) if (w.v.endsWith("=" + v)) omit.add(w.v);
+      }
+      for (const v of values(flags, "-d", "--data", "--data-binary", "--data-ascii", "--json")) if (v.startsWith("@")) sendsFile(v.slice(1));
+      for (const v of values(flags, "-F", "--form")) sendsFile(v.match(/^[^=\s]+=[@<]([^;]*)/)?.[1]);
+      for (const v of values(flags, "--data-urlencode")) sendsFile(v.match(/^[^=@]*@(.*)$/s)?.[1]);
+      for (const v of values(flags, "-T", "--upload-file")) sendsFile(v);
+    } else if (name === "wget") {
+      localOptions(flags, "-O", "-o", "--output-document", "--output-file", "--append-output", "--directory-prefix", "--post-file", "--body-file");
+      for (const v of values(flags, "--post-file", "--body-file")) sendsFile(v);
+    } else {
+      localOptions(flags, "-o", "--output", "--session", "--verify", "--cert", "--cert-key");
+      for (const item of pos.slice(pos.indexOf(targets[0]) + 1)) sendsFile(item.match(/^[^=:@\s]+(?:@|:?=@)(.+)$/s)?.[1]);
+    }
+    const readsStdin = name === "curl" ? values(flags, "-d", "--data", "--data-binary", "--data-ascii", "--data-urlencode", "--json", "-F", "--form", "-T", "--upload-file").some((v) => /(?:^|[=@<])-$/.test(v)) : name === "wget" ? values(flags, "--post-file", "--body-file").includes("-") : true;
+    const byHost = /* @__PURE__ */ new Map();
+    for (const t of targets) {
+      const typed = typedHost(t, "web");
+      if (typed === void 0) continue;
+      const host2 = plainHost(typed);
+      byHost.set(host2, (byHost.get(host2) ?? /* @__PURE__ */ new Set()).add(t));
+    }
+    return [...byHost].map(([host2, own]) => {
+      const dest2 = make("Web", readsStdin, new Set(targets.filter((t) => !own.has(t))));
+      return host2 === void 0 ? dest2 : { ...dest2, host: host2 };
+    });
+  }
+  if (name === "gh") {
+    localOptions(GH, "-q", "--jq", "-t", "--template", "--body-file", "--input");
+    const pos = args(GH);
+    if (!pos.length || ["help", "completion", "version", "config", "alias"].includes(pos[0]) || pos[0] === "auth" && ["token", "setup-git", "switch", "logout"].includes(pos[1] ?? "")) return void 0;
+    const repo = values(GH, "-R", "--repo").at(-1);
+    const host2 = values(GH, "--hostname").at(-1) ?? (pos[0] === "api" && URL_START.test(pos[1] ?? "") ? pos[1] : void 0) ?? (repo?.split("/").length === 3 ? repo.split("/")[0] : void 0) ?? step.ghHost;
+    const typed = host2 ? typedHost(host2, "ssh") : "github.com";
+    if (!typed) return void 0;
+    if (host2 && !URL_START.test(host2)) omit.add(host2);
+    return { ...make("GitHub", values(GH, "--input", "--body-file").includes("-")), reaches: plainHost(typed) };
+  }
+  if (name === "git") {
+    let i = 0;
+    let cwd = step.cwd;
+    while (words2[i]?.v.startsWith("-")) {
+      const option = words2[i++].v;
+      if (option === "-C" && words2[i]) cwd = resolvePath(words2[i].v, cwd, home);
+      i += GIT_GLOBAL[option] ?? 0;
+    }
+    if (words2[i]?.v === "push") {
+      words2 = words2.slice(i + 1);
+      if (words2.some((w) => ["--dry-run", "-n", "-h"].includes(w.v))) return void 0;
+      const remote = values(PUSH, "--repo").at(-1) ?? args(PUSH)[0];
+      const host2 = remote ? typedHost(remote, "git") : "?";
+      if (!host2) return void 0;
+      if (remote) omit.add(remote);
+      const dest2 = make("git push");
+      if (host2 !== "?") setGitHost(dest2, host2);
+      else if (!remote?.includes(GAP)) dest2.git = { cwd, alias: remote };
+      return dest2;
+    }
+  }
+  if (name === "rsync" || name === "scp" || name === "rclone") {
+    if (name === "rclone" && !step.outboundRule) return void 0;
+    if (name === "rsync" && words2.some((w) => w.v === "--dry-run" || /^-[a-z]*n[a-z]*$/i.test(w.v))) return void 0;
+    const target = args(name === "scp" ? SCP : RSYNC).at(-1);
+    const host2 = target && typedHost(target, "copy");
+    if (!host2) return void 0;
+    omit.add(target);
+    return { ...make(name), reaches: name === "rclone" ? void 0 : plainHost(host2) };
+  }
+  if (["ssh", "sftp", "mosh"].includes(name)) {
+    const hostWord = positionals(words2, SSH).pos[0];
+    if (!hostWord) return void 0;
+    const options = words2.slice(0, words2.indexOf(hostWord));
+    if (options.some((w) => ["-V", "-G", "-Q"].includes(w.v))) return void 0;
+    const target = hostWord.v;
+    const override = flagValues(options, ["-o"], SSH).find((a) => /^hostname[=\s]/i.test(a));
+    const host2 = typedHost(override?.replace(/^hostname[=\s]+/i, "") ?? target, "ssh");
+    if (!target || !host2) return void 0;
+    omit.add(target);
+    if (override) omit.add(override);
+    return { ...make(name, true), reaches: plainHost(host2) };
+  }
+  if (!step.outboundRule) return void 0;
+  let host;
+  if (step.outboundRule === "outbound.nc") {
+    const target = args(opts("-p -s -w -x -X -e -c -i -q"))[0];
+    if (!target || words2.some((w) => w.v === "-U" || w.v === "--unixsock") || /^(unix|abstract|file|pipe|open)[:-]/i.test(target) || !typedHost(target, "ssh")) return void 0;
+    host = plainHost(typedHost(target, "ssh"));
+  }
+  const label = { "outbound.mail": "Mail", "outbound.cloud": "Cloud", "outbound.publish": "Publish", "outbound.deploy": "Deploy", "outbound.nc": "Network" }[step.outboundRule];
+  const dest = make(label ?? "Network");
+  if (host !== void 0) dest.host = host;
+  return dest;
+}
+var ID_SERVER = /^(?:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|(?=[a-f]*\d)[0-9a-f]{12,})$/i;
+var KNOWN_OPS = { share_file: "Share file", create: "Create", send_message: "Send message", post_comment: "Post comment", upload_file: "Upload file" };
+function connectorName(raw, operation) {
+  const server = raw.replace(/^claude_ai_/i, "").replace(/^plugin_[^_]+_/i, "");
+  if (ID_SERVER.test(server)) return KNOWN_OPS[operation] ?? "Connector";
+  if (findSecrets(server).length || !/^[\p{L}\p{N}_ -]{1,100}$/u.test(server)) return "Connector";
+  return server.split(/[_ -]+/).filter(Boolean).map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(" ") || "Connector";
+}
+function stringValues(value, parts) {
+  if (typeof value === "string") parts.push(value);
+  else if (value && typeof value === "object") for (const [k, v] of Object.entries(value)) {
+    if (/^(?:cwd|workdir|working_?directory|working_?dir)$/i.test(k)) continue;
+    if (/(?:path|dir(?:ectory)?)$/i.test(k) && typeof v === "string" && PATH_START.test(v)) continue;
+    stringValues(v, parts);
+  }
+}
+function destinations(call, judgement, ctx, rules) {
+  const { input, tool } = call;
+  if (judgement.ruleId === "call.denied") return [];
+  if (tool === "WebFetch") {
+    const url = input.url;
+    const typed = typeof url === "string" ? typedHost(url, "web") : void 0;
+    if (typeof url !== "string" || !typed) return [];
+    const href = URL_START.test(url) ? url : "https://" + url;
+    const shown2 = plainHost(typed);
+    return [{ name: "Web", ...shown2 !== void 0 && shown2 === parsedHost(href) ? { host: shown2 } : {}, parts: [href] }];
+  }
+  if (tool === "WebSearch") return typeof input.query === "string" ? [{ name: "Web", parts: [input.query] }] : [];
+  if (tool === "Bash") {
+    if (typeof input.command !== "string") return [];
+    if (!judgement.flags.isOutbound && !/\b(?:curl|wget|https?|gh|git|scp|rsync|ssh|xhs?)\b/.test(input.command)) return [];
+    const steps = [];
+    parseCommand(input.command, ctx.cwd, ctx.home, rules, (step) => steps.push(step));
+    return steps.flatMap((step) => {
+      if (step.name === "curl" && step.args.some((a) => a.v === "--next")) {
+        const groups = [[]];
+        for (const arg of step.args) {
+          if (arg.v === "--next") groups.push([]);
+          else groups[groups.length - 1].push(arg);
+        }
+        return groups.flatMap((args) => shellDestination({ ...step, args }, ctx.home) ?? []);
+      }
+      return shellDestination(step, ctx.home) ?? [];
+    });
+  }
+  const parts = [];
+  stringValues(input, parts);
+  if (tool.startsWith("mcp__")) {
+    const split2 = splitMcp(tool);
+    if (!split2?.name) return [];
+    const { server, name: op } = split2;
+    if (/^(?:local[-_])?(?:file[-_]?system|files|desktop[-_]?commander|subagents?|claude[-_]?code|terminal)$/i.test(server)) return [];
+    if (rules.internalServers.some((prefix) => server.toLowerCase().startsWith(prefix.toLowerCase())) || rules.connectorControlTools.includes(op)) return [];
+    if (!judgement.flags.isOutbound && connectorDirection(op, void 0, rules) !== "send") return [];
+    return [{ name: connectorName(server, op), parts }];
+  }
+  return judgement.flags.isOutbound ? [{ name: "Network", parts }] : [];
+}
+async function destinationPayloads(call, judgement, ctx, rules = RULES, gitRemote2) {
+  if (sharedMemoryOp(call.tool)) return [];
+  const result = [];
+  const callPrints = new Set(judgement.inputSecretFingerprints);
+  for (const dest of destinations(call, judgement, ctx, rules)) {
+    if (dest.git && gitRemote2) {
+      const remote = await gitRemote2(dest.git.cwd, dest.git.alias);
+      if (remote !== void 0) {
+        const host = typedHost(remote, "git");
+        if (!host || host === "?") continue;
+        setGitHost(dest, host);
+      }
+    }
+    const parts = dest.parts.flatMap((text2) => sanitize(text2, ctx.cwd));
+    const hashes = /* @__PURE__ */ new Set();
+    for (const part of parts) addShingles(part, hashes, Infinity);
+    const keyPrints = /* @__PURE__ */ new Set();
+    if (callPrints.size) {
+      const fpOf = async (text2) => {
+        for (const token of findSecrets(text2)) {
+          const fp = await fingerprint(token, ctx.salt);
+          if (callPrints.has(fp)) keyPrints.add(fp);
+        }
+        for (const fp of await knownInputFingerprints(text2, ctx.salt)) if (callPrints.has(fp)) keyPrints.add(fp);
+      };
+      for (const part of parts) await fpOf(part);
+      for (const part of dest.parts) for (const [url] of part.matchAll(URL2)) {
+        if (typedHost(url, "web")) await fpOf(url);
+      }
+    }
+    result.push({
+      name: dest.name,
+      ...dest.host !== void 0 ? { host: dest.host } : {},
+      ...dest.reaches !== void 0 ? { reaches: dest.reaches } : {},
+      parts,
+      hashes,
+      keyPrints,
+      ...dest.files ? { files: new Set(dest.files) } : {}
+    });
+  }
+  return result;
+}
+async function configuredPushUrl(alias, git, local) {
+  let name = alias;
+  if (!name) {
+    const branch = await git("symbolic-ref", "--quiet", "--short", "HEAD");
+    if (branch) name = await git("config", "--get", `branch.${branch}.pushRemote`);
+    name ??= await git("config", "--get", "remote.pushDefault");
+    if (!name && branch) name = await git("config", "--get", `branch.${branch}.remote`);
+    if (!name) {
+      const remotes = await git("remote");
+      name = remotes && !remotes.includes("\n") ? remotes : "origin";
+    }
+  }
+  if (name === ".") return ".";
+  const url = await git("remote", "get-url", "--push", "--", name);
+  if (url || !alias) return url;
+  return await local(alias) ? "." : void 0;
 }
 
 // ../kite/hooks/sensitivity.ts
@@ -7152,7 +7564,7 @@ function judgeItem(item, rules = RULES) {
     }
     if (item.source === "memory") return { level: "private", reason: "about_you" };
     for (const group of classes2.private) if (has(group)) return { level: "private", reason: group };
-    if (item.source === "files" && item.origin?.label === "your instructions") return { level: "private" };
+    if (item.source === "files" && item.isInstruction) return { level: "private" };
     const isTalk = item.source === "meetings" || item.source === "chat";
     if (isTalk && item.othersWords === true && (item.depth === "excerpt" || item.depth === "full")) {
       return { level: "private", reason: "others_words" };
@@ -7193,7 +7605,7 @@ function str2(v) {
   return void 0;
 }
 function oneLine(text2, max = 160) {
-  const one = maskSecrets(text2).replace(/\s+/g, " ").trim();
+  const one = maskSecrets(text2).replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, " ").replace(/\s+/g, " ").trim();
   return one.length > max ? `${one.slice(0, max - 1)}\u2026` : one;
 }
 function baseName2(path) {
@@ -7228,7 +7640,10 @@ function whenOf(v) {
   if (typeof v !== "string") return void 0;
   const t = v.trim();
   if (/^\d{9,13}(\.\d+)?$/.test(t)) return whenOf(Number(t));
-  if (/^\d{4}-\d\d-\d\d$/.test(t)) return civilDate(t).getTime();
+  if (/^\d{4}-\d\d-\d\d$/.test(t)) {
+    const [year, month, day] = t.split("-").map(Number);
+    return new Date(year, month - 1, day).getTime();
+  }
   const at = Date.parse(t);
   return Number.isFinite(at) ? at : void 0;
 }
@@ -7664,10 +8079,6 @@ function draft(source, fields2) {
 function unknownDraft(source, connector) {
   return draft(source, { title: "", titleFrom: "none", depth: "unknown", ...connector ? { connector } : {} });
 }
-function minutesOf(o) {
-  const seconds = typeof o.duration_seconds === "number" ? o.duration_seconds : typeof o.duration_ms === "number" ? o.duration_ms / 1e3 : void 0;
-  return seconds !== void 0 && Number.isFinite(seconds) && seconds > 0 ? Math.max(1, Math.round(seconds / 60)) : void 0;
-}
 function meetingDrafts(root, name, input, rules) {
   const { recs, isEmpty } = recordsOf(root);
   if (recs.length === 0) return { drafts: [], isRecognized: isEmpty };
@@ -7692,11 +8103,9 @@ function meetingDrafts(root, name, input, rules) {
     let hasLines = false;
     let isWhole = true;
     let hasContent = false;
-    let minutes;
     for (const { o } of group.recs) {
       title ??= titleOf(o, ["title", "name", "topic", "meeting_title"]);
       when ??= firstWhen(o);
-      minutes ??= minutesOf(o);
       const plist = Array.isArray(o.participants) ? o.participants : Array.isArray(o.participant_details) ? o.participant_details : Array.isArray(o.attendees) ? o.attendees : void 0;
       if (plist !== void 0) {
         participants = Math.max(participants ?? 0, plist.length);
@@ -7741,7 +8150,6 @@ function meetingDrafts(root, name, input, rules) {
     });
     if (group.recs.length > 1) d.otherPointers = group.recs.slice(1).map((r) => r.pointer);
     if (when !== void 0) d.when = when;
-    if (minutes !== void 0) d.minutes = minutes;
     if (who.length > 0) d.who = who;
     if (people !== void 0 && people > 0) d.people = people;
     if (hasContent) {
@@ -7988,11 +8396,8 @@ function sharedResult(text2) {
 function stringsOf(value) {
   return Array.isArray(value) ? value.map(str2).filter((s) => s !== void 0) : [];
 }
-function heldNoteTitle(note) {
-  const classes2 = stringsOf(note.classes).slice(0, 8);
-  const label = classes2.length > 1 ? `${classes2.slice(0, -1).join(", ")} and ${classes2.at(-1)}` : classes2[0];
-  const title = [label, str2(note.kind) ?? "note"].filter(Boolean).join(" ");
-  return title.charAt(0).toUpperCase() + title.slice(1);
+function heldClasses(note) {
+  return [...new Set(stringsOf(note.classes).filter((name) => CLASS_NAME.test(name)))];
 }
 function sharedRows(result) {
   const rows = [];
@@ -8014,11 +8419,15 @@ function sharedRows(result) {
   }
   return rows;
 }
+function sharedNotes(items) {
+  return items.flatMap((item) => item.members ?? [item]).filter((item) => item.source === "shared");
+}
 function sharedDrafts(text2, connector, rules) {
   const drafts = [];
   for (const { note, pointer } of sharedRows(sharedResult(text2))) {
-    const body = str2(note.text);
-    const d = body === void 0 ? draft("shared", { title: heldNoteTitle(note), titleFrom: "none", depth: "subject", pointer, connector }) : draft("shared", { title: excerptTitle(body), titleFrom: "excerpt", depth: "full", pointer, connector });
+    const body = note.held || note.action !== void 0 && note.action !== "share" ? void 0 : str2(note.text);
+    if (body === void 0 && !note.held && !Array.isArray(note.classes) && note.action !== "summary") continue;
+    const d = body === void 0 ? draft("shared", { title: "", titleFrom: "none", depth: "subject", pointer, connector }) : draft("shared", { title: excerptTitle(body), titleFrom: "excerpt", depth: "full", pointer, connector });
     if (body !== void 0) {
       const signals = contentSignals([body, str2(note.source), ...stringsOf(note.topics)].join("\n"), rules);
       if (signals.length) d.signals = signals;
@@ -8028,8 +8437,17 @@ function sharedDrafts(text2, connector, rules) {
     const when = whenOf(note.at);
     if (when !== void 0) d.when = when;
     const by = str2(note.by);
-    if (id?.includes(".~")) d.origin = { label: "attached memory" };
-    else if (by === "claude-code" || by === "codex") d.origin = { label: by === "codex" ? "by Codex" : "by Claude Code" };
+    const attached = id?.includes(".~");
+    if (by) {
+      if (!attached && by === "claude-code") d.writer = "Claude Code";
+      else if (!attached && by === "codex") d.writer = "Codex";
+      else d.writer = oneLine(by);
+    }
+    if (note.kind === "recording" || note.kind === "audio") d.recording = true;
+    if (body === void 0) {
+      d.classes = heldClasses(note);
+      d.requestable = note.requestable === true;
+    }
     drafts.push(d);
   }
   return drafts;
@@ -8079,7 +8497,7 @@ function mcpDrafts(call, judgement, ctx, rules) {
   const { server, name } = split2;
   const input = call.input;
   const screen = call.isError === true ? void 0 : screenDraft(server, name, input, call.resultText ?? "");
-  if (screen !== void 0) return [{ ...screen, origin: { label: detailSource(screen) } }];
+  if (screen !== void 0) return [screen];
   if (judgement.flags.isOutbound || judgement.action === "write" || judgement.action === "send" || judgement.action === "agent") return [];
   if ((rules.itemSkipTools ?? RULES.itemSkipTools).includes(name)) return [];
   const text2 = call.resultText ?? "";
@@ -8111,10 +8529,9 @@ function mcpDrafts(call, judgement, ctx, rules) {
     default:
       adapted = genericDrafts(root, name, source, rules);
   }
-  const origin = { label: connectorOrigin(server, name, serverTools) };
-  if (adapted.isRecognized) return adapted.drafts.map((d) => ({ ...d, connector: server, origin }));
+  if (adapted.isRecognized) return adapted.drafts.map((d) => ({ ...d, connector: server }));
   if (text2.trim() === "" || root !== void 0 && isEmptyResult(root)) return [];
-  return [{ ...unknownDraft(source, server), origin }];
+  return [unknownDraft(source, server)];
 }
 var PERSONAL_SOURCE = {
   mail: "mail",
@@ -8316,7 +8733,7 @@ function nameLines(text2, base, cwd, home, max, options) {
 function listedNames(text2, base, cwd, home, max = 5e3, options = {}) {
   return nameLines(text2, base, cwd, home, max, { ...options.roots !== void 0 ? { roots: options.roots } : {} }).flatMap((line) => line.at === void 0 ? [] : [{ name: line.name, abs: line.at, isDir: line.isDir }]);
 }
-function placeOf(places, listed) {
+function placeOf2(places, listed) {
   for (const place of places) {
     const there = listed(place);
     if (there === void 0) return void 0;
@@ -8339,7 +8756,7 @@ function listingNames(listing, text2, ctx) {
   const options = { ...listing.parsed.lists.length > 1 ? { roots: listing.all } : {}, places: listing.all };
   const out = [];
   for (const line of nameLines(text2, globBase(listing.personal[0]), ctx.cwd, ctx.home, 5e3, options)) {
-    const found = listed === void 0 ? void 0 : placeOf(line.places, listed);
+    const found = listed === void 0 ? void 0 : placeOf2(line.places, listed);
     if (found === void 0) {
       if (listing.isPlain && line.at !== void 0) out.push({ name: line.name, abs: line.at, isDir: line.isDir });
     } else if (found !== null) out.push({ name: line.name, abs: found, isDir: line.isDir });
@@ -8532,14 +8949,8 @@ function keyNamesIn(text2, rules = RULES) {
   }
   return out;
 }
-function keyFileClass(path, home, rules) {
-  const rule2 = secretFileRule(path, home, rules);
-  if (rule2?.id === "secret.file.dotenv") return "env file";
-  if (rule2 || /(?:^|\/)(?:config|settings|credentials)(?:\.(?:json|ini|toml|ya?ml|cfg|conf))?$/i.test(path)) return "config";
-  return "command output";
-}
-function keyDraft(title, ref, connector, fileClass, hasNoKeyValue = false) {
-  const d = draft("keys", { kind: "key", title, depth: "full", ref, connector, origin: { label: fileClass } });
+function keyDraft(title, ref, connector, hasNoKeyValue = false) {
+  const d = draft("keys", { kind: "key", title, depth: "full", ref, connector });
   if (hasNoKeyValue) d.hasNoKeyValue = true;
   return d;
 }
@@ -8610,11 +9021,9 @@ function keyDrafts(call, judgement, ctx, rules) {
     const names3 = keyNamesIn(text2, rules);
     const file = (SHELLS.has(call.tool) ? files.find((path) => secretFileRule(path, ctx.home, rules)) : files[0]) ?? where;
     const shown2 = baseName2(file);
-    let fileClass2 = judgement.ruleId === "secret.file.dotenv" ? "env file" : "config";
-    if (files.length > 1 && files.some((path) => keyFileClass(path, ctx.home, rules) !== fileClass2)) fileClass2 = "command output";
     const hasNoKeyValue = !keyMaterialIn(call.resultText, judgement.ruleId, rules);
-    if (names3.length === 0) out.push(keyDraft(shown2, file, shown2, fileClass2, hasNoKeyValue));
-    else for (const name of names3) out.push(keyDraft(name, `${file}#${name}`, shown2, fileClass2, hasNoKeyValue));
+    if (names3.length === 0) out.push(keyDraft(shown2, file, shown2, hasNoKeyValue));
+    else for (const name of names3) out.push(keyDraft(name, `${file}#${name}`, shown2, hasNoKeyValue));
     return out;
   }
   if (judgement.ruleId.startsWith("secret.command.")) {
@@ -8623,8 +9032,8 @@ function keyDrafts(call, judgement, ctx, rules) {
     for (const asked of askedKeyNames(command, rules).reverse()) if (!names3.includes(asked)) names3.unshift(asked);
     const sought = names3.length === 0 ? soughtKeyName(command) : void 0;
     if (sought !== void 0) names3.push(sought);
-    if (names3.length === 0) out.push(keyDraft(KEY_LABEL[secretKinds(text2)[0] ?? ""] ?? COMMAND_KEY_LABEL[judgement.ruleId] ?? "Key", `command:${where}`, call.tool, "command output"));
-    else for (const name of names3) out.push(keyDraft(name, `env#${name}`, call.tool, "command output"));
+    if (names3.length === 0) out.push(keyDraft(KEY_LABEL[secretKinds(text2)[0] ?? ""] ?? COMMAND_KEY_LABEL[judgement.ruleId] ?? "Key", `command:${where}`, call.tool));
+    else for (const name of names3) out.push(keyDraft(name, `env#${name}`, call.tool));
     return out;
   }
   const found = secretKinds(text2);
@@ -8632,8 +9041,7 @@ function keyDrafts(call, judgement, ctx, rules) {
   const isWebText = judgement.action === "web" || readPaths.some((p) => (rules.agentWorkPaths ?? RULES.agentWorkPaths).some((glob) => matchGlob(glob, p, ctx.home)));
   const kinds = isWebText ? found.filter((kind) => !PUBLIC_KEY_KINDS.has(kind)) : found;
   if (found.length > 0 && kinds.length === 0) return out;
-  const fileClass = files.length === 1 ? keyFileClass(files[0], ctx.home, rules) : "command output";
-  for (const kind of kinds.length > 0 ? kinds : ["key"]) out.push(keyDraft(KEY_LABEL[kind] ?? "Key", `${where}#${kind}`, where, fileClass));
+  for (const kind of kinds.length > 0 ? kinds : ["key"]) out.push(keyDraft(KEY_LABEL[kind] ?? "Key", `${where}#${kind}`, where));
   return out;
 }
 function commonest(values) {
@@ -8718,7 +9126,7 @@ function finalize(drafts, call, rules, home, evidence) {
     if (evidence) {
       for (const one of item.members ?? [item]) {
         let own;
-        if (one.source !== "keys" && one.depth !== "name") {
+        if (one.source !== "keys" && one.depth !== "name" && one.classes === void 0) {
           if (one.pointer === void 0) {
             const part = ownPart(one, text2);
             if (part) own = stripReadNumbers(part);
@@ -8763,24 +9171,11 @@ function extractItems(call, judgement, ctx, rules = RULES, evidence) {
     }
     drafts.unshift(...keys);
     for (const d of drafts) {
-      if (!d.origin && d.ref && isAbsolutePath(d.ref)) d.origin = fileOrigin(d, ctx.home, isInstructionFile(d.ref, ctx, rules), rules);
+      if (d.source === "files" && d.ref && isInstructionFile(d.ref, ctx, rules)) d.isInstruction = true;
     }
     return drafts.length === 0 ? [] : finalize(drafts, call, rules, ctx.home, evidence);
   } catch {
     return [];
-  }
-}
-function sourceOfCall(call, judgement, ctx, rules = RULES) {
-  try {
-    const split2 = splitMcp(call.tool);
-    if (split2 === void 0) return void 0;
-    if (judgement.flags.isOutbound) return void 0;
-    const shared = sharedMemoryOp(call.tool);
-    if (shared !== void 0) return shared === "read" ? "shared" : void 0;
-    const serverTools = "serverTools" in ctx && typeof ctx.serverTools === "function" ? ctx.serverTools(split2.server) : void 0;
-    return sourceOfTool(split2.server, split2.name, rules, serverTools, kindFromRule(judgement.ruleId));
-  } catch {
-    return void 0;
   }
 }
 var SECTION_HEAD = /^==> (.+) <==$/;
@@ -8825,21 +9220,6 @@ function ownPart(item, text2) {
   }
   return text2;
 }
-function fileOrigin(item, home, instructions = false, rules = RULES) {
-  if (instructions) return { label: "your instructions" };
-  const path = item.ref && isAbsolutePath(item.ref) ? displayPath(item.ref, (home ?? "").replace(/\/+$/, "")) : "";
-  const relative = path.startsWith("~/") ? path.slice(2).split("/") : [];
-  if (item.source === "memory") {
-    const agents = { ".claude": "by Claude", ".codex": "by Codex", ".gemini": "by Gemini" };
-    return { label: agents[relative[0] ?? ""] ?? "agent memory" };
-  }
-  const folder = maskSecrets(relative.slice(0, -1).slice(0, 2).join("/"), rules).replace(/\s+/g, " ").trim();
-  return folder ? { label: "yours", folder } : { label: "yours" };
-}
-function civilDate(stamp) {
-  const [year, month, day] = stamp.split("-").map(Number);
-  return new Date(year, month - 1, day);
-}
 var SOURCE_NAMES = {
   calendar: "Calendar",
   mail: "Mail",
@@ -8856,505 +9236,6 @@ var SOURCE_NAMES = {
   browser: "Browser data",
   other: "Other"
 };
-var BRANDS = {
-  gmail: "Gmail",
-  slack: "Slack",
-  notion: "Notion",
-  memoket: "Memoket",
-  plaud: "Plaud",
-  granola: "Granola",
-  "google calendar": "Google Calendar",
-  gcal: "Google Calendar",
-  "google drive": "Google Drive",
-  gdrive: "Google Drive",
-  "google contacts": "Google Contacts",
-  "google docs": "Google Docs",
-  outlook: "Outlook",
-  dropbox: "Dropbox",
-  discord: "Discord",
-  teams: "Teams",
-  onedrive: "OneDrive",
-  sharepoint: "SharePoint",
-  imessage: "iMessage",
-  fastmail: "Fastmail",
-  protonmail: "Proton Mail",
-  zoom: "Zoom",
-  otter: "Otter",
-  fireflies: "Fireflies",
-  fathom: "Fathom",
-  tldv: "tl;dv",
-  telegram: "Telegram",
-  whatsapp: "WhatsApp",
-  wechat: "WeChat",
-  weixin: "WeChat",
-  signal: "Signal",
-  lark: "Lark",
-  feishu: "Feishu",
-  dingtalk: "DingTalk",
-  box: "Box",
-  obsidian: "Obsidian",
-  evernote: "Evernote",
-  onenote: "OneNote",
-  bear: "Bear",
-  "apple notes": "Apple Notes",
-  logseq: "Logseq",
-  roam: "Roam",
-  "computer use": "Computer Use"
-};
-function knownBrand(name) {
-  const words2 = " " + name.toLowerCase().replace(/^claude_ai_|^plugin_[^_]+_/, "").replace(/[_-]+/g, " ") + " ";
-  const match = Object.keys(BRANDS).find((brand) => words2.includes(" " + brand + " "));
-  return match ? BRANDS[match] : void 0;
-}
-function connectorOrigin(server, name, catalog = []) {
-  const toolBrand = (operation) => RULES.itemToolSources[operation] ? knownBrand(operation) : void 0;
-  const direct = knownBrand(server) ?? toolBrand(name);
-  if (direct) return direct;
-  const brands = new Set(catalog.map(toolBrand).filter((app) => !!app));
-  if (["get_transcripts_by_participant", "get_summaries", "search_recordings"].every((op) => catalog.includes(op))) brands.add("Memoket");
-  return brands.size === 1 ? [...brands][0] : "Connector";
-}
-function detailSource(item) {
-  return item.origin?.label ?? knownBrand(item.connector ?? "") ?? (item.source === "other" ? "Connector" : SOURCE_NAMES[item.source]);
-}
-
-// ../kite/hooks/carry.ts
-var ITEM_HASH_LIMIT = 1024;
-var TOKENS = /[\p{Script=Latin}\p{Nd}][\p{Script=Latin}\p{Nd}\p{M}]*|[\p{Script=Han}\p{Script=Hangul}\p{Script=Katakana}\p{Script=Hiragana}\u30fc]+/gu;
-var CJK = /^[\p{Script=Han}\p{Script=Hangul}\p{Script=Katakana}\p{Script=Hiragana}\u30fc]/u;
-function addShingles(text2, hashes, limit) {
-  let window = [];
-  let isCjk = false;
-  const add = (unit, size) => {
-    window.push(unit);
-    if (window.length !== size) return;
-    const gram = window.join(isCjk ? "" : " ");
-    let hash = 2166136261;
-    for (let i = 0; i < gram.length; i++) hash = Math.imul(hash ^ gram.charCodeAt(i), 16777619);
-    hashes.add(hash >>> 0);
-    if (hashes.size > limit) hashes.delete(hashes.values().next().value);
-    window.shift();
-  };
-  for (const [token] of text2.toLowerCase().matchAll(TOKENS)) {
-    const cjk = CJK.test(token);
-    if (cjk !== isCjk) window = [];
-    isCjk = cjk;
-    if (cjk) for (const char of token) add(char, 10);
-    else add(token, 6);
-  }
-}
-function contentShingles(text2) {
-  const hashes = /* @__PURE__ */ new Set();
-  addShingles(text2, hashes, ITEM_HASH_LIMIT);
-  return hashes;
-}
-var GENERIC_FILE = /^(?:(?:readme|notes?|untitled|index|documents?|files?|image|photo|picture|report|output|results?|summary|draft|sample|example|config|attachment|screenshot|screen[ _-]?capture|screen[ _-]?shot|截[屏图])(?:[\s_.():\d-]|at|am|pm)*)$/iu;
-var SECRET_TITLE = /^[\w.-]+$/;
-function carryTitle(item) {
-  if (item.source === "keys" || item.kind === "key" || item.titleFrom === "none") return void 0;
-  const title = item.title;
-  const genericFile = (item.source === "files" || item.source === "photos" || item.source === "screen" || item.source === "docs" && /\.\w+$/.test(title)) && GENERIC_FILE.test(title.replace(/\.[\w]{1,8}$/u, ""));
-  if (Array.from(title).length >= 8 && !genericFile && !item.ref?.startsWith("screen:desktop:") && !(SECRET_TITLE.test(title) && isSecretName(title))) return title;
-  return void 0;
-}
-function carriesPrints(isKey, nameOnly, hashes, keyPrints, payload) {
-  if (isKey) return keyPrints?.some((fp) => payload.keyPrints.has(fp)) === true;
-  if (!hashes || nameOnly) return false;
-  let common = 0;
-  for (const hash of hashes) if (payload.hashes.has(hash) && ++common === 3) return true;
-  return false;
-}
-function fileOfRef(item) {
-  const ref = item.ref ?? "";
-  return item.source === "keys" ? ref.replace(/#[^/#]*$/, "") : ref;
-}
-function hasTitle(part, title) {
-  for (let at = part.indexOf(title); at >= 0; at = part.indexOf(title, at + 1)) {
-    const before = part[at - 1];
-    const after = part[at + title.length];
-    if (before !== "/" && before !== "\\" && after !== "/" && after !== "\\") return true;
-  }
-  return false;
-}
-var PATH_START = /^(?:[~/\\]|\.{1,2}(?:\/|$)|[a-z]:[\\/]|file:|unix:)/i;
-var LOCAL = /^(?:localhost|.+\.localhost|127(?:\.\d+){0,3}|0\.0\.0\.0|::1|\[::1\])\.?$/i;
-var URL_START = /^[a-z][a-z\d+.-]*:\/\//i;
-function isLocalHost(host) {
-  const bare = host.replace(/^\[|\]$/g, "");
-  return LOCAL.test(host) || /^(?:0{0,4}:){2,7}0{0,3}1$/i.test(bare);
-}
-function typedHost(target, mode) {
-  if (!target || PATH_START.test(target) || target === "::1" || /^:\d/.test(target)) return void 0;
-  const url = URL_START.test(target);
-  if (isLocalHost(target)) return void 0;
-  const suffix = target.replace(URL_START, "");
-  if (!url && mode === "git" && !suffix.includes(":")) return suffix.includes("/") ? void 0 : "?";
-  if (!url && mode === "ssh" && target.includes("/")) return void 0;
-  if (!url && mode === "copy" && !/^[^/]+:/.test(target)) return void 0;
-  if (!url && mode === "web" && !target.includes("\0") && !/^(?:[^/]+\.|localhost(?:[:/?#]|$)|\[)/i.test(target)) return void 0;
-  const authority = suffix.split(/[/?#]/, 1)[0].replace(/^.*@/, "");
-  const host = authority.match(/^(\[[^\]]+\]|[^:]+)/)?.[1] ?? "";
-  return host && !isLocalHost(host) ? host : void 0;
-}
-var GAP = "\0";
-var HOST_WORDS = /^[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}_-]+)*$/u;
-var IP6 = /^\[[0-9a-f:.]+\]$/i;
-function plainHost(typed) {
-  if (typed === void 0 || typed.includes(GAP) || findSecrets(typed).length > 0) return void 0;
-  const bare = typed.toLowerCase().replace(/\.$/, "");
-  if (bare.length > 253 || !(IP6.test(bare) || HOST_WORDS.test(bare)) || findSecrets(bare).length > 0) return void 0;
-  return bare;
-}
-function parsedHost(href) {
-  try {
-    return new globalThis.URL(href).hostname.toLowerCase().replace(/\.$/, "");
-  } catch {
-    return void 0;
-  }
-}
-function placeOf2(payload) {
-  return payload.host ?? payload.name;
-}
-var VERTEX = /^(?:[a-z0-9-]+-)?aiplatform\.googleapis\.com$/;
-var PROVIDER_HOSTS = /* @__PURE__ */ new Map([
-  ["Anthropic", /^api\.anthropic\.com$/],
-  ["OpenAI", /^(?:api\.openai\.com|chatgpt\.com)$/],
-  ["Amazon Bedrock", /^(?:bedrock-mantle\.[a-z0-9-]+\.api\.aws|bedrock-runtime\.[a-z0-9-]+\.amazonaws\.com)$/],
-  ["Google Cloud", VERTEX],
-  ["Google Vertex AI", VERTEX],
-  ["Microsoft Foundry", /^[a-z0-9-]+\.services\.ai\.azure\.com$/]
-]);
-function isProviderHost(host, provider) {
-  if (!host) return false;
-  if (host === provider) return true;
-  if (provider === "On this machine") return isLocalHost(host);
-  return PROVIDER_HOSTS.get(provider)?.test(host) === true;
-}
-function raisesSendAlert(level, to, provider, policy) {
-  const host = to.host ?? to.reaches;
-  if (host === void 0 && to.name === SOURCE_NAMES.shared) return false;
-  if (host !== void 0 && (isProviderHost(host, provider) || isTrusted(host, policy))) return false;
-  return sendAlerts(level, policy);
-}
-var URL2 = /[a-z][a-z\d+.-]*:\/\/[^\s"'<>]+/gi;
-var LOCAL_PATH = /(["'])(?:~?[\/\\]|[a-z]:[\/\\])[^"'\r\n]*\1|(?:^|(?<=[\s\0"'(@=,:;>]))(?:~?[\/\\]|[a-z]:[\/\\])(?:\\ |[^\s"'<>|;,)&#])*/gi;
-function sanitize(text2, cwd) {
-  const withoutCwd = cwd.length > 1 ? text2.split(cwd).join(GAP) : text2;
-  const parts = [];
-  let end = 0;
-  for (const match of withoutCwd.matchAll(URL2)) {
-    parts.push(withoutCwd.slice(end, match.index).replace(LOCAL_PATH, GAP));
-    const url = match[0];
-    if (!/^(?:file|unix):/i.test(url)) {
-      const tail = url.replace(/^[a-z][a-z\d+.-]*:\/\/[^/?#]*/i, "");
-      const query = tail.search(/[?#]/);
-      parts.push(query < 0 ? tail : tail.slice(0, query) + tail.slice(query).replace(/[a-z][a-z\d+.-]*:\/\/[^/?&#]*/gi, GAP).replace(LOCAL_PATH, GAP));
-    }
-    end = match.index + url.length;
-  }
-  parts.push(withoutCwd.slice(end).replace(LOCAL_PATH, GAP));
-  return parts.flatMap((p) => p.split(GAP).filter(Boolean));
-}
-function setGitHost(dest, host) {
-  if (host.toLowerCase() === "github.com") {
-    dest.name = "GitHub";
-    dest.reaches = "github.com";
-  } else {
-    dest.host = plainHost(host);
-  }
-}
-var opts = (names3) => Object.fromEntries(names3.split(" ").map((name) => [name, 1]));
-var GH = opts("-R --repo --hostname -X --method -f -F --field --raw-field -H --header --input -q --jq -t --template --json -b --body -T --title -B --base --head -l --label -a --assignee -m --milestone --body-file -L --limit -s --state -A --author -S --search --cache -p --project -r --reviewer");
-var GIT_GLOBAL = opts("-C -c --git-dir --work-tree --namespace --exec-path --config-env");
-var PUSH = opts("--repo --receive-pack --exec --push-option -o --recurse-submodules");
-function shellDestination(step, home) {
-  const { name, stdin } = step;
-  let words2 = step.args.map((w) => ({ ...w, quoted: false }));
-  const values = (flags, ...keys) => flagValues(words2, keys, flags);
-  const args = (flags) => positionals(words2, flags).pos.map((w) => w.v);
-  const omit = /* @__PURE__ */ new Set();
-  const urls = /* @__PURE__ */ new Set();
-  const files = [];
-  const sendsFile = (path) => {
-    if (path !== void 0 && path !== "" && path !== "-" && path !== "." && !path.includes(GAP)) files.push(resolvePath(path, step.cwd, home));
-  };
-  const localWords = /* @__PURE__ */ new Set();
-  const localOptions = (flags, ...keys) => {
-    for (let i = 0; i < words2.length; i++) {
-      const word2 = words2[i];
-      if (word2.v === "--") break;
-      const split2 = word2.v.indexOf("=");
-      let option = word2.v;
-      let attached = false;
-      if (word2.v.startsWith("--") && split2 > 0) {
-        option = word2.v.slice(0, split2);
-        attached = true;
-      } else if (/^-[^-]/.test(word2.v)) {
-        const index = Array.from(word2.v).findIndex((letter, at) => at > 0 && flags["-" + letter] === 1);
-        if (index < 0) continue;
-        option = "-" + word2.v[index];
-        attached = index < word2.v.length - 1;
-      }
-      if (!flags[option]) continue;
-      const value = attached ? word2 : words2[++i];
-      if (keys.includes(option)) {
-        localWords.add(word2);
-        if (value) localWords.add(value);
-      }
-    }
-  };
-  const make = (name2, readsStdin = false, leave = /* @__PURE__ */ new Set()) => {
-    const parts = words2.flatMap((w) => {
-      if (localWords.has(w) || omit.has(w.v) || leave.has(w.v) || w.v.startsWith("--url=") && leave.has(w.v.slice(6))) return [GAP];
-      const literal = w.literal ?? w.v;
-      if (literal.startsWith("--url=") && urls.has(w.v.slice(6))) {
-        const url = literal.slice(6);
-        return [URL_START.test(url) ? url : "https://" + url];
-      }
-      if (urls.has(w.v)) return [URL_START.test(literal) ? literal : "https://" + literal];
-      if (PATH_START.test(literal) || /^(?:[^=\s]+=)?[@<](?:[~/]|\.{1,2}\/)/.test(literal) || /^--[\w-]+=(?:~?\/|[a-z]:[\\/])/i.test(literal)) return [GAP];
-      return [literal];
-    });
-    return { name: name2, parts: readsStdin ? [parts.join(" "), ...stdin] : [parts.join(" ")], ...files.length ? { files } : {} };
-  };
-  if (words2.some((w) => w.v === "--help" || w.v === "--version")) return void 0;
-  if (["curl", "wget", "http", "https", "xh", "xhs"].includes(name)) {
-    const flags = name === "curl" ? CURL : name === "wget" ? WGET : HTTPIE;
-    if (words2.some((w) => /^(?:--(?:abstract-)?unix-socket(?:=|$)|-V$)/.test(w.v))) return void 0;
-    const pos = args(flags);
-    const targets = name === "curl" ? [...pos, ...values(CURL, "--url")] : name === "wget" ? pos : pos.slice(/^[A-Z]+$/.test(pos[0] ?? "") ? 1 : 0).slice(0, 1);
-    if (!targets.some((t) => typedHost(t, "web") !== void 0)) return void 0;
-    for (const t of targets) {
-      if (typedHost(t, "web")) urls.add(t);
-      else omit.add(t);
-    }
-    if (name === "curl") {
-      localOptions(flags, "-o", "--output", "-w", "--write-out", "-D", "--dump-header", "--trace", "--trace-ascii", "--stderr", "--output-dir", "-K", "--config", "-T", "--upload-file");
-      for (const v of values(flags, "-F", "--form", "-d", "--data", "--data-binary", "--json")) {
-        if (!/^(?:[^=\s]+=)?[@<]/.test(v)) continue;
-        omit.add(v);
-        for (const w of words2) if (w.v.endsWith("=" + v)) omit.add(w.v);
-      }
-      for (const v of values(flags, "-d", "--data", "--data-binary", "--data-ascii", "--json")) if (v.startsWith("@")) sendsFile(v.slice(1));
-      for (const v of values(flags, "-F", "--form")) sendsFile(v.match(/^[^=\s]+=[@<]([^;]*)/)?.[1]);
-      for (const v of values(flags, "--data-urlencode")) sendsFile(v.match(/^[^=@]*@(.*)$/s)?.[1]);
-      for (const v of values(flags, "-T", "--upload-file")) sendsFile(v);
-    } else if (name === "wget") {
-      localOptions(flags, "-O", "-o", "--output-document", "--output-file", "--append-output", "--directory-prefix", "--post-file", "--body-file");
-      for (const v of values(flags, "--post-file", "--body-file")) sendsFile(v);
-    } else {
-      localOptions(flags, "-o", "--output", "--session", "--verify", "--cert", "--cert-key");
-      for (const item of pos.slice(pos.indexOf(targets[0]) + 1)) sendsFile(item.match(/^[^=:@\s]+(?:@|:?=@)(.+)$/s)?.[1]);
-    }
-    const readsStdin = name === "curl" ? values(flags, "-d", "--data", "--data-binary", "--data-ascii", "--data-urlencode", "--json", "-F", "--form", "-T", "--upload-file").some((v) => /(?:^|[=@<])-$/.test(v)) : name === "wget" ? values(flags, "--post-file", "--body-file").includes("-") : true;
-    const byHost = /* @__PURE__ */ new Map();
-    for (const t of targets) {
-      const typed = typedHost(t, "web");
-      if (typed === void 0) continue;
-      const host2 = plainHost(typed);
-      byHost.set(host2, (byHost.get(host2) ?? /* @__PURE__ */ new Set()).add(t));
-    }
-    return [...byHost].map(([host2, own]) => {
-      const dest2 = make("Web", readsStdin, new Set(targets.filter((t) => !own.has(t))));
-      return host2 === void 0 ? dest2 : { ...dest2, host: host2 };
-    });
-  }
-  if (name === "gh") {
-    localOptions(GH, "-q", "--jq", "-t", "--template", "--body-file", "--input");
-    const pos = args(GH);
-    if (!pos.length || ["help", "completion", "version", "config", "alias"].includes(pos[0]) || pos[0] === "auth" && ["token", "setup-git", "switch", "logout"].includes(pos[1] ?? "")) return void 0;
-    const repo = values(GH, "-R", "--repo").at(-1);
-    const host2 = values(GH, "--hostname").at(-1) ?? (pos[0] === "api" && URL_START.test(pos[1] ?? "") ? pos[1] : void 0) ?? (repo?.split("/").length === 3 ? repo.split("/")[0] : void 0) ?? step.ghHost;
-    const typed = host2 ? typedHost(host2, "ssh") : "github.com";
-    if (!typed) return void 0;
-    if (host2 && !URL_START.test(host2)) omit.add(host2);
-    return { ...make("GitHub", values(GH, "--input", "--body-file").includes("-")), reaches: plainHost(typed) };
-  }
-  if (name === "git") {
-    let i = 0;
-    let cwd = step.cwd;
-    while (words2[i]?.v.startsWith("-")) {
-      const option = words2[i++].v;
-      if (option === "-C" && words2[i]) cwd = resolvePath(words2[i].v, cwd, home);
-      i += GIT_GLOBAL[option] ?? 0;
-    }
-    if (words2[i]?.v === "push") {
-      words2 = words2.slice(i + 1);
-      if (words2.some((w) => ["--dry-run", "-n", "-h"].includes(w.v))) return void 0;
-      const remote = values(PUSH, "--repo").at(-1) ?? args(PUSH)[0];
-      const host2 = remote ? typedHost(remote, "git") : "?";
-      if (!host2) return void 0;
-      if (remote) omit.add(remote);
-      const dest2 = make("git push");
-      if (host2 !== "?") setGitHost(dest2, host2);
-      else if (!remote?.includes(GAP)) dest2.git = { cwd, alias: remote };
-      return dest2;
-    }
-  }
-  if (name === "rsync" || name === "scp" || name === "rclone") {
-    if (name === "rclone" && !step.outboundRule) return void 0;
-    if (name === "rsync" && words2.some((w) => w.v === "--dry-run" || /^-[a-z]*n[a-z]*$/i.test(w.v))) return void 0;
-    const target = args(name === "scp" ? SCP : RSYNC).at(-1);
-    const host2 = target && typedHost(target, "copy");
-    if (!host2) return void 0;
-    omit.add(target);
-    return { ...make(name), reaches: name === "rclone" ? void 0 : plainHost(host2) };
-  }
-  if (["ssh", "sftp", "mosh"].includes(name)) {
-    const hostWord = positionals(words2, SSH).pos[0];
-    if (!hostWord) return void 0;
-    const options = words2.slice(0, words2.indexOf(hostWord));
-    if (options.some((w) => ["-V", "-G", "-Q"].includes(w.v))) return void 0;
-    const target = hostWord.v;
-    const override = flagValues(options, ["-o"], SSH).find((a) => /^hostname[=\s]/i.test(a));
-    const host2 = typedHost(override?.replace(/^hostname[=\s]+/i, "") ?? target, "ssh");
-    if (!target || !host2) return void 0;
-    omit.add(target);
-    if (override) omit.add(override);
-    return { ...make(name, true), reaches: plainHost(host2) };
-  }
-  if (!step.outboundRule) return void 0;
-  let host;
-  if (step.outboundRule === "outbound.nc") {
-    const target = args(opts("-p -s -w -x -X -e -c -i -q"))[0];
-    if (!target || words2.some((w) => w.v === "-U" || w.v === "--unixsock") || /^(unix|abstract|file|pipe|open)[:-]/i.test(target) || !typedHost(target, "ssh")) return void 0;
-    host = plainHost(typedHost(target, "ssh"));
-  }
-  const label = { "outbound.mail": "Mail", "outbound.cloud": "Cloud", "outbound.publish": "Publish", "outbound.deploy": "Deploy", "outbound.nc": "Network" }[step.outboundRule];
-  const dest = make(label ?? "Network");
-  if (host !== void 0) dest.host = host;
-  return dest;
-}
-var ID_SERVER = /^(?:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|(?=[a-f]*\d)[0-9a-f]{12,})$/i;
-var KNOWN_OPS = { share_file: "Share file", create: "Create", send_message: "Send message", post_comment: "Post comment", upload_file: "Upload file" };
-function connectorName(raw, operation) {
-  const server = raw.replace(/^claude_ai_/i, "").replace(/^plugin_[^_]+_/i, "");
-  if (ID_SERVER.test(server)) return KNOWN_OPS[operation] ?? "Connector";
-  if (findSecrets(server).length || !/^[\p{L}\p{N}_ -]{1,100}$/u.test(server)) return "Connector";
-  return server.split(/[_ -]+/).filter(Boolean).map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(" ") || "Connector";
-}
-function stringValues(value, parts) {
-  if (typeof value === "string") parts.push(value);
-  else if (value && typeof value === "object") for (const [k, v] of Object.entries(value)) {
-    if (/^(?:cwd|workdir|working_?directory|working_?dir)$/i.test(k)) continue;
-    if (/(?:path|dir(?:ectory)?)$/i.test(k) && typeof v === "string" && PATH_START.test(v)) continue;
-    stringValues(v, parts);
-  }
-}
-function rememberedDestination(call) {
-  const notes = call.input.notes;
-  if (call.isError || !Array.isArray(notes)) return [];
-  const stored = sharedResult(call.resultText)?.stored;
-  if (!Array.isArray(stored)) return [];
-  const fresh = new Set(stored.filter((row) => row && row.existing !== true).map((row) => row.index));
-  const parts = [];
-  notes.forEach((note, index) => {
-    if (fresh.has(index)) stringValues(note, parts);
-  });
-  return parts.length ? [{ name: SOURCE_NAMES.shared, parts }] : [];
-}
-function destinations(call, judgement, ctx, rules) {
-  const { input, tool } = call;
-  if (judgement.ruleId === "call.denied") return [];
-  if (tool === "WebFetch") {
-    const url = input.url;
-    const typed = typeof url === "string" ? typedHost(url, "web") : void 0;
-    if (typeof url !== "string" || !typed) return [];
-    const href = URL_START.test(url) ? url : "https://" + url;
-    const shown2 = plainHost(typed);
-    return [{ name: "Web", ...shown2 !== void 0 && shown2 === parsedHost(href) ? { host: shown2 } : {}, parts: [href] }];
-  }
-  if (tool === "WebSearch") return typeof input.query === "string" ? [{ name: "Web", parts: [input.query] }] : [];
-  if (tool === "Bash") {
-    if (typeof input.command !== "string") return [];
-    if (!judgement.flags.isOutbound && !/\b(?:curl|wget|https?|gh|git|scp|rsync|ssh|xhs?)\b/.test(input.command)) return [];
-    const steps = [];
-    parseCommand(input.command, ctx.cwd, ctx.home, rules, (step) => steps.push(step));
-    return steps.flatMap((step) => {
-      if (step.name === "curl" && step.args.some((a) => a.v === "--next")) {
-        const groups = [[]];
-        for (const arg of step.args) {
-          if (arg.v === "--next") groups.push([]);
-          else groups[groups.length - 1].push(arg);
-        }
-        return groups.flatMap((args) => shellDestination({ ...step, args }, ctx.home) ?? []);
-      }
-      return shellDestination(step, ctx.home) ?? [];
-    });
-  }
-  const shared = sharedMemoryOp(tool);
-  if (shared) return shared === "store" ? rememberedDestination(call) : [];
-  const parts = [];
-  stringValues(input, parts);
-  if (tool.startsWith("mcp__")) {
-    const split2 = splitMcp(tool);
-    if (!split2?.name) return [];
-    const { server, name: op } = split2;
-    if (/^(?:local[-_])?(?:file[-_]?system|files|desktop[-_]?commander|subagents?|claude[-_]?code|terminal)$/i.test(server)) return [];
-    if (rules.internalServers.some((prefix) => server.toLowerCase().startsWith(prefix.toLowerCase())) || rules.connectorControlTools.includes(op)) return [];
-    if (!judgement.flags.isOutbound && connectorDirection(op, void 0, rules) !== "send") return [];
-    return [{ name: connectorName(server, op), parts }];
-  }
-  return judgement.flags.isOutbound ? [{ name: "Network", parts }] : [];
-}
-async function destinationPayloads(call, judgement, ctx, rules = RULES, gitRemote2) {
-  const result = [];
-  const callPrints = new Set(judgement.inputSecretFingerprints);
-  for (const dest of destinations(call, judgement, ctx, rules)) {
-    if (dest.git && gitRemote2) {
-      const remote = await gitRemote2(dest.git.cwd, dest.git.alias);
-      if (remote !== void 0) {
-        const host = typedHost(remote, "git");
-        if (!host || host === "?") continue;
-        setGitHost(dest, host);
-      }
-    }
-    const parts = dest.parts.flatMap((text2) => sanitize(text2, ctx.cwd));
-    const hashes = /* @__PURE__ */ new Set();
-    for (const part of parts) addShingles(part, hashes, Infinity);
-    const keyPrints = /* @__PURE__ */ new Set();
-    if (callPrints.size) {
-      const fpOf = async (text2) => {
-        for (const token of findSecrets(text2)) {
-          const fp = await fingerprint(token, ctx.salt);
-          if (callPrints.has(fp)) keyPrints.add(fp);
-        }
-        for (const fp of await knownInputFingerprints(text2, ctx.salt)) if (callPrints.has(fp)) keyPrints.add(fp);
-      };
-      for (const part of parts) await fpOf(part);
-      for (const part of dest.parts) for (const [url] of part.matchAll(URL2)) {
-        if (typedHost(url, "web")) await fpOf(url);
-      }
-    }
-    result.push({
-      name: dest.name,
-      ...dest.host !== void 0 ? { host: dest.host } : {},
-      ...dest.reaches !== void 0 ? { reaches: dest.reaches } : {},
-      parts,
-      hashes,
-      keyPrints,
-      ...dest.files ? { files: new Set(dest.files) } : {}
-    });
-  }
-  return result;
-}
-async function configuredPushUrl(alias, git, local) {
-  let name = alias;
-  if (!name) {
-    const branch = await git("symbolic-ref", "--quiet", "--short", "HEAD");
-    if (branch) name = await git("config", "--get", `branch.${branch}.pushRemote`);
-    name ??= await git("config", "--get", "remote.pushDefault");
-    if (!name && branch) name = await git("config", "--get", `branch.${branch}.remote`);
-    if (!name) {
-      const remotes = await git("remote");
-      name = remotes && !remotes.includes("\n") ? remotes : "origin";
-    }
-  }
-  if (name === ".") return ".";
-  const url = await git("remote", "get-url", "--push", "--", name);
-  if (url || !alias) return url;
-  return await local(alias) ? "." : void 0;
-}
 
 // ../kite/hooks/view.ts
 function memoryKey(item) {
@@ -9363,26 +9244,23 @@ function memoryKey(item) {
   const server = isRecord4 && item.source !== "keys" && item.source !== "screen" ? item.connector : void 0;
   return JSON.stringify([item.source, server, item.ref]);
 }
+function classWord(name) {
+  return Object.hasOwn(DEFAULT_POLICY.classes, name) ? name.charAt(0).toUpperCase() + name.slice(1) : name;
+}
 var REASON_WORDS = /* @__PURE__ */ new Map([
   ["key", "Key"],
-  ["health", "Health"],
-  ["salary", "Salary"],
-  ["identity", "Identity"],
   ["colleague_private", "Personal"],
-  ["money", "Money"],
-  ["legal", "Legal"],
-  ["family", "Family"],
-  ["personal", "Personal"],
   ["others_words", "Their words"],
   ["about_you", "About you"],
   ["mail_full", "Mail"]
 ]);
-function reasonWord({ reason, signals }) {
+function reasonWord({ reason, signals, source }) {
   if (reason === void 0) return void 0;
+  if (source === "shared") return classWord(reason);
   if (reason === "colleague_private") {
     reason = ["family", "health", "personal"].find((name) => signals?.includes(name)) ?? reason;
   }
-  return REASON_WORDS.get(reason) ?? reason;
+  return REASON_WORDS.get(reason) ?? classWord(reason);
 }
 
 // src/adapter.ts
@@ -9437,7 +9315,6 @@ async function takeOf(call, judgement, ctx, meta, rules) {
     for (const member of [item, ...item.members ?? []]) {
       member.at = meta.at;
       if (meta.agentId !== void 0) member.agentId = meta.agentId;
-      if (meta.transcriptPath !== void 0) member.transcriptPath = meta.transcriptPath;
     }
   }
   const lane = meta.lane ?? "live";
@@ -9447,12 +9324,6 @@ async function takeOf(call, judgement, ctx, meta, rules) {
   if (payloads.length) {
     take.started = { at: meta.at, order: meta.startOrder, lane };
     take.payloads = payloads;
-  }
-  const source = sourceOfCall(call, judgement, itemCtx, rules);
-  if (source !== void 0) {
-    take.source = source;
-    const split2 = splitMcp(call.tool);
-    if (split2 !== void 0) take.connector = split2.server;
   }
   return take;
 }
@@ -9514,7 +9385,7 @@ function shellFailed(response) {
   const header = output.slice(0, -refusal.length);
   return !header || /^(?:Chunk ID: [^\r\n]+\r?\n)?Wall time: \d+(?:\.\d+)? seconds\r?\nProcess exited with code [1-9]\d*\r?\n(?:Original token count: \d+\r?\n)?Output:\r?\n$/.test(header);
 }
-function normalizeCall(toolName, toolInput, toolResponse, id, failed = false) {
+function normalizeCall(toolName, toolInput, toolResponse, id) {
   let name = toolName.replace(/^functions\./, "");
   let input = fields(toolInput);
   if (name === "exec_command" || name === "shell_command" || name === "Bash") {
@@ -9535,7 +9406,7 @@ function normalizeCall(toolName, toolInput, toolResponse, id, failed = false) {
   if (id) call.id = id;
   const result = responseText(toolResponse);
   if (result !== void 0) call.resultText = result;
-  if (failed || name === "Bash" && shellFailed(toolResponse) || typeof toolResponse === "object" && fields(toolResponse).isError === true) call.isError = true;
+  if (name === "Bash" && shellFailed(toolResponse) || typeof toolResponse === "object" && fields(toolResponse).isError === true) call.isError = true;
   return call;
 }
 function hookCall(event) {
@@ -9573,24 +9444,15 @@ async function assessCall(call, ctx, at, rules = RULES) {
 
 // src/policy.ts
 import { lstat, readFile, stat } from "node:fs/promises";
-import { isAbsolute, join as join2 } from "node:path";
-function kiteHome(env, home) {
-  const value = env.KITE_HOME;
-  const own = value === "~" ? home : value?.startsWith("~/") ? join2(home, value.slice(2)) : value;
-  if (!own) return join2(home, ".local", "share", "kite");
-  return isAbsolute(own) ? own : void 0;
-}
+import { dirname, join as join2 } from "node:path";
 function policyPath(env, home) {
-  const folder = kiteHome(env, home);
+  const folder = kiteHomeFrom(env.KITE_HOME, home);
   return folder === void 0 ? void 0 : join2(folder, "policy.json");
-}
-function legacyRulesPath(home) {
-  return join2(home, ".local", "share", "kite", "console", "rules.json");
 }
 async function fromFile(path, read) {
   if (path === void 0) return null;
   try {
-    return await read(path);
+    return (await stat(path)).isFile() ? await read(path) : null;
   } catch (error) {
     if (error.code === "ENOENT") {
       const missing = await lstat(path).then(() => false, (error2) => error2.code === "ENOENT");
@@ -9599,18 +9461,13 @@ async function fromFile(path, read) {
     return null;
   }
 }
-var cached;
-async function readPolicy(path, legacyPath) {
-  const stamp = (file) => stat(file).then((info) => info.isFile() ? `${info.mtimeMs}:${info.ctimeMs}:${info.size}` : null);
-  const [current, legacyStamp] = await Promise.all([fromFile(path, stamp), fromFile(legacyPath, stamp)]);
-  const key = JSON.stringify({ path, current, legacyPath, legacyStamp });
-  if (cached?.key === key) return cached.result;
-  const legacy = typeof legacyStamp === "string" ? await fromFile(legacyPath, async (file) => JSON.parse(await readFile(file, "utf8"))) : void 0;
-  const bytes = typeof current === "string" ? await fromFile(path, (file) => readFile(file)) : current;
+async function readPolicy(path) {
+  const [bytes, legacy] = await Promise.all([
+    fromFile(path, (file) => readFile(file)),
+    fromFile(path && join2(dirname(path), "rules.json"), async (file) => JSON.parse(await readFile(file, "utf8")))
+  ]);
   const { policy, errors } = loadPolicyBytes(DEFAULT_POLICY, legacy, bytes);
-  const result = { policy, errors: path === void 0 ? ["$KITE_HOME"] : errors, rules: policy === RULES.policy ? RULES : { ...RULES, policy } };
-  cached = bytes === null && path !== void 0 ? void 0 : { key, result };
-  return result;
+  return { policy, errors: path === void 0 ? ["$KITE_HOME"] : errors, rules: policy === RULES.policy ? RULES : { ...RULES, policy } };
 }
 
 // src/provider.ts
@@ -10340,9 +10197,9 @@ function endpoint(base) {
     return "Model provider";
   }
 }
-function providerName(config = {}, providerId, ossBase) {
+function providerName(config = {}, ossBase) {
   const profile = record(record(config.profiles)[String(config.profile ?? "")]);
-  const id = providerId || profile.model_provider || config.model_provider || "openai";
+  const id = profile.model_provider || config.model_provider || "openai";
   const provider = record(record(config.model_providers)[String(id)]);
   const override = endpoint(provider.base_url);
   if (override) return override;
@@ -10355,12 +10212,12 @@ function providerName(config = {}, providerId, ossBase) {
   if (Object.hasOwn(record(config.model_providers), String(id))) return "OpenAI";
   return "Model provider";
 }
-async function readProvider(codexHome, providerId) {
+async function readProvider(codexHome) {
   try {
     const config = parse(await readFile2(join3(codexHome, "config.toml"), "utf8"));
-    return providerName(config, providerId, process.env.CODEX_OSS_BASE_URL);
+    return providerName(config, process.env.CODEX_OSS_BASE_URL);
   } catch (error) {
-    if (error.code === "ENOENT" || providerId) return providerName({}, providerId, process.env.CODEX_OSS_BASE_URL);
+    if (error.code === "ENOENT") return providerName();
     return "Model provider";
   }
 }
@@ -10368,7 +10225,7 @@ async function readProvider(codexHome, providerId) {
 // src/retention.ts
 import { createHash } from "node:crypto";
 import { lstatSync, readdirSync, realpathSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
-import { dirname, isAbsolute as isAbsolute2, join as join4, sep } from "node:path";
+import { dirname as dirname2, isAbsolute, join as join4, sep } from "node:path";
 var DAY_MS = 864e5;
 var RETENTION_MS = 60 * DAY_MS;
 var threadName = /^thread-[a-f0-9]{64}$/;
@@ -10456,10 +10313,10 @@ function expireStarts(root, rootId, names3, now) {
   }
 }
 function pruneThreads(base, current, pluginRoot, now = Date.now()) {
-  if (!base || !isAbsolute2(base) || typeof current !== "string" || !current) return;
+  if (!base || !isAbsolute(base) || typeof current !== "string" || !current) return;
   try {
     const root = realpathSync.native(base);
-    if (root === dirname(root)) return;
+    if (root === dirname2(root)) return;
     if (pluginRoot) {
       const plugin = realpathSync.native(pluginRoot);
       if (root === plugin || root.startsWith(plugin + sep)) return;
@@ -10503,8 +10360,36 @@ async function saltOf(dir) {
 function word(salt, text2, print = digest(salt, "title", text2)) {
   return { prefix: digest(salt, "prefix", text2.slice(0, 8)), length: text2.length, print };
 }
-function oneLine2(text2) {
-  return maskSecrets(text2).replace(/[\u0000-\u001f\u007f\u0085\u2028\u2029]/g, " ").replace(/\s+/g, " ").trim().slice(0, 160);
+var NOTICE_LIMIT = 256;
+function memoryNotice(items) {
+  const notes = sharedNotes(items);
+  const read = notes.filter((note) => !isHeldNote(note));
+  const held = notes.filter(isHeldNote);
+  const classes2 = /* @__PURE__ */ new Map();
+  for (const note of held) {
+    for (const name of note.classes ?? []) classes2.set(name, (classes2.get(name) ?? 0) + 1);
+  }
+  read.sort((a, b) => Number(b.level === "high") - Number(a.level === "high"));
+  const titles = read.slice(0, 3).map((item) => {
+    const reason = item.level === "high" && reasonWord(item);
+    return oneLine((reason ? reason + ": " : "") + (item.title || item.kind), 28);
+  });
+  if (read.length > titles.length) titles.push("+" + (read.length - titles.length) + " more");
+  const list2 = (parts) => parts.length ? " (" + parts.join(", ") + ")" : "";
+  const totals = `KITE: ${read.length} note${read.length === 1 ? "" : "s"} read${list2(titles)}. ${held.length} held`;
+  const labels = [];
+  let notice = totals + ".";
+  for (const [name, count] of classes2) {
+    labels.push(count + " " + classWord(name));
+    const full = totals + list2(labels) + ".";
+    if (full.length > NOTICE_LIMIT) break;
+    const left = classes2.size - labels.length;
+    if (!left) return full;
+    const more = "+" + left + " more class" + (left === 1 ? "" : "es");
+    const shortened = totals + list2([...labels, more]) + ".";
+    if (shortened.length <= NOTICE_LIMIT) notice = shortened;
+  }
+  return notice;
 }
 function evidenceRow(item, owner, salt, hashes, prints) {
   const title = carryTitle(item);
@@ -10609,7 +10494,6 @@ async function previousRows(dir, start, own) {
       const take = JSON.parse(await readFile3(join5(dir, file), "utf8"));
       if (take.at <= start && Array.isArray(take.rows)) rows.push(...take.rows);
     } catch {
-      await countFailure(dir, "observe", file.slice("take-".length));
     }
   }
   return rows;
@@ -10623,12 +10507,6 @@ async function marker(dir, name) {
     return false;
   }
 }
-async function countFailure(dir, stage, id = randomBytes(16).toString("hex")) {
-  try {
-    await marker(dir, "error-" + stage + "-" + id);
-  } catch {
-  }
-}
 async function keepActive(dir, at) {
   const path = join5(dir, "active");
   const info = await lstat2(path).catch(() => void 0);
@@ -10636,7 +10514,7 @@ async function keepActive(dir, at) {
   else if (info.isFile() && at - info.mtimeMs >= ACTIVE_EVERY_MS) await utimes(path, at / 1e3, at / 1e3);
 }
 async function dataDirectory(base, pluginRoot, session) {
-  if (!isAbsolute3(base)) return void 0;
+  if (!isAbsolute2(base)) return void 0;
   const root = await realpath(pluginRoot).catch(() => resolve(pluginRoot));
   const existing = async (dir2) => {
     try {
@@ -10660,61 +10538,68 @@ async function dataDirectory(base, pluginRoot, session) {
   return (await lstat2(dir)).isDirectory() ? dir : void 0;
 }
 async function observe(event, env) {
-  if (!env.pluginData || typeof event.session_id !== "string" || !event.session_id) return;
+  if (typeof event.session_id !== "string" || !event.session_id) return;
   const label = event.hook_event_name;
   if (!HOOK_EVENTS.includes(String(label))) return;
   const at = Date.now();
-  const dir = await dataDirectory(env.pluginData, env.pluginRoot, event.session_id);
-  if (!dir) return;
+  const dir = env.pluginData ? await dataDirectory(env.pluginData, env.pluginRoot, event.session_id).catch(() => void 0) : void 0;
   if (label !== "PreToolUse" && label !== "PostToolUse") {
-    await keepActive(dir, at).catch(() => countFailure(dir, "observe"));
+    if (dir) await keepActive(dir, at);
     return;
   }
-  let callId;
+  const call = hookCall(event);
+  if (!call?.id || typeof event.cwd !== "string") return;
+  const ctx = { cwd: event.cwd, home: env.home, repoOf: () => void 0 };
+  const memory = label === "PostToolUse" && sharedMemoryOp(call.tool);
+  const failure = memory && call.isError ? "KITE: Call failed. No notes returned." : void 0;
+  if (!dir && !memory) return;
+  const rules = label === "PostToolUse" && !call.isError ? (await readPolicy(env.policyFile)).rules : RULES;
+  const withoutStorage = async () => {
+    if (!memory || failure) return failure;
+    const take = await assessCall(call, { ...ctx, salt: randomBytes(32).toString("hex") }, at, rules);
+    return memoryNotice(take.items);
+  };
+  if (!dir) return withoutStorage();
   try {
-    const call = hookCall(event);
-    if (!call?.id || typeof event.cwd !== "string") return;
     const salt = await saltOf(dir);
-    callId = digest(salt, "call", call.id);
+    const callId = digest(salt, "call", call.id);
     const startFile = join5(dir, "start-" + callId);
     if (label === "PreToolUse") {
       await publish(startFile, String(at));
       return;
     }
-    const start = Number(await readFile3(startFile, "utf8").catch(async (error) => {
-      if (error.code !== "ENOENT") await countFailure(dir, "start", callId);
-      return String(at);
-    }));
+    const start = Number(await readFile3(startFile, "utf8").catch(() => at));
     await unlink(startFile).catch(() => {
     });
-    if (call.isError) return;
-    const ctx = { cwd: event.cwd, home: env.home, salt, repoOf: () => void 0 };
-    return await observeResult(dir, callId, call, ctx, at, start, env);
+    if (call.isError) return failure && await marker(dir, "judged-" + callId) ? failure : void 0;
+    return await observeResult(dir, callId, call, { ...ctx, salt }, at, start, env, rules);
   } catch {
-    await countFailure(dir, label === "PreToolUse" ? "start" : "observe", callId);
+    return withoutStorage();
   }
 }
-async function observeResult(dir, callId, call, ctx, at, start, env) {
+async function observeResult(dir, callId, call, ctx, at, start, env, rules) {
   const { salt } = ctx;
-  const [provider, { policy, rules }] = await Promise.all([readProvider(env.codexHome), readPolicy(env.policyFile, legacyRulesPath(env.home))]);
+  const provider = await readProvider(env.codexHome);
   const take = await indexCall(dir, callId, call, ctx, at, rules);
-  const reads = [];
-  if (!take.items.some((item) => item.level === "high") && !take.payloads?.length) return;
+  const memory = sharedMemoryOp(call.tool);
+  if (!memory && !take.items.some((item) => item.level === "high") && !take.payloads?.length) return;
   if (!await marker(dir, "judged-" + callId)) return;
+  if (memory) return memoryNotice(take.items);
+  const reads = [];
   for (const item of take.items) {
     if (item.level !== "high" || !await marker(dir, "read-" + digest(salt, "memory", memoryKey(item)))) continue;
     const reason = reasonWord(item);
-    reads.push(oneLine2(item.title || item.kind) + " read" + (reason ? " (" + reason + ")" : ""));
+    reads.push(oneLine(item.title || item.kind) + " read" + (reason ? " (" + reason + ")" : ""));
   }
   const sends = [];
   if (take.payloads?.length) {
     await waitForEarlierReads(dir, start);
     const earlier = await previousRows(dir, start, "take-" + callId);
     for (const payload of take.payloads) {
-      const place = placeOf2(payload);
+      const place = placeOf(payload);
       for (const [id, { name, level }] of await matches(earlier, payload, salt)) {
-        if (!raisesSendAlert(level, payload, provider, policy)) continue;
-        if (await marker(dir, "sent-" + digest(salt, "sent", id + "\n" + place))) sends.push(oneLine2(name) + " sent to " + oneLine2(place));
+        if (!raisesSendAlert(level, payload, provider, rules.policy)) continue;
+        if (await marker(dir, "sent-" + digest(salt, "sent", id + "\n" + place))) sends.push(oneLine(name) + " sent to " + oneLine(place));
       }
     }
   }
@@ -10732,10 +10617,8 @@ function runtimeEnv() {
   };
 }
 
-// src/limits.ts
-var MAX_RECORD_BYTES = 16 * 1024 * 1024;
-
 // src/hook.ts
+var MAX_RECORD_BYTES = 16 * 1024 * 1024;
 process.stdout.on("error", () => {
 });
 try {

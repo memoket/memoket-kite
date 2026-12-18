@@ -204,7 +204,7 @@ def test_a_malformed_imported_call_is_omitted_even_if_its_first_line_looks_real(
     assert packet["tools"] == [] and packet["text"] == ""
 
 
-def test_the_source_masks_pane_labels_and_already_shortened_key_fragments(tmp_path):
+def test_the_source_masks_item_labels_and_already_shortened_key_fragments(tmp_path):
     from memoket_kite.handoff.conversation import read_transcript
 
     value = generated_key("generic", "fictional-calendar")
@@ -272,7 +272,7 @@ def test_native_and_noncanonical_items_cannot_create_calls_in_an_imported_turn(
     assert result["tools"] == [] and result["text"] == ""
 
 
-def test_a_recognized_term_in_a_card_label_cannot_reveal_a_masked_value(tmp_path):
+def test_a_recognized_term_in_a_item_label_cannot_reveal_a_masked_value(tmp_path):
     from memoket_kite.handoff.conversation import read_transcript
 
     value = "dent" + "ist"
@@ -342,7 +342,7 @@ def test_a_dropped_result_masks_every_copy_in_the_prepared_packet(
     assert value not in str(packet)
 
 
-def test_a_nested_claude_tool_result_masks_the_title_and_card_labels(tmp_path):
+def test_a_nested_claude_tool_result_masks_the_title_and_item_labels(tmp_path):
     from memoket_kite.handoff.conversation import read_transcript
 
     value = generated_key("generic", "fictional-result-metadata")

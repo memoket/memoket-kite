@@ -12,7 +12,7 @@ from memoket_kite.governance import Policy
 from memoket_kite.governance.recognize import conversation_words
 from memoket_kite.governance.secrets import assigned_values, find_secrets
 
-MASK = "•" * 8  # the Console's mask
+MASK = "•" * 8
 LABEL_LIMIT = 40
 
 

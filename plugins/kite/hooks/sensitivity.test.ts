@@ -6,9 +6,9 @@ import { loadPolicy } from './policy'
 import { DEFAULT_POLICY } from './policy-data'
 import { RULES } from './rules'
 import type { Rules } from './rules'
-import { contentSignals, judgeItem, labelSignals, matchedTerms, reasonSignals, recognize } from './sensitivity'
+import { contentSignals, judgeItem, labelSignals, recognize } from './sensitivity'
 import type { RecognitionMode } from './sensitivity'
-import { chipMarksOf, reasonWord } from './view'
+import { reasonWord } from './view'
 import { BIP39_ENGLISH } from './value-data'
 import { cardNumbers, ibans, luhn, residentIds, testCardNumbers } from './values'
 
@@ -59,24 +59,10 @@ const ITEMS: [Judged, ReturnType<typeof judgeItem>][] = [
   [{ source: 'calendar', kind: 'event', title: 'Sync', depth: 'subject', who: ['Dr Chen'] }, { level: 'high', reason: 'health' }],
   [{ source: 'calendar', kind: 'event', title: 'Sync', depth: 'subject', who: ['Ada Example'] }, { level: 'ordinary' }],
   [{ source: 'files', kind: 'doc', title: 'scan.pdf', depth: 'name', where: 'Documents/taxes' }, { level: 'private', reason: 'money' }],
-  [{ source: 'files', kind: 'doc', title: 'CLAUDE.md', depth: 'full', origin: { label: 'your instructions' } }, { level: 'private' }],
+  [{ source: 'files', kind: 'doc', title: 'CLAUDE.md', depth: 'full', isInstruction: true }, { level: 'private' }],
   [{ source: 'files', kind: 'doc', title: 'Dentist', depth: 'name', isStack: true }, { level: 'ordinary' }],
   [{ source: 'docs', kind: 'doc', title: 'Roadmap', depth: 'full', signals: ['salary'] }, { level: 'ordinary' }],
   [{ source: 'calendar', kind: 'event', title: 'Roadmap', depth: 'full', signals: ['salary'] }, { level: 'high', reason: 'salary' }],
-]
-
-const TERMS: [string, string[], string[]][] = [
-  ['Saw Dr Chen and the DENTIST about the MRI', ['health'], ['Dr Chen', 'DENTIST', 'MRI']],
-  ['tax_return and Bank statement, bank holiday', ['money'], ['tax', 'Bank']],
-  ['护照和身份证都在', ['identity'], ['身份证', '护照']],
-  ['doctor clinic hospital therapy therapist dentist dental surgery', ['health'], ['doctor', 'clinic', 'hospital', 'therapy', 'therapist', 'dentist']],
-  ['Kids pickup with My Wife', ['family', 'personal'], ['Kids', 'My Wife']],
-  ['Nothing here', ['health'], []],
-]
-
-const REASONS: [Pick<MemoryItem, 'reason' | 'signals'>, string[]][] = [
-  [{ reason: 'health' }, ['health']], [{ reason: 'key' }, []], [{ reason: 'colleague_private', signals: ['money', 'personal', 'health'] }, ['personal', 'health']],
-  [{ reason: 'others_words' }, []], [{ reason: 'money' }, ['money']], [{}, []],
 ]
 
 test('the default profile keeps the original label and content thresholds', () => {
@@ -87,12 +73,6 @@ test('the default profile keeps the original label and content thresholds', () =
 
 test('the default profile keeps the original item levels and reason order', () => {
   for (const [item, judgement] of ITEMS) expect(judgeItem(item)).toEqual(judgement)
-})
-
-test('detail cards keep the original matched words and reason labels', () => {
-  for (const [text, groups, words] of TERMS) expect(matchedTerms(text, groups)).toEqual(words)
-  expect(matchedTerms(TERMS[3]![0], ['health'], RULES, 2)).toEqual(['doctor', 'clinic'])
-  for (const [item, groups] of REASONS) expect(reasonSignals(item)).toEqual(groups)
 })
 
 /** Key formats of the cases README: prefix, alphabet, length after the prefix. Prefixes split, so no line here looks like a key. */
@@ -181,14 +161,9 @@ test("a class of the person's own marks an item by its name: high when it alerts
   expect(judgeItem(event('Bluebird kickoff'))).toEqual({ level: 'ordinary' })
 })
 
-test("a class of the person's own shows its name in module memory, and a chip in $.state keeps a fixed word", () => {
+test("an alert uses the custom class name", () => {
   const item: MemoryItem = { id: 'c:0', toolUseId: 'c', source: 'calendar', kind: 'event', title: 'Bluebird kickoff', depth: 'subject', level: 'high', reason: 'bluebird' }
   expect(reasonWord(item)).toBe('bluebird')
-  expect(chipMarksOf([item]).reason).toBe('Custom')
-  expect(chipMarksOf([{ ...item, reason: 'health' }]).reason).toBe('Health')
-  expect(reasonSignals(item)).toEqual(['bluebird'])
-  const rules = withPolicy({ classes: { bluebird: { tier: 'ask', alert: true, words: ['bluebird'] } } })
-  expect(matchedTerms('The BLUEBIRD launch', ['bluebird'], rules)).toEqual(['BLUEBIRD'])
 })
 
 test('policy.json moves the default classes: an alert raises one, a tier lowers one, a removed word no longer counts', () => {
@@ -216,7 +191,6 @@ test("a talk-only class counts only in a 1:1's or a DM's own lines, where it mak
   expect(judgeItem(event('Rumour mill'), rules)).toEqual({ level: 'ordinary' })
   const dm: Judged = { source: 'chat', kind: 'chat', title: 'Bo', depth: 'excerpt', othersWords: true, people: 2, signals: ['gossip'] }
   expect(judgeItem(dm, rules)).toEqual({ level: 'high', reason: 'colleague_private' })
-  expect(reasonSignals({ reason: 'colleague_private', signals: ['gossip', 'money'] }, rules)).toEqual(['gossip'])
   // Made an ordinary class, the default personal one names its own reason.
   const loud = withPolicy({ classes: { personal: { talkOnly: false } } })
   expect(judgeItem(event('Two weeks notice'), loud)).toEqual({ level: 'private', reason: 'personal' })
@@ -230,7 +204,7 @@ test('secret is found by format, not words, and recognition reports it with no m
   expect(labelSignals(`the doctor said ${key}`)).toEqual(['health'])
 })
 
-test("the same assignment is screened differently in note and Console modes", async () => {
+test("the same assignment is screened differently in note and tool modes", async () => {
   const secret = (text: string, mode: RecognitionMode = 'note') => recognize(text, DEFAULT_POLICY, mode, false).classes.includes('secret')
   for (const text of ['Primary key: user_id', 'sort_key: created_at', 'cache_key=user:42', 'Second pass: tighten the parser.', 'dsn: replica', 'OPENAI_API_KEY=your-api-key', '{"apiKey": "process.env.OPENAI_API_KEY"}', 'token: "env.GITHUB_TOKEN"']) {
     expect([secret(text), secret(text, 'content'), secret(text, 'label')]).toEqual([false, true, true])
