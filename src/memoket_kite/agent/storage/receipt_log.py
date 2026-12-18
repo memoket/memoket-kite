@@ -15,6 +15,7 @@ from collections.abc import Iterator, Sequence
 from contextlib import AbstractContextManager, contextmanager, nullcontext, suppress
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass
+from operator import itemgetter
 from pathlib import Path
 
 from memoket_kite import _platform
@@ -494,7 +495,7 @@ def merge(path: Path, logs: Sequence[bytes], *, unchanged_at: str | None = None)
                         merged.append((record["at"], line))
             if not merged:
                 return Merged(0, skipped, since)
-            merged.sort(key=_moment)
+            merged.sort(key=itemgetter(0))
             if floor and merged[0][0] < floor:
                 for index in reversed(range(len(merged))):
                     at, line = merged[index]
@@ -521,10 +522,6 @@ def _identity(line: bytes) -> bytes:
         record.pop("coverage", None)
         return encode_record(record)
     return line
-
-
-def _moment(entry: tuple[str, bytes]) -> str:
-    return entry[0]
 
 
 def _time_of(line: bytes) -> str:

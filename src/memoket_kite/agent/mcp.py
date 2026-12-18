@@ -319,6 +319,11 @@ def create_server(memory: AgentMemory, *, read_only: bool = False) -> "MCPServer
         limit: int = Field(default=DEFAULT_LIMIT, ge=1, le=MAX_LIMIT)
         all_projects: bool = False
 
+    async def read(ctx: Context, op: str, method: Callable, *args, **kwargs) -> str:
+        session = session_for(ctx)
+        once = session.once if session else None
+        return as_json(await run(method, *args, read_op=op, once=once, **kwargs))
+
     async def query(ctx: Context, plan: Plan) -> str:
         """Run a plan you write over notes.
 
@@ -330,16 +335,8 @@ def create_server(memory: AgentMemory, *, read_only: bool = False) -> "MCPServer
         Unknown codes within the field limits match nothing. For kind, use only
         decision, todo, preference, fact or lesson. Use all_projects only on the person's request.
         """
-        session = session_for(ctx)
-        return as_json(
-            await run(
-                memory.query,
-                plan.model_dump(exclude_unset=True),
-                read_op="query",
-                crossing=plan.all_projects,
-                once=session.once if session else None,
-            )
-        )
+        inputs = plan.model_dump(exclude_unset=True)
+        return await read(ctx, "query", memory.query, inputs, crossing=plan.all_projects)
 
     async def overview(ctx: Context) -> str:
         """Show project notes, totals and policy status.
@@ -351,10 +348,7 @@ def create_server(memory: AgentMemory, *, read_only: bool = False) -> "MCPServer
         Review lists old todos, near-duplicates and unused notes. Ask the user before
         forgetting them. Expired notes are counted separately.
         """
-        session = session_for(ctx)
-        return as_json(
-            await run(memory.overview, read_op="overview", once=session.once if session else None)
-        )
+        return await read(ctx, "overview", memory.overview)
 
     async def recall(
         ctx: Context,
@@ -370,17 +364,14 @@ def create_server(memory: AgentMemory, *, read_only: bool = False) -> "MCPServer
         Each project note includes its project name.
         Only cards marked requestable: true are eligible for request_access.
         """
-        session = session_for(ctx)
-        return as_json(
-            await run(
-                memory.recall,
-                query,
-                read_op="recall",
-                crossing=all_projects,
-                all_projects=all_projects,
-                limit=limit,
-                once=session.once if session else None,
-            )
+        return await read(
+            ctx,
+            "recall",
+            memory.recall,
+            query,
+            crossing=all_projects,
+            all_projects=all_projects,
+            limit=limit,
         )
 
     async def history(
@@ -393,16 +384,13 @@ def create_server(memory: AgentMemory, *, read_only: bool = False) -> "MCPServer
         Use all_projects only when the person asks about another project.
         Only cards marked requestable: true are eligible for request_access.
         """
-        session = session_for(ctx)
-        return as_json(
-            await run(
-                memory.history,
-                note_id,
-                read_op="history",
-                crossing=all_projects,
-                all_projects=all_projects,
-                once=session.once if session else None,
-            )
+        return await read(
+            ctx,
+            "history",
+            memory.history,
+            note_id,
+            crossing=all_projects,
+            all_projects=all_projects,
         )
 
     async def reserve_access(

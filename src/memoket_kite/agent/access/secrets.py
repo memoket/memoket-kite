@@ -15,6 +15,9 @@ from memoket_kite.agent.storage.receipts import Receipt
 from memoket_kite.agent.storage.store import MemoryFile
 from memoket_kite.governance import Policy
 
+Account = writes.RecordReceipt
+commit_batch = writes.commit_batch
+
 
 def add(
     file: MemoryFile,

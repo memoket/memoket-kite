@@ -12,7 +12,12 @@ from memoket_kite import StorageError
 from memoket_kite._durable import sidecar_folder
 from memoket_kite.agent import Caller, NoteError, NoteInput, commands
 from memoket_kite.agent.mcp import create_server
-from memoket_kite.agent.storage.private import PrivateSentence, read_private, write_private
+from memoket_kite.agent.storage.private import (
+    PrivateSentence,
+    read_private,
+    transaction,
+    write_private,
+)
 from tests.fake_windows import LOOSE, assert_private, windows_environment
 
 from .helpers import anyio_backend as anyio_backend
@@ -149,6 +154,12 @@ def test_damaged_private_store_stops_reads_and_writes(book, terminal, damage):
     assert "private detail" not in error
     with pytest.raises(StorageError, match="Could not save private entries"):
         write_private(book, [FAMILY])
+    with pytest.raises(StorageError) as failure:
+        with transaction(book):
+            pytest.fail("opened a damaged private store")
+    assert str(failure.value) == (
+        "Could not save private entries. KITE did not call the model provider."
+    )
     if damage == "orphan":
         assert not path.exists()
 

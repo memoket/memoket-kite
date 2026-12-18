@@ -132,7 +132,7 @@ class MemorySidecar:
                 return None
         row = db.execute(f"SELECT value FROM main.meta WHERE key='{MIGRATION_BACKUP}'").fetchone()
         name = row[0] if row else None
-        if not isinstance(name, str) or not _BACKUP_NAME.fullmatch(name) or name in (".", ".."):
+        if not isinstance(name, str) or not _BACKUP_NAME.fullmatch(name):
             return None
         # Windows treats colons as stream separators and strips trailing dots and spaces.
         if not _platform.valid_name(name):
@@ -209,6 +209,10 @@ class MemorySidecar:
             if salt_problem(root, value, candidate) is None:
                 return None if candidate == candidates[0] else candidate
         return None
+
+    def check_pending_import(self) -> None:
+        if (pending := self.pending_import()) is not None:
+            raise StorageError(self.pending_message(pending))
 
     def pending_import(self) -> dict[str, object] | None:
         """Refuse writes if an interrupted import cannot be recovered safely."""

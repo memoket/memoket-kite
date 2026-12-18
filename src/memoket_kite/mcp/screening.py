@@ -85,7 +85,7 @@ def _values(text: str) -> Iterator[_Span]:
     yield from merge(
         note_secret_spans(text),
         ((a, b, "card") for a, b in values.published_card_spans(view)),
-        ((a, b, "iban") for a, b in values._iban_spans(view)),
+        ((a, b, "iban") for a, b in values.iban_spans(view)),
         ((a, a + 9, "routing") for a in values.routing_numbers(view)),
         (
             (hit.start(), hit.end(), "resident")

@@ -421,7 +421,7 @@ class RecordReceipt(Protocol):
 
 
 def commit_batch(
-    record: RecordReceipt,
+    account: RecordReceipt,
     edit: Edit,
     receipt: Receipt,
     at: str,
@@ -437,7 +437,7 @@ def commit_batch(
     else:
         changed = edit.commit()
     try:
-        record(receipt, at, changed=changed)
+        account(receipt, at, changed=changed)
     except StorageError as error:
         if not changed:
             raise

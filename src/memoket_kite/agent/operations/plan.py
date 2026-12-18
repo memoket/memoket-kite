@@ -18,10 +18,10 @@ from memoket_kite.agent.notes import (
     Deadline,
     NoteError,
 )
-from memoket_kite.agent.operations import recall
+from memoket_kite.agent.operations import periods, recall
 from memoket_kite.agent.storage.notes.records import MAX_TOPIC, is_attached_id
 from memoket_kite.agent.storage.receipts import Receipt
-from memoket_kite.core.algebra import _time_ok, tokenize
+from memoket_kite.core.algebra import tokenize
 from memoket_kite.core.safe_regex import (
     MAX_PATTERN_LENGTH,
     MAX_PLAN_PATTERN_CHARACTERS,
@@ -31,7 +31,6 @@ from memoket_kite.core.safe_regex import (
     plan_pattern_characters,
 )
 from memoket_kite.governance._jstext import utf16_length
-from memoket_kite.research import InvalidQueryError, TimeRange
 
 if TYPE_CHECKING:
     from memoket_kite.agent.attached_rows import AttachedMetadata
@@ -65,7 +64,7 @@ class Plan:
     limit: int
     all_projects: bool
     filters: dict[str, frozenset[str]]
-    period: TimeRange | None
+    period: periods.TimeRange | None
     patterns: tuple[Matcher, ...]
     words: str
 
@@ -77,15 +76,6 @@ def _pattern(name: str, value: str) -> Matcher:
         raise NoteError(f"plan.where.{name} is unsafe: {error.msg}") from None
     except re.error:
         raise NoteError(f"plan.where.{name} is not a valid pattern") from None
-
-
-def _period(values: list[str]) -> TimeRange:
-    if not values or not all(value and value.isascii() for value in values):
-        raise NoteError("plan.where.time needs one period or two endpoints")
-    try:
-        return TimeRange(values[0], values[-1])
-    except InvalidQueryError:
-        raise NoteError("plan.where.time needs ordered YYYY, YYYY-MM or YYYY-MM-DD dates") from None
 
 
 def _filters(where: dict[str, Any]) -> dict[str, frozenset[str]]:
@@ -130,7 +120,7 @@ def validate(plan: object) -> Plan:
     if not isinstance(where, dict) or where.keys() - LIST_LIMITS.keys() - {"words", "grep"}:
         raise NoteError("plan.where must be an object with known fields")
     filters = _filters(where)
-    period = _period(where["time"]) if "time" in where else None
+    period = periods.parse(where["time"]) if "time" in where else None
     words = where.get("words", "")
     if not isinstance(words, str) or len(words) > MAX_QUERY or utf16_length(words) > MAX_QUERY:
         raise NoteError(f"plan.where.words needs text of at most {MAX_QUERY} UTF-16 units")
@@ -180,7 +170,7 @@ def _matches(
 ) -> bool:
     if plan.period:
         when = record.event_time if record and record.event_time else row["at"][:10]
-        if not _time_ok(when, plan.period.start, plan.period.end):
+        if not periods.contains(plan.period, when):
             return False
     for name, wanted in plan.filters.items():
         if wanted.isdisjoint(_values(name, row, labels, record)):

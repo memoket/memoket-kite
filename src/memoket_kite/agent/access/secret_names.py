@@ -380,12 +380,6 @@ def list_secrets(home: Path, file: MemoryFile) -> list[tuple[SecretName, bool]]:
         file = open_file(file.path, home)
     ids = access_index.memory_ids(file.path)
     entries = for_memory(load(file), ids)
-    return check_placeholders(file, entries)
-
-
-def check_placeholders(
-    file: MemoryFile, entries: Sequence[SecretName]
-) -> list[tuple[SecretName, bool]]:
     notes = {note.id: note for note in file.snapshot().notes}
     return [(entry, entry.note in notes and entry.matches(notes[entry.note])) for entry in entries]
 

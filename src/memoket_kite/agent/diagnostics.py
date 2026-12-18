@@ -1,4 +1,4 @@
-"""Repair and import diagnostics, with commands quoted for the local shell."""
+"""Memory diagnostics, with commands quoted for the local shell."""
 
 from __future__ import annotations
 
@@ -9,6 +9,8 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from memoket_kite import _platform
+
+PRIVATE_STORE_UNAVAILABLE = "Could not save private entries. KITE did not call the model provider."
 
 # PowerShell reads these four characters as single quotes too.
 _POWERSHELL_QUOTES = "'\u2018\u2019\u201a\u201b"
