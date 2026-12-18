@@ -199,7 +199,7 @@ def test_policy_check_explains_quote_access_for_legacy_overrides(kite, write_pol
     assert code == 0 and not err
     status, notice = out.splitlines()
     assert "extends kite-default@0.2" in status
-    assert "kite-default@0.1" in notice and "no longer inherits kite.read.others-words" in notice
+    assert "kite-default@0.1" in notice and "speaker: other" in notice
     assert "in full" in notice
 
     quote = "The gallery opens Sunday."

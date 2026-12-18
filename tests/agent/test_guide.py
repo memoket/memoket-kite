@@ -305,3 +305,8 @@ def test_query_guide_explains_merged_note_filters(open_as):
     assert "`by` matches the original writer" in section
     assert "`grep` and `grep_all` search the shared text and the original source" in section
     assert "`words` also searches all visible contributors" in section
+
+
+def test_guide_describes_current_setup_and_evaluation():
+    assert not re.search(r"earlier KITE|legacy server", GUIDE, re.I)
+    assert "[evaluation server](mcp.md#engine-evaluation)" in GUIDE

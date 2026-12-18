@@ -1,4 +1,4 @@
-"""Expose one KITE memory through MCP stdio, optionally read-only.
+"""Serve one XML memory over MCP stdio for engine evaluation.
 
 The SDK is imported only when constructing a server, so the base library and
 module imports remain usable without the optional ``mcp`` extra.
@@ -7,6 +7,7 @@ module imports remain usable without the optional ``mcp`` extra.
 import argparse
 import os
 import re
+import sys
 import xml.etree.ElementTree as ET
 from collections.abc import Callable
 from concurrent.futures import Future
@@ -79,7 +80,7 @@ def _check_attachment(path: Path, *, diagnostic: bool) -> None:
         ) from exc
     if name is None:
         return
-    guidance = "Agents read it through kite mcp --agent NAME"
+    guidance = "Agents use it through kite mcp --agent NAME"
     if not diagnostic:
         raise ConfigurationError(f"This file is attached to agent memory. {guidance}.")
     target = "NAME" if name == "<unknown>" else name
@@ -129,7 +130,6 @@ def _validate_memory_path(memory_path: str | Path, *, read_only: bool = False) -
         if not os.access(path, access_mode):
             required = "readable" if read_only else "readable and writable"
             raise ConfigurationError(f"memory file must be {required}: {path}")
-        # Memory.remember() atomically replaces the XML in its parent directory.
         if not read_only and not os.access(path.parent, os.W_OK | os.X_OK):
             raise ConfigurationError(f"memory directory must be writable: {path.parent}")
         if is_governed(path):
@@ -364,7 +364,8 @@ def create_server(
 
         Roles may be speaker names. Date is YYYY-MM-DD. Omitted dates use KITE's
         current date. Returns the session ID and counts of screened values and
-        private sentences.
+        private entries. The private_sentences count includes retained titles
+        and speaker names.
         """
 
         def write() -> dict[str, object]:
@@ -460,7 +461,9 @@ def _model_name(value: str) -> str:
 
 def main(argv: Sequence[str] | None = None) -> None:
     """Check configuration or start the local stdio server."""
-    parser = argparse.ArgumentParser(description="Serve one local KITE XML memory over MCP stdio.")
+    parser = argparse.ArgumentParser(
+        description="Evaluate one local KITE XML memory over MCP stdio."
+    )
     parser.add_argument(
         "--memory", type=Path, required=True, help="Existing XML memory file (writable by default)"
     )
@@ -498,6 +501,12 @@ def main(argv: Sequence[str] | None = None) -> None:
         )
     except ConfigurationError as exc:
         parser.error(str(exc))
+    if sys.stdin is not None and not sys.stdin.isatty():
+        print(
+            "kite-mcp is for evaluation. Connect agents with kite mcp --agent NAME.",
+            file=sys.stderr,
+            flush=True,
+        )
     server.run(transport="stdio")
 
 

@@ -1,4 +1,4 @@
-"""Owner access and atomic storage of private sentences."""
+"""Owner access and atomic storage of private entries."""
 
 import os
 import sqlite3
@@ -38,6 +38,7 @@ def test_private_requires_both_terminals_and_lists_sentences(terminal, book):
         assert "dentist" not in error
     code, output, error = terminal(*command)
     assert code == 0, error
+    assert output.splitlines()[0].split() == ["SESSION", "LINE", "PLACEHOLDER", "ENTRY"]
     assert [" ".join(row.split()) for row in output.splitlines()[1:]] == [
         "first firstL1 [held: health] My dentist called.",
         r"next nextL2 [held: family] My son\x1b[2J visited.",
@@ -80,9 +81,9 @@ def test_private_store_has_an_owner_only_windows_acl(book, monkeypatch):
 def test_private_store_refuses_an_extra_link(book):
     write_private(book, [HEALTH])
     os.link(sidecar_folder(book) / "private.sqlite3", book.with_suffix(".copy"))
-    with pytest.raises(StorageError, match="private sentences"):
+    with pytest.raises(StorageError, match="private entries"):
         write_private(book, [FAMILY])
-    with pytest.raises(StorageError, match="private sentences"):
+    with pytest.raises(StorageError, match="private entries"):
         read_private(book)
 
 
@@ -104,7 +105,7 @@ def test_private_batch_rolls_back_without_exposing_errors(book):
             "CREATE TRIGGER fail BEFORE INSERT ON sentences WHEN NEW.session_id='next' "
             "BEGIN SELECT RAISE(ABORT, 'private detail'); END"
         )
-    with pytest.raises(StorageError, match="private sentences") as error:
+    with pytest.raises(StorageError, match="private entries") as error:
         write_private(book, [HEALTH, FAMILY])
     assert "private detail" not in str(error.value)
     assert read_private(book) == [HEALTH]
@@ -118,7 +119,7 @@ def test_private_lists_no_sentences_when_empty(terminal, book, missing):
         with closing(sqlite3.connect(folder / "private.sqlite3")) as db:
             db.execute("DELETE FROM sentences")
             db.commit()
-    assert terminal("memory", "private", str(book)) == (0, "no private sentences\n", "")
+    assert terminal("memory", "private", str(book)) == (0, "no private entries\n", "")
     if missing:
         assert not folder.exists()
 
@@ -144,9 +145,9 @@ def test_damaged_private_store_stops_reads_and_writes(book, terminal, damage):
         path.unlink()
         path.with_name(path.name + "-journal").write_bytes(bytes.fromhex("d9d505f920a163d7"))
     code, output, error = terminal("memory", "private", str(book))
-    assert code == 1 and not output and "Could not read private sentences" in error
+    assert code == 1 and not output and "Could not read private entries" in error
     assert "private detail" not in error
-    with pytest.raises(StorageError, match="Could not save private sentences"):
+    with pytest.raises(StorageError, match="Could not save private entries"):
         write_private(book, [FAMILY])
     if damage == "orphan":
         assert not path.exists()
@@ -159,7 +160,7 @@ def test_damaged_private_row_stops_listing_all_sentences(book, terminal, field):
         db.execute(f"UPDATE sentences SET {field} WHERE rowid=2")
         db.commit()
     code, output, error = terminal("memory", "private", str(book))
-    assert code == 1 and not output and "Could not read private sentences" in error
+    assert code == 1 and not output and "Could not read private entries" in error
     assert HEALTH.original not in error
 
 
@@ -217,7 +218,7 @@ def test_private_batch_refuses_silently_skipped_rows(book):
             "CREATE TRIGGER skip BEFORE INSERT ON sentences WHEN NEW.session_id='next' "
             "BEGIN SELECT RAISE(IGNORE); END"
         )
-    with pytest.raises(StorageError, match="private sentences"):
+    with pytest.raises(StorageError, match="private entries"):
         write_private(book, [HEALTH, FAMILY])
     assert read_private(book) == [HEALTH]
 
@@ -232,7 +233,7 @@ def test_failed_private_publication_leaves_no_rows(book, monkeypatch):
         raise OSError("directory flush failed")
 
     monkeypatch.setattr(private, "place", failed)
-    with pytest.raises(StorageError, match="private sentences"):
+    with pytest.raises(StorageError, match="private entries"):
         write_private(book, [HEALTH])
     assert not read_private(book)
 
@@ -258,7 +259,7 @@ def test_person_can_forget_private_sessions_and_block_agent_rewrites(
     assert all(HEALTH.original.encode() not in data for data in files.values())
     code, output, error = terminal(*command)
     assert code == 0, error
-    assert "forgot 1" in output
+    assert "forgot 1 private entry" in output
     assert read_private(book) == [FAMILY]
     assert HEALTH.original.encode() not in (sidecar_folder(book) / "private.sqlite3").read_bytes()
     events = read_receipts(owner)

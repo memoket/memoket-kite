@@ -1,8 +1,14 @@
 # Memory API
 
-Use `Memory` to extract, recall and answer from conversation XML. It returns
-`Fact` and `Answer` objects. For local notes shared with coding agents, use
-the [shared agent memory API](#shared-agent-memory).
+`Memory` is the Python library for developers using KITE in their own code.
+It extracts facts from conversations, searches XML and returns `Fact` and
+`Answer` objects. Direct calls bypass agent policy checks and the attachment
+registry. `Memory.remember` sends the supplied conversation to the configured
+provider without screening it.
+
+Connect agents through [`kite setup` and `kite mcp`](mcp.md). The local server
+identifies the agent and applies the same rules to note and conversation writes
+and to reads. Keep the Python library out of agent configurations.
 
 ```python
 from memoket_kite import Memory
@@ -131,15 +137,16 @@ Catch `KiteError` to handle any library error. To distinguish failures, catch
 
 ## Shared agent memory
 
-`memoket_kite.agent` is the model-free memory that the `kite` command and
-`kite mcp` serve to coding agents. It does not use `Memory` or a model
-provider. See [Shared agent memory](agent-memory.md) for what it stores and
-hands out.
+`memoket_kite.agent` implements the local memory used by the `kite` command
+and its MCP server. Note operations run locally without a model. The
+server's `remember_conversation` tool uses a provider to extract facts
+from screened conversations. See [Shared agent memory](agent-memory.md)
+for storage and access rules. This example uses the terminal user's identity.
 
 ```python
-from memoket_kite.agent import Caller, NoteInput, open_memory
+from memoket_kite.agent import PERSON, NoteInput, open_memory
 
-memory = open_memory(Caller.agent("my-agent"))
+memory = open_memory(PERSON)
 memory.remember([NoteInput("Releases are cut from main on Thursdays.", kind="decision")])
 memory.recall("release day")
 ```
@@ -157,7 +164,9 @@ Use `path` and `receipts_path` on the returned memory to find the database
 and receipt log. An existing `.xml` path selects the corresponding SQLite
 database and [migrates the XML](agent-memory.md#migration-from-xml).
 Grants and the index of secret names stay in local database tables.
-Exports include placeholders and receipts but omit both tables.
+Archives include placeholders and receipts but omit both tables. Salt and
+policy files are optional. JSONL contains full note text, including held
+notes, and `primary_id`, without read screening or receipts.
 
 - `Caller.agent(name)` uses an agent identity. `PERSON` uses the identity of the terminal user.
   For `PERSON`, the CLI sets `interactive=True` when both input and output
@@ -197,14 +206,16 @@ Exports include placeholders and receipts but omit both tables.
   `export_memory(target, memory=None, home=None)`, `export_notes(target, memory=None,
   home=None)` and `import_memory(source, memory=None, home=None, *, replace=False,
   accept_policy=False, warn=None)`. `warn`, when given, is called with the policy difference that
-  `accept_policy` accepts, before anything is installed. See
+  `accept_policy` accepts. This flag covers only a policy mismatch. Local write
+  checks still apply before installation. See
   [Back up and move](agent-memory.md#back-up-and-move).
 - `NoteError` reports invalid call arguments or a missing project for a project write.
-  `PolicyFileError` reports a policy that prevents recall, query, history or remember. Both derive from `KiteError`.
+  `PolicyFileError` reports a policy that prevents recall, query, history, `remember`
+  or a configured `remember_conversation` call. Both errors derive from `KiteError`.
 
 
-`Memory.load` refuses governed XML with `StorageError` because its
-notes must pass through the policy on every read. Read them with this API,
+`Memory.load` raises `StorageError` for governed XML. To apply the read
+policy to these notes, use the shared memory API,
 `kite recall` or the `kite_memory` MCP server. `Memory.governed` is therefore
 false for every loaded memory.
 
@@ -242,8 +253,10 @@ decision = policy.decide_read(note, Request("codex"))
   all projects. The returned `Decision` names the `action` and `rule`. A held note
   has action `summary`. Its `asked` flag is true if an `ask` rule produced that action.
   Pass the writer as `NoteFacts(..., by="codex")`. The `own` condition requires
-  origin `agent` and a writer matching the requester. The default shares an
-  agent's own notes in the same project and ignores `speaker`.
+  origin `agent` and a writer matching the requester. By default an agent can
+  read its own contribution in the same project regardless of `speaker`.
+  `AgentMemory` checks each contributor. A `never` rule blocks reads and new
+  writes without deleting stored notes.
 - `Policy.decide_read` evaluates rules alone. For an `ask`, `AgentMemory` checks
   [access grants](agent-memory.md#grant-access-to-sensitive-notes). One live
   grant for the agent and project must cover every class in `Decision.decided_by`,

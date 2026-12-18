@@ -312,6 +312,36 @@ async def test_remember_passes_public_text_unchanged_and_returns_counts(configur
     assert json.loads(result.content[0].text) == data
 
 
+async def test_remember_preserves_only_allowed_topic_branches(
+    memory_path, extraction_provider, kite_home
+):
+    kite_home.mkdir()
+    policy = {"classes": {"excluded": {"tier": "never", "words": ["violetsun"]}}}
+    (kite_home / "policy.json").write_text(json.dumps(policy), encoding="utf-8")
+    extraction_provider.return_value = {
+        "proposals": [
+            {"code": "schedule", "parent": "work"},
+            {"code": "deadlines", "parent": "schedule"},
+            {"code": "violetsun", "parent": "work"},
+            {"code": "rejected", "parent": "violetsun"},
+        ],
+        "facts": [
+            {"content": "Ship Friday.", "topics": ["deadlines"], "src": ["testL1"]},
+            {"content": "Do not save.", "topics": ["rejected"], "src": ["testL1"]},
+        ],
+    }
+    args = {"session_id": "test", "messages": [{"role": "Sam", "content": "Ship Friday."}]}
+    async with Client(create_server(memory_path), raise_exceptions=True) as client:
+        result = await client.call_tool("kite_remember", args)
+    assert not result.is_error, result.content
+    vocabulary = Memory.load(memory_path)._book._vocab
+    assert not vocabulary.check()
+    assert vocabulary.topics["deadlines"].parents == {"schedule"}
+    assert vocabulary.topics["schedule"].parents == {"work"}
+    for forbidden in ("violetsun", "rejected", "Do not save."):
+        assert forbidden not in memory_path.read_text("utf-8")
+
+
 async def test_remember_returns_the_generated_session_id_even_without_facts(
     memory_path, monkeypatch
 ):
@@ -630,7 +660,7 @@ async def test_private_write_failure_stops_remember(memory_path, extraction_prov
     async with Client(create_server(memory_path), raise_exceptions=True) as client:
         result = await client.call_tool("kite_remember", arguments)
     assert result.is_error
-    assert "Could not save private sentences" in result.content[0].text
+    assert "Could not save private entries" in result.content[0].text
     assert "CanaryLilac" not in result.model_dump_json() + caplog.text
     extraction_provider.assert_not_called()
     assert memory_path.read_bytes() == before
@@ -996,7 +1026,8 @@ def test_cli_rejects_invalid_wait_limits(memory_path, capsys, timeout):
 
 @pytest.mark.parametrize("read_only", [False, True])
 @pytest.mark.parametrize("timeout", [None, 1, 1.5, 3600])
-def test_cli_runs_only_stdio(memory_path, monkeypatch, read_only, timeout):
+def test_cli_runs_only_stdio(memory_path, monkeypatch, read_only, timeout, capsys):
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
     server = Mock()
     factory = Mock(return_value=server)
     monkeypatch.setattr("memoket_kite.mcp.server.create_server", factory)
@@ -1006,6 +1037,11 @@ def test_cli_runs_only_stdio(memory_path, monkeypatch, read_only, timeout):
     main(args)
     factory.assert_called_once_with(memory_path, read_only=read_only, timeout=timeout or 60)
     server.run.assert_called_once_with(transport="stdio")
+    output = capsys.readouterr()
+    assert output.out == ""
+    assert output.err.splitlines() == [
+        "kite-mcp is for evaluation. Connect agents with kite mcp --agent NAME."
+    ]
 
 
 @pytest.mark.parametrize(
@@ -1023,6 +1059,7 @@ def test_cli_forwards_only_supplied_models_to_memory_load(
 ):
     load = Mock(return_value=Mock(spec=Memory, governed=False))
     run = Mock()
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
     monkeypatch.setattr(Memory, "load", load)
     monkeypatch.setattr("mcp.server.MCPServer.run", run)
     arguments = ["--memory", str(memory_path)]
