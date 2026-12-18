@@ -13,8 +13,6 @@ from memoket_kite.agent.mcp import create_server
 from memoket_kite.agent.operations import plan, recall
 
 from .helpers import answer_with, note_ids, remember_id, write_book
-from .helpers import anyio_backend as anyio_backend
-from .helpers import backend as backend
 
 sdk = pytest.importorskip("mcp")
 pytestmark = pytest.mark.anyio

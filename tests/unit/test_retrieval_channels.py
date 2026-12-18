@@ -1,33 +1,8 @@
 """Offline unit tests for the retrieval channels and evidence selection."""
 
-from memoket_kite.core.algebra import (
-    FactRecord,
-    Store,
-    SubQuery,
-    Unit,
-    Where,
-    execute,
-)
+from memoket_kite.core.algebra import Store, SubQuery, Where, execute
 from memoket_kite.core.vocab import Vocab
-
-
-def _fact(store, fid, unit, text, topics=(), who="a", kind="event", t=""):
-    store.units.setdefault(unit, Unit(unit, "2026-01-01", "", "", 0, 0))
-    record = FactRecord(
-        id=fid,
-        unit=unit,
-        unit_date="2026-01-01",
-        t=t,
-        kind=kind,
-        who=who,
-        conf="med",
-        topics=tuple(topics),
-        entities=(),
-        src=(),
-        text=text,
-    )
-    if store.add_fact(record):
-        store._index_text(record.text, key=("F", fid))
+from tests.unit.facts import add_indexed_fact
 
 
 def _vocab_with_branches(children=6):
@@ -41,19 +16,6 @@ def _vocab_with_branches(children=6):
 
 
 # ---------------------------------------------------------------------------
-# A store whose two facts share a topic and differ only in wording.
-
-
-def _grep_store():
-    store = Store()
-    vocab = Vocab()
-    vocab.define_root("hobby")
-    _fact(store, "f_gold", "u1", "Melanie went camping at Yosemite", topics=("hobby",))
-    _fact(store, "f_other", "u2", "Melanie mentioned her painting hobby", topics=("hobby",))
-    return store, vocab
-
-
-# ---------------------------------------------------------------------------
 # The specialize step and its monotonicity guard. `_wide_store` spreads facts
 # over six sibling branches of one root, so specializing away from the root
 # has to pick branches rather than shrink to nothing.
@@ -63,7 +25,7 @@ def _wide_store(vocab, per_branch=70):
     store = Store()
     for branch in range(6):
         for index in range(per_branch):
-            _fact(
+            add_indexed_fact(
                 store,
                 f"f{branch}_{index}",
                 f"u{branch}_{index % 35}",
@@ -107,9 +69,9 @@ def test_subquery_quota_reserves_each_subquerys_best_rows():
     vocab.define_root("travel")
     # Subquery 1 matches many high-scoring hobby facts in one unit …
     for index in range(10):
-        _fact(store, f"h{index}", "u_h", f"hobby detail {index}", topics=("hobby",))
+        add_indexed_fact(store, f"h{index}", "u_h", f"hobby detail {index}", topics=("hobby",))
     # … subquery 2 matches one travel fact that global order would starve.
-    _fact(store, "t0", "u_t", "travel note", topics=("travel",))
+    add_indexed_fact(store, "t0", "u_t", "travel note", topics=("travel",))
     subs = [
         SubQuery(select="facts", where=Where(topics=(("hobby", True),), grep="hobby")),
         SubQuery(select="facts", where=Where(topics=(("travel", True),))),
@@ -123,7 +85,7 @@ def test_unit_cap_relief_fills_budget():
     vocab = Vocab()
     vocab.define_root("hobby")
     for index in range(8):  # single unit: baseline caps the pack at unit_cap
-        _fact(store, f"f{index}", "u_only", f"hobby item {index}", topics=("hobby",))
+        add_indexed_fact(store, f"f{index}", "u_only", f"hobby item {index}", topics=("hobby",))
     sub = SubQuery(select="facts", where=Where(topics=(("hobby", True),)))
     rows_base, _ = execute(store, vocab, [sub], budget=6, unit_cap=3)
     assert len(rows_base) == 3
@@ -141,8 +103,8 @@ def test_lexical_v2_prefers_short_precise_rows():
 
     store = Store()
     filler = " ".join(f"filler{index}" for index in range(60))
-    _fact(store, "f_long", "u1", f"Yosemite camping {filler}")
-    _fact(store, "f_short", "u2", "Yosemite camping weekend")
+    add_indexed_fact(store, "f_long", "u1", f"Yosemite camping {filler}")
+    add_indexed_fact(store, "f_short", "u2", "Yosemite camping weekend")
     question = "When did they go camping at Yosemite?"
 
     rows = _retrieve_lexically(store, profile, question, cap=4, v2=True)
@@ -156,8 +118,8 @@ def test_lexical_v2_matches_v1_candidates():
     from memoket_kite.pipeline.retrieve import _retrieve_lexically
 
     store = Store()
-    _fact(store, "f1", "u1", "Melanie painted a sunset landscape")
-    _fact(store, "f2", "u2", "Caroline adopted a rescue dog")
+    add_indexed_fact(store, "f1", "u1", "Melanie painted a sunset landscape")
+    add_indexed_fact(store, "f2", "u2", "Caroline adopted a rescue dog")
     question = "What did Melanie paint?"
     ids_v1 = {row["id"] for row in _retrieve_lexically(store, profile, question, v2=False)}
     ids_v2 = {row["id"] for row in _retrieve_lexically(store, profile, question, v2=True)}
@@ -215,7 +177,9 @@ def test_count_aggregate_carries_members():
     vocab = Vocab()
     vocab.define_root("travel")
     for index in range(3):
-        _fact(store, f"t{index}", f"u{index}", f"trip number {index}", topics=("travel",))
+        add_indexed_fact(
+            store, f"t{index}", f"u{index}", f"trip number {index}", topics=("travel",)
+        )
     sub = SubQuery(
         select="facts",
         where=Where(topics=(("travel", True),)),
@@ -230,11 +194,11 @@ def test_date_window_channel_event_hit_ranks_first():
     from memoket_kite.pipeline.retrieve import QuestionAnchors, _retrieve_by_date_window
 
     store = Store()
-    _fact(store, "f_event", "u1", "attended the workshop", t="2023-07-12")
-    _fact(store, "f_session", "u2", "talked about plans")
+    add_indexed_fact(store, "f_event", "u1", "attended the workshop", t="2023-07-12")
+    add_indexed_fact(store, "f_session", "u2", "talked about plans")
     store.units["u2"].date = "2023-07-12"
     store.facts["f_session"].unit_date = "2023-07-12"
-    _fact(store, "f_other", "u3", "unrelated fact", t="2023-09-01")
+    add_indexed_fact(store, "f_other", "u3", "unrelated fact", t="2023-09-01")
 
     rows = _retrieve_by_date_window(store, QuestionAnchors(day="2023-07-12"))
     ids = [row["id"] for row in rows]

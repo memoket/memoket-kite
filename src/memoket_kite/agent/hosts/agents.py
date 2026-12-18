@@ -194,7 +194,7 @@ def _connect_host(result: Result, m: Machine, kite: Path, force: bool, runner: R
     if host == "codex" and m.platform == "win32" and not m.runs("node"):
         result.notes.append(
             "Codex starts the KITE plugin with node, which is not on PATH; install Node.js "
-            "so its hooks can run"
+            "so its hook can run"
         )
 
 
@@ -527,7 +527,8 @@ def connect(
             print(f"{agent.label}: {agent.note}.", file=out)
     if any(result.name == "codex" and result.problem is None for result in results):
         print(
-            "In Codex, review and trust KITE's hooks in the hook settings to get alerts.", file=out
+            "In Codex, review and trust KITE's hook in the hook settings for memory notices.",
+            file=out,
         )
     print("Restart agents that are open so they load the memory.", file=out)
     return not any(result.problem for result in results)

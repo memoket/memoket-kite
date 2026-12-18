@@ -20,9 +20,7 @@ from memoket_kite.agent.storage.private import (
 )
 from tests.fake_windows import LOOSE, assert_private, windows_environment
 
-from .helpers import anyio_backend as anyio_backend
 from .helpers import read_receipts, write_book
-from .helpers import terminal as terminal
 
 HEALTH = PrivateSentence("first", "firstL1", ("health",), "My dentist called.", "[held: health]")
 FAMILY = PrivateSentence("next", "nextL2", ("family",), "My son\x1b[2J visited.", "[held: family]")

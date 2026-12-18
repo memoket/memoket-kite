@@ -47,14 +47,35 @@ def _vocabulary() -> Vocab:
     return vocabulary
 
 
-def test_default_extraction_returns_facets_in_one_model_call(monkeypatch):
+def _empty_response() -> dict:
+    return {"facts": [], "proposals": [], "entity_types": {}}
+
+
+def _record_prompts(monkeypatch, response=_model_response):
     prompts = []
 
     def fake_llm_json(prompt, model):
+        assert model == "test:model"
         prompts.append(prompt)
-        return _model_response()
+        return response()
 
     monkeypatch.setattr(extraction, "llm_json", fake_llm_json)
+    return prompts
+
+
+def _extract_cached(path, *, session=None, profile=DEFAULT_MEMORY_PROFILE, include_facets=True):
+    return extraction.extract_facts(
+        _vocabulary(),
+        profile,
+        _session() if session is None else session,
+        model="test:model",
+        cache_dir=str(path),
+        include_facets=include_facets,
+    )
+
+
+def test_default_extraction_returns_facets_in_one_model_call(monkeypatch):
+    prompts = _record_prompts(monkeypatch)
     facts = extraction.extract_facts(
         _vocabulary(),
         DEFAULT_MEMORY_PROFILE,
@@ -71,13 +92,7 @@ def test_default_extraction_returns_facets_in_one_model_call(monkeypatch):
 
 
 def test_facet_free_extraction_uses_ablation_prompt_and_drops_facets(monkeypatch):
-    prompts = []
-
-    def fake_llm_json(prompt, model):
-        prompts.append(prompt)
-        return _model_response()
-
-    monkeypatch.setattr(extraction, "llm_json", fake_llm_json)
+    prompts = _record_prompts(monkeypatch)
     facts = extraction.extract_facts(
         _vocabulary(),
         DEFAULT_MEMORY_PROFILE,
@@ -223,29 +238,9 @@ def test_duplicate_decisions_cannot_forge_an_entity_consolidation_majority(monke
 
 
 def test_facet_and_ablation_caches_are_isolated(tmp_path, monkeypatch):
-    calls = []
-
-    def fake_llm_json(prompt, model):
-        calls.append(prompt)
-        return _model_response()
-
-    monkeypatch.setattr(extraction, "llm_json", fake_llm_json)
-    extraction.extract_facts(
-        _vocabulary(),
-        DEFAULT_MEMORY_PROFILE,
-        _session(),
-        model="test:model",
-        cache_dir=str(tmp_path),
-        include_facets=True,
-    )
-    extraction.extract_facts(
-        _vocabulary(),
-        DEFAULT_MEMORY_PROFILE,
-        _session(),
-        model="test:model",
-        cache_dir=str(tmp_path),
-        include_facets=False,
-    )
+    calls = _record_prompts(monkeypatch)
+    _extract_cached(tmp_path)
+    _extract_cached(tmp_path, include_facets=False)
 
     assert len(calls) == 2
     # The filename carries a fingerprint of (prompt template, model, provider),
@@ -255,53 +250,20 @@ def test_facet_and_ablation_caches_are_isolated(tmp_path, monkeypatch):
 
 
 def test_extraction_cache_reuses_an_identical_rendered_request(tmp_path, monkeypatch):
-    calls = []
-
-    def fake_llm_json(prompt, model):
-        calls.append((prompt, model))
-        return _model_response()
-
-    monkeypatch.setattr(extraction, "llm_json", fake_llm_json)
+    calls = _record_prompts(monkeypatch)
     for _ in range(2):
-        extraction.extract_facts(
-            _vocabulary(),
-            DEFAULT_MEMORY_PROFILE,
-            _session(),
-            model="test:model",
-            cache_dir=str(tmp_path),
-            include_facets=True,
-        )
+        _extract_cached(tmp_path)
 
     assert len(calls) == 1, "an identical rendered request must hit the extraction cache"
 
 
 def test_extraction_cache_recovers_from_a_partial_entry(tmp_path, monkeypatch):
-    calls = []
-
-    def fake_llm_json(prompt, model):
-        calls.append((prompt, model))
-        return _model_response()
-
-    monkeypatch.setattr(extraction, "llm_json", fake_llm_json)
-    extraction.extract_facts(
-        _vocabulary(),
-        DEFAULT_MEMORY_PROFILE,
-        _session(),
-        model="test:model",
-        cache_dir=str(tmp_path),
-        include_facets=True,
-    )
+    calls = _record_prompts(monkeypatch)
+    _extract_cached(tmp_path)
     cache_path = next(tmp_path.glob("s1.facets.*.json"))
     cache_path.write_text("{", encoding="utf-8")
 
-    extraction.extract_facts(
-        _vocabulary(),
-        DEFAULT_MEMORY_PROFILE,
-        _session(),
-        model="test:model",
-        cache_dir=str(tmp_path),
-        include_facets=True,
-    )
+    _extract_cached(tmp_path)
 
     assert len(calls) == 2
     assert cache_path.read_text(encoding="utf-8").endswith("}")
@@ -309,72 +271,26 @@ def test_extraction_cache_recovers_from_a_partial_entry(tmp_path, monkeypatch):
 
 
 def test_extraction_cache_treats_schema_corruption_as_a_miss(tmp_path, monkeypatch):
-    calls = []
-
-    def fake_llm_json(prompt, model):
-        calls.append((prompt, model))
-        return _model_response()
-
-    monkeypatch.setattr(extraction, "llm_json", fake_llm_json)
-    extraction.extract_facts(
-        _vocabulary(),
-        DEFAULT_MEMORY_PROFILE,
-        _session(),
-        model="test:model",
-        cache_dir=str(tmp_path),
-        include_facets=True,
-    )
+    calls = _record_prompts(monkeypatch)
+    _extract_cached(tmp_path)
     cache_path = next(tmp_path.glob("s1.facets.*.json"))
     cache_path.write_text('{"facts": null, "proposals": [], "entity_types": {}}', encoding="utf-8")
 
-    facts = extraction.extract_facts(
-        _vocabulary(),
-        DEFAULT_MEMORY_PROFILE,
-        _session(),
-        model="test:model",
-        cache_dir=str(tmp_path),
-        include_facets=True,
-    )
+    facts = _extract_cached(tmp_path)
 
     assert len(calls) == 2
     assert facts
 
 
 def test_extraction_cache_never_answers_for_a_different_prompt(tmp_path, monkeypatch):
-    """The cache key covers the prompt template, not just the session id.
-
-    Keyed on the session id alone, a cache built under one prompt answers for
-    every later prompt, and the run then records the new prompt's hash beside
-    the old prompt's responses — a provenance error no downstream check can
-    detect, because both artifacts are internally consistent.
-    """
-    calls = []
-
-    def scripted(prompt, model="m", **kwargs):
-        calls.append(prompt)
-        return {"facts": [], "proposals": [], "entity_types": {}}
-
-    monkeypatch.setattr(extraction, "llm_json", scripted)
-    extraction.extract_facts(
-        _vocabulary(),
-        DEFAULT_MEMORY_PROFILE,
-        _session(),
-        model="test:model",
-        cache_dir=str(tmp_path),
-        include_facets=True,
-    )
+    """The prompt template contributes to the cache key for each session."""
+    calls = _record_prompts(monkeypatch, _empty_response)
+    _extract_cached(tmp_path)
 
     class RewordedProfile(DEFAULT_MEMORY_PROFILE):
         EXTRACT_PROMPT = DEFAULT_MEMORY_PROFILE.EXTRACT_PROMPT + "\nOne more rule."
 
-    extraction.extract_facts(
-        _vocabulary(),
-        RewordedProfile,
-        _session(),
-        model="test:model",
-        cache_dir=str(tmp_path),
-        include_facets=True,
-    )
+    _extract_cached(tmp_path, profile=RewordedProfile)
     assert len(calls) == 2, "a reworded prompt must miss the old cache"
     assert len(list(tmp_path.glob("s1.facets.*.json"))) == 2
 
@@ -415,15 +331,9 @@ def test_extraction_normalizes_sources_vocab_and_facets(monkeypatch):
 
 
 def test_each_utterance_group_uses_one_extraction_request(monkeypatch):
-    prompts = []
-
-    def fake_llm_json(prompt, model):
-        prompts.append(prompt)
-        return _model_response()
-
     session = _session()
     session["utterance_groups"] = [session["utterances"], session["utterances"]]
-    monkeypatch.setattr(extraction, "llm_json", fake_llm_json)
+    prompts = _record_prompts(monkeypatch)
 
     extraction.extract_facts(_vocabulary(), DEFAULT_MEMORY_PROFILE, session, model="test:model")
 
@@ -437,34 +347,14 @@ def test_extraction_cache_never_answers_for_different_content(tmp_path, monkeypa
     to the dialog substituted into it, so a key built from those two alone lets
     one conversation's facts be served for another's.
     """
-    calls = []
-
-    def scripted(prompt, model="m", **kwargs):
-        calls.append(prompt)
-        return {"facts": [], "proposals": [], "entity_types": {}}
-
-    monkeypatch.setattr(extraction, "llm_json", scripted)
+    calls = _record_prompts(monkeypatch, _empty_response)
     first = _session()
-    extraction.extract_facts(
-        _vocabulary(),
-        DEFAULT_MEMORY_PROFILE,
-        first,
-        model="test:model",
-        cache_dir=str(tmp_path),
-        include_facets=True,
-    )
+    _extract_cached(tmp_path, session=first)
     changed = _session()
     changed["utterances"] = [
         (utterance_id, speaker, time_mark, "a completely different conversation")
         for utterance_id, speaker, time_mark, _content in changed["utterances"]
     ]
     changed.pop("utterance_groups", None)
-    extraction.extract_facts(
-        _vocabulary(),
-        DEFAULT_MEMORY_PROFILE,
-        changed,
-        model="test:model",
-        cache_dir=str(tmp_path),
-        include_facets=True,
-    )
+    _extract_cached(tmp_path, session=changed)
     assert len(calls) == 2, "changed dialog under the same session id must miss the cache"

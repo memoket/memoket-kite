@@ -12,9 +12,7 @@ from pathlib import Path
 import pytest
 
 from memoket_kite._platform import access_problem
-from memoket_kite.cli import main
 from memoket_kite.errors import StorageError
-from memoket_kite.governance.conformance import generated_key
 from memoket_kite.governance.policy import default_policy
 from memoket_kite.handoff import HandoffError, check_to_codex, to_codex
 from memoket_kite.handoff import codex as handoff_codex
@@ -23,49 +21,7 @@ from memoket_kite.handoff.crossing import MASK
 from memoket_kite.handoff.receipts import NOT_RECORDED
 from memoket_kite.handoff.server import CHANGED, DIVERGED, GONE, KITE_FOLDER, NO_ANSWER
 
-SESSION = "5e55e55e-0000-4000-8000-000000000001"
-OTHER = "5e55e55e-0000-4000-8000-000000000002"
-THREAD = "7a7a7a7a-0000-4000-8000-000000000003"
-KEY = generated_key("github", "to-codex#0")
-
-
-def write_session(folder: Path, session: str = SESSION) -> Path:
-    """A fictional Claude Code session: a health word, a tool call, and a key in tool output."""
-    rows = [
-        ("user", "Fictional: wire the release script. My dentist moved to Tuesday."),
-        (
-            "assistant",
-            [
-                {"type": "thinking", "thinking": "Fictional private reasoning about a therapist"},
-                {"type": "text", "text": "Fictional: reading the env file."},
-                {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "cat .env"}},
-            ],
-        ),
-        ("user", [{"type": "tool_result", "tool_use_id": "t1", "content": f"GITHUB_TOKEN={KEY}"}]),
-    ]
-    folder.mkdir(parents=True, exist_ok=True)
-    path = folder / f"{session}.jsonl"
-    lines = [
-        json.dumps({"type": role, "sessionId": session, "message": {"role": role, "content": body}})
-        for role, body in rows
-    ]
-    path.write_text("\n".join([*lines, json.dumps({"type": "custom-title"})]) + "\n", "utf-8")
-    return path
-
-
-@pytest.fixture
-def transcript(tmp_path) -> Path:
-    return write_session(tmp_path / "home/.claude/projects/-project")
-
-
-def found(*paths: Path) -> list[dict]:
-    return [{"path": str(path), "cwd": "/project", "title": "Release script"} for path in paths]
-
-
-def run(*arguments: str, capsys) -> tuple[int, str, str]:
-    code = main(["handoff", *arguments])
-    out, err = capsys.readouterr()
-    return code, out, err
+from .helpers import KEY, OTHER, SESSION, THREAD, found, run, write_session
 
 
 def handoffs(kite_home: Path) -> list[dict]:

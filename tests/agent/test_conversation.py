@@ -13,7 +13,6 @@ from memoket_kite.agent.memory import POLICY_BROKEN
 from memoket_kite.agent.storage.private import read_private
 from memoket_kite.governance.conformance import generated_key
 
-from .helpers import anyio_backend as anyio_backend
 from .helpers import read_receipts, write_book
 
 mcp = pytest.importorskip("mcp")

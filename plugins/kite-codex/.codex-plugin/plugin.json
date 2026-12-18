@@ -1,7 +1,7 @@
 {
   "name": "kite",
   "version": "2.0.0",
-  "description": "See which notes Codex read and which KITE held back.",
+  "description": "See shared note titles and held counts by class.",
   "author": { "name": "Memoket Inc.", "url": "https://github.com/memoket" },
   "homepage": "https://github.com/memoket/memoket-kite",
   "repository": "https://github.com/memoket/memoket-kite",
@@ -9,8 +9,8 @@
   "hooks": "./hooks/hooks.json",
   "interface": {
     "displayName": "KITE",
-    "shortDescription": "See the memories Codex used in this thread.",
-    "longDescription": "See memory reads and the number of held notes by class in the conversation. Get an alert when Codex reads a high-risk memory or carries a memory to another host.",
+    "shortDescription": "See shared note titles and held counts by class.",
+    "longDescription": "Eligible local KITE memory calls can show a one-line notice with up to three shared titles and held counts by class. Held text and titles stay hidden.",
     "developerName": "Memoket",
     "category": "Productivity",
     "websiteURL": "https://github.com/memoket/memoket-kite"

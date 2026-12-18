@@ -10,6 +10,8 @@ from pathlib import Path
 
 import pytest
 
+from .helpers import write_session
+
 FAKE = Path(__file__).with_name("fake_app_server.py")
 
 
@@ -75,3 +77,8 @@ def codex(tmp_path, monkeypatch, kite_home, project) -> FakeCodex:
     monkeypatch.setenv("FAKE_CODEX_STATE", str(fake.state))
     monkeypatch.setenv("FAKE_CODEX_LOG", str(fake.log))
     return fake
+
+
+@pytest.fixture
+def transcript(tmp_path) -> Path:
+    return write_session(tmp_path / "home/.claude/projects/-project")

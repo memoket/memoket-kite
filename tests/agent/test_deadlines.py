@@ -18,7 +18,6 @@ from memoket_kite.agent.storage import locks, receipt_log, receipts
 from memoket_kite.agent.storage.notes.records import Snapshot
 from tests.fake_windows import windows_environment
 
-from .helpers import anyio_backend as anyio_backend
 from .helpers import read_receipts, remember_id, write_book
 
 

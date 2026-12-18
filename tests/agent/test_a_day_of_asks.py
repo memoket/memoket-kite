@@ -13,7 +13,6 @@ from memoket_kite.agent.hosts.project import Project
 from memoket_kite.agent.mcp import create_server
 
 from .helpers import SERVICES, service_notes, write_book
-from .helpers import anyio_backend as anyio_backend
 
 sdk = pytest.importorskip("mcp")
 Client, types = sdk.Client, sdk.types

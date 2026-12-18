@@ -19,9 +19,7 @@ from memoket_kite.agent.storage import receipt_log
 from memoket_kite.agent.storage.private import read_private
 from memoket_kite.mcp import server as evaluation
 
-from .helpers import anyio_backend as anyio_backend
 from .helpers import fail_receipt, read_receipts, write_book
-from .helpers import terminal as terminal
 
 mcp = pytest.importorskip("mcp")
 TOOL = "remember_conversation"

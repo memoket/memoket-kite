@@ -1,13 +1,12 @@
 import type { ElementTable, EngineInterface, RenderChildren, RenderElement, RenderInput } from 'claude-code'
 
-import { type Note, readCards } from '../cards'
-import { sharedMemoryOp } from '../classify'
-import { countError } from '../store'
+import { type Note, questionFor, readCards } from '../cards'
+import { sharedMemoryOp } from '../items'
 
 export const RED = '#E4002B'
 type Table = Pick<ElementTable, 'Box' | 'Text'> & Partial<Pick<ElementTable<'desktop'>, 'Svg'>>
 
-export function cardElements($: EngineInterface, e: RenderInput<'ToolUse'> | RenderInput<'AbovePrompt'>): Table {
+function cardElements($: EngineInterface, e: RenderInput<'ToolUse'> | RenderInput<'AbovePrompt'>): Table {
   const E = $.ui.resolve(e)
   return e.surface === 'terminal' ? { Box: E.Box, Text: E.Text } : E
 }
@@ -75,7 +74,7 @@ function textLine(E: Table, notes: Note[], reason?: string): RenderElement {
   return E.Text({ wrap: 'truncate-end', maxLines: 1, children: parts })
 }
 
-export function cardTree(E: Table, notes: Note[], reason?: string): RenderElement {
+function cardTree(E: Table, notes: Note[], reason?: string): RenderElement {
   const passed = notes.filter(note => note.held === undefined)
   const held = notes.filter(note => note.held !== undefined)
   if (!E.Svg) return textLine(E, [...passed, ...held], reason)
@@ -101,8 +100,14 @@ export async function renderCard($: EngineInterface, e: RenderInput<'ToolUse'>, 
       const E = cardElements($, e)
       return E.Box({ flexDirection: 'column', children: [row, cardTree(E, notes)] })
     }
-  } catch {
-    await countError($, 'cards.render')
-  }
+  } catch {}
   return row
+}
+
+export async function renderQuestion($: EngineInterface, e: RenderInput<'AbovePrompt'>, pass: () => Promise<RenderElement>): Promise<RenderElement> {
+  try {
+    const ask = questionFor(await $.session.id(), e.props.hasSurvey)
+    if (ask) return cardTree(cardElements($, e), ask.notes, ask.reason)
+  } catch {}
+  return pass()
 }

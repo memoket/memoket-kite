@@ -830,7 +830,7 @@ def test_claude_code_and_codex_get_the_server_the_skill_and_the_plugin(tmp_path)
     assert (tmp_path / ".agents/skills/kite-memory/SKILL.md").exists()
     assert not (tmp_path / ".codex").exists()
     assert "Claude Code memory server, plugin kite@memoket" in _flat(out)
-    assert "trust KITE's hooks" in out
+    assert "trust KITE's hook in" in out
 
 
 def test_codex_runs_from_the_home_folder_and_claude_from_the_current_one(tmp_path):

@@ -4,9 +4,10 @@ import json
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 
-from memoket_kite.core.algebra import FactRecord, Store, Unit
+from memoket_kite.core.algebra import Store, Unit
 from memoket_kite.core.vocab import Vocab
 from memoket_kite.pipeline import compile_plan as compilation
+from tests.unit.facts import fact_record
 
 
 class Profile:
@@ -144,21 +145,7 @@ def test_scored_cache_fingerprint_includes_symbolic_store_content(tmp_path, monk
 
     def store_with_fact(text: str) -> Store:
         store = _store("s1")
-        store.add_fact(
-            FactRecord(
-                "s1F1",
-                "s1",
-                "2026-01-01",
-                "",
-                "event",
-                "alice",
-                "high",
-                (),
-                (),
-                (),
-                text,
-            )
-        )
+        store.add_fact(fact_record("s1F1", text, unit="s1"))
         return store
 
     def scorer(plan: dict) -> float:
@@ -190,20 +177,7 @@ def test_scored_cache_fingerprint_includes_entity_object_bridges(tmp_path, monke
     def store_with_bridge(entity_code: str) -> Store:
         store = _store("s1")
         store.add_fact(
-            FactRecord(
-                "s1F1",
-                "s1",
-                "2026-01-01",
-                "",
-                "event",
-                "alice",
-                "high",
-                (),
-                ("new",),
-                (),
-                "same fact",
-                obj=("device",),
-            )
+            fact_record("s1F1", "same fact", unit="s1", entities=("new",), obj=("device",))
         )
         store.obj_of = {entity_code: {"device"}}
         return store

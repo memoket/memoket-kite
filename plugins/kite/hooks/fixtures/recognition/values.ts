@@ -1,4 +1,4 @@
-import { BIP39_ENGLISH, EXAMPLE_IBANS, GIVEN_NAMES, TEST_CARDS } from './value-data'
+import { BIP39_ENGLISH, EXAMPLE_IBANS, GIVEN_NAMES, TEST_CARDS } from '../value-data'
 
 export function trimEnd(value: string, marks: string): string {
   let end = value.length

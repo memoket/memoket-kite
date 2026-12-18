@@ -27,7 +27,6 @@ from .helpers import (
     secret_refusal,
     write_book,
 )
-from .helpers import anyio_backend as anyio_backend
 
 pytest.importorskip("mcp")
 from mcp import Client  # noqa: E402

@@ -1,12 +1,12 @@
 {
   "name": "memoket",
   "owner": { "name": "Memoket Inc.", "url": "https://github.com/memoket" },
-  "metadata": { "description": "See memory reads and held notes in the conversation, get alerts for sensitive reads and sends, and continue in Codex." },
+  "metadata": { "description": "See which notes KITE returned or held, review access requests and continue conversations in Codex." },
   "plugins": [
     {
       "name": "kite",
       "source": "./plugins/kite",
-      "description": "See memory reads and held notes in the conversation, get alerts for sensitive reads and sends, and continue in Codex."
+      "description": "See which notes KITE returned or held, review access requests and continue conversations in Codex."
     }
   ]
 }

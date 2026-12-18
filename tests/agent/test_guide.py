@@ -18,7 +18,6 @@ from memoket_kite.agent.storage.erasure.fingerprint import is_reference
 from memoket_kite.cli import main
 from memoket_kite.governance.conformance import generated_key
 
-from .helpers import terminal as terminal
 from .helpers import write_book
 
 DOCS = Path(__file__).parents[2] / "docs"

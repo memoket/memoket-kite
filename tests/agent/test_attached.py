@@ -12,7 +12,6 @@ from memoket_kite.agent.attached import MAX_ATTACHED_BYTES, attached_name
 from memoket_kite.agent.storage import receipts
 
 from .helpers import assert_read_only, fail_receipt, read_receipts, remember_id, write_book
-from .helpers import terminal as terminal
 
 
 @pytest.fixture

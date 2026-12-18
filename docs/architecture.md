@@ -110,7 +110,7 @@ File permissions and the host sandbox control access outside KITE.
 | Forget | Reachable removal or contributor withdrawal can proceed. CLI exits 0 on success. | Forget receipt |
 | Policy check | Errors and count, exit 1 | None |
 | Policy show or explain | Warn and use defaults, exit 0 | None |
-| Handoff screening | Warn and continue with defaults | Separate handoff log for transfers |
+| Handoff screening | Python warns and uses defaults. The Claude plugin uses the default labels for an invalid override. | Separate handoff log for transfers |
 
 ### Vocabulary and ownership
 
@@ -122,13 +122,15 @@ File permissions and the host sandbox control access outside KITE.
   to the engine. The repository's `governance/` holds policy sources and
   generates copies. Python `governance/policy.py` evaluates access.
 - `agent/operations/health.py` and `recovery.py` coordinate storage checks,
-  access state and recovery. A **restore archive** includes salt, receipts and
-  policy. A **note export** is JSONL. Grants and secret names have local indexes
+  access state and recovery. A **restore archive** includes receipts and any
+  salt and policy files. A JSONL **note export** includes held text without
+  read screening or receipts. Grants and secret names have local indexes
   and recovery locks. Secret values stay in the OS keychain.
-- [Plugins](../plugins/README.md) observe host activity and render evidence.
-  Host memory and KITE notes have distinct display rules. Only person-triggered
-  commands initiate handoff. `handoff/server.py` is a Codex app-server client.
-  `handoffs.jsonl` is separate from memory receipts.
+- [Plugins](../plugins/README.md) display `kite_memory` results as cards in
+  Claude Code and one-line notices for eligible calls in Codex. The memory server decides
+  access. Only a person can start a [handoff](handoff.md) in Claude Code.
+  `handoff/server.py` is a Codex app-server client. `handoffs.jsonl` is
+  separate from memory receipts.
 - `_platform.py`, `_durable.py`, `_process.py` and `_terminal.py` provide shared
   file, process and terminal support.
 
