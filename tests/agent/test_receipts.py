@@ -8,9 +8,9 @@ import pytest
 
 from memoket_kite import StorageError
 from memoket_kite.agent.storage import receipt_log
-from memoket_kite.agent.storage.receipts import Receipt
+from memoket_kite.agent.storage.receipts import Receipt, usage
 
-from .helpers import join_children
+from .helpers import join_children, read_receipts, remember_id
 
 
 def test_receipt_logs_rotate_and_keep_three_archives(tmp_path):
@@ -140,3 +140,22 @@ def test_a_rotation_that_cannot_rename_the_live_log_keeps_every_archive(tmp_path
         receipt_log.append_record(path, {"n": number}, rotate_at=24)
     assert {log.name: log.read_bytes() for log in receipt_log.archives(path)} == before
     assert [r["n"] for r in receipt_log.read(path)[0]][-3:] == [12, 13, 14]
+
+
+def test_unused_explanation_includes_note_queries(open_as):
+    from memoket_kite.agent.commands import WHY
+
+    reader = open_as()
+    key = remember_id(reader, "Coffee grinder.")
+    assert reader.query({})["notes"][0]["id"] == key
+    assert key in usage(read_receipts(reader))[0]
+    assert "query" in WHY["unused"]
+
+
+def test_receipts_label_aggregate_queries_without_inventing_counts(open_as, kite):
+    reader = open_as()
+    remember_id(reader, "Team agenda.", topics=["agenda"])
+    assert reader.query({"select": "topics"})["values"] == [{"value": "agenda", "count": 1}]
+    assert "aggregate query" in kite("receipts", "--last", "1")[1]
+    assert not reader.query({"where": {"topics": ["other"]}})["notes"]
+    assert "nothing" in kite("receipts", "--last", "1")[1]

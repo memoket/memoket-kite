@@ -24,14 +24,14 @@ FOLDS = pytest.mark.skipif(
 LEGACY_TEXT = "The lighthouse lens is made of zircon crystal."
 
 
-def write_legacy(path, project):
+def write_legacy(path, project, *, key="legacyF1"):
     path.parent.mkdir(parents=True, exist_ok=True)
     data = f"""<codebook id="agents" governed="kite-policy/0.1" format="1">
     <vocab><topic code="notes"/></vocab>
     <timeline>
       <session id="legacy" date="2026-12-04" project="{project.id}" title="demo">
         <line id="legacyL1" who="codex">file:design.md</line>
-        <fact id="legacyF1" by="codex" origin="agent" speaker="agent"
+        <fact id="{key}" by="codex" origin="agent" speaker="agent"
               trust="user" src="legacyL1" at="2026-12-04T08:00:00Z">{LEGACY_TEXT}</fact>
       </session>
     </timeline>

@@ -13,13 +13,19 @@ from datetime import datetime, timedelta
 from functools import lru_cache
 
 from memoket_kite.agent.storage.dates import utc_stamp, valid_stamp
-from memoket_kite.agent.storage.notes.records import NAME, Note
+from memoket_kite.agent.storage.notes.records import (
+    NAME,
+    Note,
+    valid_attached_name,
+    valid_note_id,
+)
 from memoket_kite.errors import ConfigurationError
 
 UNUSED_DAYS = 90
 OPS = (
     "remember",
     "recall",
+    "query",
     "overview",
     "review",
     "forget",
@@ -32,11 +38,13 @@ OPS = (
     "history",
     "extend",
     "prune",
+    "attach",
+    "detach",
 )
 ACTIONS = ("share", "summary", "store", "existing")
-# Note ids, agent names, rule ids and project ids all have this form.
 _LISTS = ("forgot", "moved", "superseded", "merged", "withdrawn", "extended")
-_COUNTS = ("withheld", "refused", "expired", "pruned", "deferred")
+_READS = ("recall", "overview", "history", "review", "query")
+_COUNTS = ("stopped", "withheld", "refused", "expired", "pruned", "deferred")
 _FIELDS = {
     "at",
     "agent",
@@ -50,6 +58,7 @@ _FIELDS = {
     "since",
     "run",
     "coverage",
+    "attached",
 }
 _GRANT_FIELDS = {"grant", "classes", "how"}
 _GRANT_ID = re.compile(r"g-[0-9a-f]{12}")
@@ -80,10 +89,14 @@ class Receipt:
     deferred: int = 0
     withheld: int = 0
     refused: int = 0
+    stopped: int = 0
     rules: Counter[str] = field(default_factory=Counter)
     classes: tuple[str, ...] = ()
     how: str | None = None
     grant: str | None = None
+    attached: str | None = None
+    run: str | None = None
+    rules_only: bool = False
     _grants: dict[str, str] = field(default_factory=dict, init=False, repr=False)
 
     def authorized(self, note_id: str, grant_id: str) -> None:
@@ -108,9 +121,16 @@ class Receipt:
             "op": self.op,
             "project": self.project,
         }
+        if self.attached is not None:
+            record["attached"] = self.attached
+        if self.run is not None:
+            record["run"] = self.run
         if self.crossing:
             record["crossing"] = True
-        for key in ("moved", "superseded", "merged", "withdrawn", "extended", "expired"):
+        rules = dict(sorted(self.rules.items()))
+        if self.rules_only:
+            return record | {"notes": [], "rules": rules}
+        for key in ("moved", "superseded", "merged", "withdrawn", "extended", "expired", "stopped"):
             if value := getattr(self, key):
                 record[key] = value
         if self.op == "prune":
@@ -122,8 +142,19 @@ class Receipt:
             "forgot": self.forgot,
             "withheld": self.withheld,
             "refused": self.refused,
-            "rules": dict(sorted(self.rules.items())),
+            "rules": rules,
         }
+
+
+def is_aggregate_query(record: dict) -> bool:
+    """Successful vocabulary and count queries contain only decision totals."""
+    return (
+        record.get("op") == "query"
+        and record.get("notes") == []
+        and "rules" in record
+        and "withheld" not in record
+        and "stopped" not in record
+    )
 
 
 def encode_record(record: dict) -> bytes:
@@ -137,30 +168,11 @@ def well_formed(record: object) -> bool:
     op = record.get("op")
     if op not in OPS or not valid_stamp(record.get("at")):
         return False
-    grant_event = op in ("grant", "revoke")
-    allowed = _FIELDS | _GRANT_FIELDS if grant_event else _FIELDS
-    if not allowed.issuperset(record):
-        return False
-    if grant_event:
-        if record.get("how") not in ("once", "ask", "cli") or not valid_grant(
-            record.get("agent"),
-            record.get("project"),
-            record.get("classes"),
-            record.get("grant"),
-            allow_empty=op == "grant" and record.get("how") == "once",
-        ):
-            return False
+    return _valid_fields(record) and _valid_operation(record, op)
+
+
+def _valid_fields(record: dict) -> bool:
     if "coverage" in record and not valid_stamp(record["coverage"]):
-        return False
-    if "run" in record and (
-        op != "prune"
-        or type(record["run"]) is not str
-        or not re.fullmatch(r"[0-9a-f]{32}", record["run"])
-    ):
-        return False
-    if ("since" in record) != (op == "import") or (
-        "since" in record and not valid_stamp(record["since"])
-    ):
         return False
     project, notes, rules = record.get("project"), record.get("notes", []), record.get("rules", {})
     lists = [record.get(key, []) for key in _LISTS]
@@ -175,6 +187,54 @@ def well_formed(record: object) -> bool:
         and all(map(valid_count, rules.values()))
         and all(valid_count(record.get(key, 0)) for key in _COUNTS)
         and type(record.get("crossing", False)) is bool
+    )
+
+
+def _valid_operation(record: dict, op: str) -> bool:
+    if "stopped" in record and not _valid_stop(record, op):
+        return False
+    if "run" in record and (
+        (op not in ("prune", "attach", "detach") and not record.get("stopped"))
+        or type(record["run"]) is not str
+        or not re.fullmatch(r"[0-9a-f]{32}", record["run"])
+    ):
+        return False
+    if ("since" in record) != (op == "import") or (
+        "since" in record and not valid_stamp(record["since"])
+    ):
+        return False
+    if op in ("grant", "revoke"):
+        return (
+            (_FIELDS | _GRANT_FIELDS).issuperset(record)
+            and "attached" not in record
+            and record.get("how") in ("once", "ask", "cli")
+            and valid_grant(
+                record.get("agent"),
+                record.get("project"),
+                record.get("classes"),
+                record.get("grant"),
+                allow_empty=op == "grant" and record.get("how") == "once",
+            )
+        )
+    if not _FIELDS.issuperset(record):
+        return False
+    if op in ("attach", "detach"):
+        return (
+            valid_attached_name(record.get("attached"))
+            and record.get("agent") == "user"
+            and _name(record.get("project"))
+        )
+    return "attached" not in record
+
+
+def _valid_stop(record: dict, op: str) -> bool:
+    return (
+        op in _READS
+        and record["stopped"] == 1
+        and not record.get("notes")
+        and not record.get("rules")
+        and not any(record.get(key) for key in _LISTS)
+        and not any(record.get(key) for key in _COUNTS if key != "stopped")
     )
 
 
@@ -210,7 +270,7 @@ def _disclosed(note: object) -> bool:
             return False
     return (
         note.get("action", "share") in ACTIONS
-        and _name(note.get("id", "a"))
+        and valid_note_id(note.get("id", "a"))
         and _name(note.get("rule", "a"))
     )
 
@@ -272,7 +332,7 @@ def coverage(records: Iterable[object], *, used: dict[str, str] | None = None) -
             oldest = None
             continue
         at = record["at"]
-        if record["op"] in ("recall", "history"):
+        if not record.get("stopped") and record["op"] in ("recall", "history", "query"):
             # An anonymous disclosure counts in the CLI totals but cannot prove inactivity.
             anonymous = False
             for row in record.get("notes", ()):

@@ -477,7 +477,13 @@ def _mcp_missing() -> bool:
             InputRequiredResult,
             ToolAnnotations,
         )
-        from pydantic import BaseModel, ConfigDict, Field, ValidationError  # noqa: F401
+        from pydantic import (  # noqa: F401
+            BaseModel,
+            ConfigDict,
+            Field,
+            ValidationError,
+            create_model,
+        )
     except (ImportError, ValueError, RecursionError):
         return True
     return False

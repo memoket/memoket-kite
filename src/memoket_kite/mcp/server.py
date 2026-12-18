@@ -8,15 +8,24 @@ import argparse
 import os
 import re
 import xml.etree.ElementTree as ET
-from contextlib import contextmanager
+from collections.abc import Callable
+from concurrent.futures import Future
+from contextlib import suppress
 from importlib import metadata
 from importlib.util import find_spec
 from pathlib import Path
-from threading import Lock
-from typing import TYPE_CHECKING, Annotated, Sequence
-from uuid import uuid4
+from threading import Lock, Thread
+from typing import TYPE_CHECKING, Annotated, Sequence, TypeVar
 
 from memoket_kite import ConfigurationError, Fact, KiteError, Memory, ProviderError, __version__
+from memoket_kite._durable import folds_case
+from memoket_kite.agent.attached import attached_name
+from memoket_kite.agent.hosts.shell import command_line
+from memoket_kite.agent.storage.database import is_sqlite
+from memoket_kite.agent.storage.files import locate, memory_location
+from memoket_kite.agent.storage.private import rollback_private, write_private
+from memoket_kite.governance.policy import kite_home
+from memoket_kite.mcp.screening import DialogueScreen
 from memoket_kite.providers.llm import ensure_configured
 from memoket_kite.storage import GovernedMemoryError, is_governed
 
@@ -27,6 +36,9 @@ _MCP_INSTALL_HINT = (
     'KITE requires mcp>=2.3,<3, available with python -m pip install "memoket-kite[mcp]".'
 )
 _DEFAULT_MODEL = "gpt-4.1-mini"
+_DEFAULT_TIMEOUT = 60.0
+_MAX_TIMEOUT = 3600
+_T = TypeVar("_T")
 
 
 def _serialize_fact(fact: Fact) -> dict[str, object]:
@@ -45,8 +57,6 @@ def _serialize_fact(fact: Fact) -> dict[str, object]:
 
 
 def _governed_error(path: str | Path) -> ConfigurationError:
-    from memoket_kite.agent.hosts.shell import command_line
-
     # This server hands out text without the policy's read rules.
     serve = command_line(["kite", "mcp", "--agent", "NAME", "--memory", str(path)])
     return ConfigurationError(
@@ -54,11 +64,62 @@ def _governed_error(path: str | Path) -> ConfigurationError:
     )
 
 
+def _check_attachment(path: Path, *, diagnostic: bool) -> None:
+    try:
+        name = attached_name(path, home=kite_home())
+    except (KiteError, OSError) as exc:
+        detail = f" ({exc})" if diagnostic else ""
+        raise ConfigurationError(
+            f"could not check attached.json{detail}. kite-mcp serves nothing until it can."
+        ) from exc
+    if name is None:
+        return
+    guidance = "Agents read it through kite mcp --agent NAME"
+    if not diagnostic:
+        raise ConfigurationError(f"This file is attached to agent memory. {guidance}.")
+    target = "NAME" if name == "<unknown>" else name
+    raise ConfigurationError(
+        f'File {path} is attached to agent memory as "{name}". {guidance}. '
+        f"To detach it, run kite memory detach {target} with the right KITE_HOME. "
+        f"If only a stale marker remains, delete the marker at {path}.kite/attached."
+    )
+
+
+def _same_location(path: Path, target: Path) -> bool:
+    """Compare existing entries by identity and missing components by host case rules."""
+    while True:
+        try:
+            return path == target or path.samefile(target)
+        except FileNotFoundError:
+            if not path.name or path.name.casefold() != target.name.casefold():
+                return False
+            if path.name != target.name and not folds_case(path.parent):
+                return False
+            path, target = path.parent, target.parent
+
+
+def _check_agent_path(path: Path) -> None:
+    configured = memory_location()
+    database, _ = locate(configured)
+    for target in {configured.resolve(), database.resolve()}:
+        if _same_location(path, target):
+            raise _governed_error(database)
+
+
 def _validate_memory_path(memory_path: str | Path, *, read_only: bool = False) -> Path:
     try:
-        path = Path(memory_path).expanduser().resolve(strict=True)
+        source = Path(memory_path).expanduser()
+        try:
+            path = source.resolve(strict=True)
+        except FileNotFoundError:
+            _check_agent_path(source.resolve())
+            raise
         if not path.is_file():
             raise ConfigurationError(f"memory must be an existing XML file: {path}")
+        _check_attachment(path, diagnostic=True)
+        _check_agent_path(path)
+        if is_sqlite(path):
+            raise _governed_error(path)
         access_mode = os.R_OK if read_only else os.R_OK | os.W_OK
         if not os.access(path, access_mode):
             required = "readable" if read_only else "readable and writable"
@@ -75,9 +136,12 @@ def _validate_memory_path(memory_path: str | Path, *, read_only: bool = False) -
         raise ConfigurationError(f"could not configure memory {memory_path!s}: {exc}") from exc
 
 
-def _load_memory(memory_path: str | Path, *, read_only: bool = False, **models: str) -> Memory:
+def _load_memory(
+    memory_path: str | Path, *, read_only: bool = False, **models: str
+) -> tuple[Path, Memory]:
     try:
-        return Memory.load(_validate_memory_path(memory_path, read_only=read_only), **models)
+        path = _validate_memory_path(memory_path, read_only=read_only)
+        return path, Memory.load(path, **models)
     except ConfigurationError:
         raise
     except GovernedMemoryError as exc:
@@ -165,14 +229,88 @@ def _check_configuration(
     )
 
 
+class _MemoryCalls:
+    """Serialize access to one memory and admit at most one outstanding read."""
+
+    def __init__(self, path: Path, timeout: float):
+        import anyio
+
+        self._path = path
+        self._timeout = timeout
+        self._memory_lock = Lock()
+        self._read_slot = Lock()
+        self._writers = anyio.CapacityLimiter(1)
+
+    def _call(self, action: Callable[[], _T]) -> _T:
+        from mcp.server.mcpserver.exceptions import ToolError
+
+        with self._memory_lock:
+            try:
+                _check_attachment(self._path, diagnostic=False)
+                return action()
+            except KiteError as exc:
+                raise ToolError(f"{type(exc).__name__}: {exc}") from exc
+
+    async def write(self, action: Callable[[], _T]) -> _T:
+        """Queue writes before dispatch so waiting calls never fill the SDK worker pool."""
+        import anyio
+
+        return await anyio.to_thread.run_sync(self._call, action, limiter=self._writers)
+
+    async def read(self, action: Callable[[], _T]) -> _T:
+        """Bound the wait while keeping the instance locked until the provider finishes."""
+        import anyio
+        from mcp.server.mcpserver.exceptions import ToolError
+
+        result: Future[_T] = Future()
+        done = anyio.Event()
+
+        def run() -> None:
+            try:
+                value = self._call(action)
+            except BaseException as exc:
+                result.set_exception(exc)
+            else:
+                result.set_result(value)
+            finally:
+                self._read_slot.release()
+            # The client can time out or disconnect before the provider returns.
+            with suppress(RuntimeError):
+                portal.start_task_soon(done.set)
+
+        async with anyio.from_thread.BlockingPortal() as portal:
+            admitted = self._read_slot.acquire(blocking=False)
+            if admitted:
+                deadline = anyio.current_time() + self._timeout
+                try:
+                    Thread(target=run, daemon=True).start()
+                except BaseException:
+                    self._read_slot.release()
+                    raise
+                with anyio.move_on_at(deadline) as wait:
+                    await done.wait()
+        if not admitted:
+            raise ToolError("KITE cannot start this query: an earlier query is still running.")
+        if wait.cancel_called:
+            raise ToolError(
+                f"KITE stopped waiting after {self._timeout:g} seconds. "
+                "The query is still running in the background. Further recall and answer "
+                "calls fail immediately and writes wait until it ends."
+            )
+        return result.result()
+
+
 def create_server(
     memory_path: str | Path,
     *,
     model: str | None = None,
     answer_model: str | None = None,
     read_only: bool = False,
+    timeout: float = _DEFAULT_TIMEOUT,
 ) -> "MCPServer":
     """Load one artifact once and register the selected public Memory operations."""
+    if type(timeout) not in (float, int) or not 0 < timeout <= _MAX_TIMEOUT:
+        raise ConfigurationError(f"timeout must be positive and at most {_MAX_TIMEOUT} seconds")
     try:
         from mcp.server import MCPServer
     except ImportError as exc:
@@ -181,27 +319,17 @@ def create_server(
         raise ConfigurationError(_MCP_INSTALL_HINT) from exc
 
     from mcp.server.mcpserver.exceptions import ToolError
+    from mcp.server.mcpserver.tools import Tool
     from mcp.types import ToolAnnotations
-    from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+    from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 
     models = {
         key: value
         for key, value in (("model", model), ("answer_model", answer_model))
         if value is not None
     }
-    memory = _load_memory(memory_path, read_only=read_only, **models)
-    server = MCPServer("KITE Memory", version=__version__)
-    # SDK sync handlers run in worker threads. Serialize this instance's calls;
-    # writers in other processes are serialized by the memory file's lock.
-    lock = Lock()
-
-    @contextmanager
-    def memory_call():
-        with lock:
-            try:
-                yield
-            except KiteError as exc:
-                raise ToolError(f"{type(exc).__name__}: {exc}") from exc
+    path, memory = _load_memory(memory_path, read_only=read_only, **models)
+    calls = _MemoryCalls(path, timeout)
 
     nonempty_text = Annotated[str, StringConstraints(strict=True, min_length=1, pattern=r"\S")]
     positive_limit = Annotated[int, Field(strict=True, ge=1)]
@@ -212,7 +340,7 @@ def create_server(
         role: nonempty_text
         content: nonempty_text
 
-    def kite_remember(
+    async def kite_remember(
         messages: Annotated[list[Message], Field(min_length=1)],
         session_id: Annotated[
             str,
@@ -223,60 +351,86 @@ def create_server(
         | None = None,
         title: Annotated[str, Field(strict=True)] | None = None,
     ) -> dict[str, object]:
-        """Store a conversation in the configured XML memory using KITE's provider.
+        """Screen a dialogue locally and store it in the configured XML memory.
 
-        Roles may be speaker names. Date is YYYY-MM-DD; omitted dates use KITE's
-        current date. The response includes the supplied or generated session_id.
-        Returned facts include original source IDs, dates, roles, and content.
+        Roles may be speaker names. Date is YYYY-MM-DD. Omitted dates use KITE's
+        current date. Returns the session ID and counts of screened values and
+        private sentences.
         """
-        with memory_call():
-            if session_id is None:
-                session_id = f"session-{uuid4().hex}"
-            facts = memory.remember(
-                [message.model_dump() for message in messages],
-                session_id=session_id,
-                date=date,
-                title=title,
-            )
+
+        def write() -> dict[str, object]:
+            dialogue = [message.model_dump() for message in messages]
+            fields = [value for message in dialogue for value in message.values()]
+            if title is not None:
+                fields.append(title)
+            screen = DialogueScreen(session_id, fields)
+            for position, message in enumerate(dialogue, 1):
+                line_id = f"{screen.session_id}L{position}"
+                for key, value in message.items():
+                    message[key] = screen.field(value, line_id)
+            safe_title = screen.field(title, "title") if title is not None else None
+            batch = write_private(path, screen.private)
+            try:
+                memory.remember(dialogue, session_id=screen.session_id, date=date, title=safe_title)
+            except BaseException as exc:
+                if batch:
+                    rollback_private(path, batch)
+                if isinstance(exc, Exception) and (batch or screen.values or screen.removed):
+                    raise ToolError("Could not remember the screened dialogue.") from None
+                raise
             return {
                 "status": "remembered",
-                "session_id": session_id,
-                "facts": [_serialize_fact(fact) for fact in facts],
+                "session_id": screen.session_id,
+                "screened": {"values": screen.values, "private_sentences": len(screen.private)},
             }
 
+        return await calls.write(write)
+
+    class RememberTool(Tool):
+        async def run(self, arguments, context, convert_result=False):
+            try:
+                return await super().run(arguments, context, convert_result)
+            except ToolError as error:
+                if isinstance(error.__cause__, ValidationError):
+                    raise ToolError("Invalid arguments for kite_remember.") from None
+                raise
+
+    tools = []
     if not read_only:
-        server.tool(
-            annotations=ToolAnnotations(
-                read_only_hint=False, destructive_hint=False, open_world_hint=True
+        tools.append(
+            RememberTool.from_function(
+                kite_remember,
+                annotations=ToolAnnotations(
+                    read_only_hint=False, destructive_hint=False, open_world_hint=True
+                ),
             )
-        )(kite_remember)
+        )
+    server = MCPServer("KITE Memory", version=__version__, tools=tools)
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=True))
-    def kite_recall(query: nonempty_text, limit: positive_limit = 10) -> dict[str, object]:
+    async def kite_recall(query: nonempty_text, limit: positive_limit = 10) -> dict[str, object]:
         """Recall KITE facts with source IDs, dates, roles, and original content.
 
         Uses KITE's existing query planner and provider. No matches returns an
         empty facts list. Limit must be a positive integer.
         """
-        with memory_call():
-            facts = memory.recall(query, limit=limit)
-            return {"query": query, "facts": [_serialize_fact(fact) for fact in facts]}
+        facts = await calls.read(lambda: memory.recall(query, limit=limit))
+        return {"query": query, "facts": [_serialize_fact(fact) for fact in facts]}
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=True))
-    def kite_answer(question: nonempty_text, limit: positive_limit = 10) -> dict[str, object]:
+    async def kite_answer(question: nonempty_text, limit: positive_limit = 10) -> dict[str, object]:
         """Answer through KITE's provider and return its citations and evidence.
 
         Evidence facts retain source IDs, dates, roles, and original content.
         Citations may also name raw lines or instances absent from Fact evidence.
         Evidence lists the facts the reader saw.
         """
-        with memory_call():
-            result = memory.answer_with_evidence(question, limit=limit)
-            return {
-                "answer": result.text,
-                "citations": list(result.citations),
-                "evidence": [_serialize_fact(fact) for fact in result.evidence],
-            }
+        result = await calls.read(lambda: memory.answer_with_evidence(question, limit=limit))
+        return {
+            "answer": result.text,
+            "citations": list(result.citations),
+            "evidence": [_serialize_fact(fact) for fact in result.evidence],
+        }
 
     return server
 
@@ -302,8 +456,17 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument(
         "--answer-model", type=_model_name, help="Answer model (default: selected KITE model)"
     )
+    parser.add_argument(
+        "--timeout",
+        type=float,
+        default=_DEFAULT_TIMEOUT,
+        metavar="SECONDS",
+        help=f"Wait for recall and answer for 1 to {_MAX_TIMEOUT} seconds (default: %(default)g)",
+    )
     parser.add_argument("--check", action="store_true", help="Check local configuration and exit")
     args = parser.parse_args(argv)
+    if not 1 <= args.timeout <= _MAX_TIMEOUT:
+        parser.error(f"--timeout must be between 1 and {_MAX_TIMEOUT} seconds")
     models = {
         key: value
         for key, value in vars(args).items()
@@ -313,7 +476,9 @@ def main(argv: Sequence[str] | None = None) -> None:
         if args.check:
             _check_configuration(args.memory, read_only=args.read_only, **models)
             return
-        server = create_server(args.memory, read_only=args.read_only, **models)
+        server = create_server(
+            args.memory, read_only=args.read_only, timeout=args.timeout, **models
+        )
     except ConfigurationError as exc:
         parser.error(str(exc))
     server.run(transport="stdio")

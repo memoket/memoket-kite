@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import codecs
 import errno
+import math
 import os
 import sqlite3
 import stat
@@ -21,6 +22,7 @@ from memoket_kite._durable import (
     sidecar_folder,
     suffix_stem,
 )
+from memoket_kite.agent.notes import read_deadline
 from memoket_kite.agent.storage import DamagedMemory, schema
 from memoket_kite.errors import StorageError
 
@@ -221,6 +223,11 @@ def _legacy_xml(path: Path) -> StorageError | None:
     )
 
 
+def is_sqlite(path: Path) -> bool:
+    """Check the database signature without opening a SQLite connection."""
+    return _start(path, len(_HEADER)) == _HEADER
+
+
 def _taken(path: Path) -> StorageError | None:
     """Reject a name reserved by a neighboring SQLite database."""
     for suffix in AUXILIARY:
@@ -228,9 +235,8 @@ def _taken(path: Path) -> StorageError | None:
             continue
         owner = path.with_name(stem)
         try:
-            with os.fdopen(open_regular(owner), "rb") as handle:
-                if handle.read(len(_HEADER)) != _HEADER:
-                    continue
+            if not is_sqlite(owner):
+                continue
         except OSError:
             continue
         return StorageError(
@@ -240,10 +246,18 @@ def _taken(path: Path) -> StorageError | None:
     return None
 
 
+def _busy_ms() -> int:
+    deadline = read_deadline.get()
+    if deadline is None:
+        return BUSY_MS
+    deadline.check()
+    return min(BUSY_MS, math.ceil(1000 * deadline.remaining()))
+
+
 def _configure(db: sqlite3.Connection, *, new: bool) -> None:
     # SQLite can silently ignore unsupported pragmas.
     for setting, value in (
-        ("busy_timeout", BUSY_MS),
+        ("busy_timeout", _busy_ms()),
         ("foreign_keys", 1),
         ("secure_delete", 1),
         ("synchronous", 2),  # FULL
@@ -333,12 +347,16 @@ def connection(
                 raise DamagedMemory(f"the memory file {path} is not in WAL mode")
             if new:
                 schema.migrate(db, 0)
-            elif version < schema.SCHEMA_VERSION and not snapshot:
+            elif not snapshot and (
+                version < schema.SCHEMA_VERSION
+                or (validate is not None and schema.has_dotted_ids(db))
+            ):
                 if validate is None:
                     if write:
                         raise StorageError(f"the memory file {path} requires a schema upgrade")
                 elif write:
                     schema.migrate(db, version)
+                    schema.migrate_note_ids(db)
                     validate(db, path)
                 else:
                     db.close()
@@ -358,6 +376,8 @@ def connection(
     except sqlite3.IntegrityError as error:
         raise StorageError(f"cannot update the memory file {path}: {error}") from error
     except sqlite3.OperationalError as error:
+        if deadline := read_deadline.get():
+            deadline.check()
         # Repair must never overwrite an inaccessible database.
         if not invalid_data(error):
             raise StorageError(f"cannot access the memory file {path}: {error}") from error
@@ -407,7 +427,7 @@ def truncate(db: sqlite3.Connection, *, wait: bool = True) -> bool:
         return db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone() == (0, 0, 0)
     finally:
         if not wait:
-            db.execute(f"PRAGMA busy_timeout={BUSY_MS}")
+            db.execute(f"PRAGMA busy_timeout={_busy_ms()}")
 
 
 def checkpoint(db: sqlite3.Connection) -> None:
@@ -424,15 +444,14 @@ def backup(db: sqlite3.Connection, staged: Path) -> None:
         raise StorageError(f"the staged file {staged} is missing")
     with closing(sqlite3.connect(staged, isolation_level=None)) as target:
         _configure(target, new=True)
-        if _platform.windows():
-            # SQLite backup retries BUSY and LOCKED beyond its own busy timeout.
-            deadline = time.monotonic() + BUSY_MS / 1000
+        # SQLite backup retries BUSY and LOCKED beyond its own busy timeout.
+        end = time.monotonic() + BUSY_MS / 1000
 
-            def progress(status: int, remaining: int, total: int) -> None:
-                if (status & 0xFF) in (_BUSY, _LOCKED) and time.monotonic() >= deadline:
-                    raise StorageError(f"timed out waiting for the SQLite backup to {staged}")
+        def progress(status: int, remaining: int, total: int) -> None:
+            if deadline := read_deadline.get():
+                deadline.check()
+            if (status & 0xFF) in (_BUSY, _LOCKED) and time.monotonic() >= end:
+                raise StorageError(f"timed out waiting for the SQLite backup to {staged}")
 
-            db.backup(target, progress=progress, sleep=0.05)
-        else:
-            db.backup(target)
+        db.backup(target, progress=progress, sleep=0.01)
         checkpoint(target)

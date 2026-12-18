@@ -7,7 +7,7 @@
 import { fixtureUuid } from './fixtures/ids'
 import { expect, test } from 'claude-code/testing'
 import type { Call, Ctx, Flags, Judgement } from './model'
-import { classifyPath, connectorDirection, judge, targetsOf } from './classify'
+import { classifyPath, connectorDirection, judge, sharedMemoryOp, targetsOf } from './classify'
 import { maskPath, parseCommand } from './bash'
 import type { ParsedCommand } from './bash'
 import { assignedSecrets, findSecrets, fingerprint, MASK, maskKeyFile, maskSecrets, slowFingerprint } from './secrets'
@@ -683,6 +683,10 @@ test('fingerprint is stable and salted', async () => {
 
 // ---------------------------------------------------------------------------
 // targetsOf, rules, helpers
+
+test('an agent-written KITE query is a local read', () => {
+  expect(sharedMemoryOp('mcp__kite_memory__query')).toBe('read')
+})
 
 test('targetsOf a Read', () => {
   expect(targetsOf(read('src/a.ts'), CTX)).toEqual([r('src/a.ts')])

@@ -41,6 +41,7 @@ from memoket_kite.agent.storage.maintenance.recovery import (
     repair_memory,
 )
 from memoket_kite.agent.storage.notes.codebook import printable
+from memoket_kite.agent.storage.private import read_private
 from memoket_kite.agent.storage.store import MemoryFile, open_file
 from memoket_kite.errors import ConfigurationError
 from memoket_kite.governance.policy import kite_home
@@ -58,6 +59,7 @@ FIELDS = {
     "note": "the note",
 }
 REFUSED = {
+    "read_only": "contains a read-only note id from attached memory",
     "invalid": "is empty, too long or not allowed here",
     "secret": "holds a secret",
     "never": "holds a class the policy never stores",
@@ -184,7 +186,7 @@ def configure_memory(commands: argparse._SubParsersAction, files: argparse.Argum
     shown.set_defaults(run=_receipts)
 
     kept = commands.add_parser(
-        "memory", help="check, repair, back up, review or tidy the shared memory"
+        "memory", help="attach, check, repair, back up, review or tidy shared memory"
     )
     upkeep = kept.add_subparsers(required=True, metavar="ACTION")
     health = upkeep.add_parser(
@@ -267,6 +269,21 @@ def configure_memory(commands: argparse._SubParsersAction, files: argparse.Argum
         "under the rules of this KITE folder",
     )
     imported.set_defaults(run=_memory_import)
+    attach = upkeep.add_parser(
+        "attach", parents=[files], help="attach existing memory to a project as read-only notes"
+    )
+    attach.add_argument("path", type=Path, metavar="PATH")
+    attach.add_argument("--name")
+    attach.add_argument("--project", type=Path, metavar="DIR")
+    attach.set_defaults(run=_memory_attach)
+    detach = upkeep.add_parser("detach", parents=[files], help="detach memory by name")
+    detach.add_argument("name", metavar="NAME")
+    detach.set_defaults(run=_memory_detach)
+    attached = upkeep.add_parser("attached", parents=[files], help="list attached memory")
+    attached.set_defaults(run=_memory_attached)
+    private = upkeep.add_parser("private", help="show sentences held locally for a codebook")
+    private.add_argument("path", type=Path, metavar="PATH")
+    private.set_defaults(run=_memory_private, home=None, memory=None)
     due = upkeep.add_parser(
         "review", parents=[location], help="list old todos, near-duplicates and unused notes"
     )
@@ -304,6 +321,75 @@ def _memory(args: argparse.Namespace) -> AgentMemory:
 
 def _interactive() -> bool:
     return all(stream is not None and stream.isatty() for stream in (sys.stdin, sys.stdout))
+
+
+def _attachment_count(item: dict) -> str:
+    count = item["notes"]
+    return f"{item['name']}: {count} note{'s' if count != 1 else ''}"
+
+
+def _preview_attachment(info: dict) -> None:
+    print(
+        f"{_attachment_count(info)}, {info['shared']} shared, "
+        f"{info['summarized']} held, {info['withheld']} withheld"
+    )
+    print(
+        "held by class: " + (", ".join(f"{key} {n}" for key, n in info["held"].items()) or "none")
+    )
+    for grant in info["grants"]:
+        print(
+            f"grant {grant.id}: {grant.agent} can read {', '.join(grant.classes)} until {grant.expires}"
+        )
+
+
+def _memory_attach(args: argparse.Namespace) -> int:
+    name = _memory(args).attach(args.path, args.name, _preview_attachment)
+    print(f"attached {name}")
+    return 0
+
+
+def _memory_detach(args: argparse.Namespace) -> int:
+    _memory(args).detach(args.name)
+    print(f"detached {args.name}")
+    return 0
+
+
+def _memory_attached(args: argparse.Namespace) -> int:
+    rows = [("NAME", "PROJECT", "NOTES", "STATUS", "PATH")]
+    for item in _memory(args).list_attached():
+        rows.append(
+            (
+                item["name"],
+                printable(item["project"]),
+                str(item["notes"]),
+                item["status"],
+                printable(str(item["path"])),
+            )
+        )
+        if item.get("detail"):
+            print(f"{item['name']}: {printable(item['detail'])}", file=sys.stderr)
+    print_table(rows)
+    return 0
+
+
+def _memory_private(args: argparse.Namespace) -> int:
+    _memory(args)._require_person()
+    sentences = read_private(args.path)
+    if not sentences:
+        print("no private sentences")
+        return 0
+    rows = [("SESSION", "LINE", "PLACEHOLDER", "SENTENCE")]
+    for item in sentences:
+        rows.append(
+            (
+                printable(item.session_id),
+                printable(item.line_id),
+                printable(item.placeholder),
+                printable(item.original),
+            )
+        )
+    print_table(rows)
+    return 0
 
 
 def _grants(args: argparse.Namespace) -> int:
@@ -420,6 +506,8 @@ def _recall(args: argparse.Namespace) -> int:
         print("no matching notes")
     if found.get("expired"):
         print(f"expired: {found['expired']}")
+    if found.get("held_matches"):
+        print(f"held matches: {found['held_matches']}")
     _print_notes(found)
     return 0
 
@@ -452,6 +540,11 @@ def _overview(args: argparse.Namespace) -> int:
         print(f"notes: {totals['shared']} shared, {totals['summarized']} held")
         if totals.get("expired"):
             print(f"expired: {totals['expired']}")
+    if sources := seen.get("attached"):
+        if sources["status"] != "ok":
+            print(f"attached memory: {sources['status']}")
+        for source in sources.get("attached", []):
+            print(f"{_attachment_count(source)} ({source['status']})")
     if "review" in seen:
         print(f"due for review: {seen['review']['count']} (kite memory review lists them)")
     _print_notes(seen)
@@ -464,6 +557,9 @@ def _forget(args: argparse.Namespace) -> int:
         print(f"forgot {note_id}")
     for note_id in result["not_found"]:
         print(f"not found: {note_id}", file=sys.stderr)
+    if result.get("read_only"):
+        print(result["guidance"], file=sys.stderr)
+        return 1
     return 1 if result["not_found"] else 0
 
 
@@ -688,7 +784,7 @@ def _memory_repair(args: argparse.Namespace) -> int:
 WHY = {
     "old-todo": "todo older than 30 days",
     "similar": "nearly repeats {like}",
-    "unused": "no recent recall or history read",
+    "unused": "no recent recall, history or query returned this note",
 }
 
 
@@ -769,7 +865,7 @@ def _receipt_row(record: dict) -> tuple[str, str, str, str, str]:
     """One receipt as a table row; keys an older receipt lacks count as absent."""
     actions = Counter(note.get("action", "") for note in record.get("notes", []))
     done = [f"{count} {DONE.get(action, action)}" for action, count in actions.items()]
-    for key in ("withheld", "refused", "expired"):
+    for key in ("withheld", "refused", "expired", "stopped"):
         if record.get(key):
             done.append(f"{record[key]} {key}")
     if record.get("op") == "prune":
@@ -777,6 +873,10 @@ def _receipt_row(record: dict) -> tuple[str, str, str, str, str]:
     for key in ("forgot", "moved", "superseded", "merged", "withdrawn", "extended"):
         if record.get(key):
             done.append(f"{len(record[key])} {'forgotten' if key == 'forgot' else key}")
+    if receipts.is_aggregate_query(record):
+        done.append("aggregate query")
+    if record.get("attached"):
+        done.append(record["attached"])
     if record.get("grant"):
         done.append(f"{record['grant']} ({record['how']}), {', '.join(record['classes'])}")
     if record.get("since"):

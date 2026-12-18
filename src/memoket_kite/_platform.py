@@ -42,6 +42,7 @@ FILE_ATTRIBUTE_REPARSE_POINT = 0x400
 FILE_FLAG_BACKUP_SEMANTICS = 0x02000000
 FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000
 FILE_ATTRIBUTE_TAG_INFO_CLASS = 9  # FileAttributeTagInfo in FILE_INFO_BY_HANDLE_CLASS
+LOCKFILE_FAIL_IMMEDIATELY = 0x1
 LOCKFILE_EXCLUSIVE_LOCK = 0x2
 TOKEN_QUERY = 0x0008
 TOKEN_USER = 1  # TOKEN_INFORMATION_CLASS
@@ -255,7 +256,12 @@ def held_by_another(error: BaseException | None, status: os.stat_result | None =
 
 
 def open_file(
-    path: str | os.PathLike[str], flags: int, mode: int = 0o777, *, repair: bool = False
+    path: str | os.PathLike[str],
+    flags: int,
+    mode: int = 0o777,
+    *,
+    repair: bool = False,
+    share_delete: bool = False,
 ) -> int:
     """Open a file, refusing Windows reparse points and protecting private files."""
     if not windows():
@@ -278,7 +284,7 @@ def open_file(
     descriptor = _create(
         path,
         access,
-        SHARE_OPEN,
+        SHARE_ALL if share_delete else SHARE_OPEN,
         disposition,
         FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
         private=private,
@@ -453,19 +459,30 @@ def in_use(path: str | os.PathLike[str]) -> bool:
     return False
 
 
-def lock(descriptor: int) -> None:
-    """Wait for an exclusive lock on the file or its first byte on Windows."""
+def lock(descriptor: int, *, wait: Callable[[], None] | None = None) -> None:
+    """Acquire an exclusive lock, calling wait on contention when supplied."""
     if not windows():
         import fcntl
 
-        fcntl.flock(descriptor, fcntl.LOCK_EX)
-        return
+        flags = fcntl.LOCK_EX | (fcntl.LOCK_NB if wait else 0)
+        while True:
+            try:
+                fcntl.flock(descriptor, flags)
+                return
+            except BlockingIOError:
+                if wait is None:
+                    raise
+                wait()
     api = _windows_api()
     overlapped = OVERLAPPED()
-    if not api.kernel32.LockFileEx(
-        _handle(descriptor), LOCKFILE_EXCLUSIVE_LOCK, 0, 1, 0, ctypes.byref(overlapped)
+    flags = LOCKFILE_EXCLUSIVE_LOCK | (LOCKFILE_FAIL_IMMEDIATELY if wait else 0)
+    while not api.kernel32.LockFileEx(
+        _handle(descriptor), flags, 0, 1, 0, ctypes.byref(overlapped)
     ):
-        raise _fail()
+        error = _fail()
+        if wait is None or winerror(error) != ERROR_LOCK_VIOLATION:
+            raise error
+        wait()
 
 
 def unlock(descriptor: int) -> None:

@@ -8,10 +8,11 @@ import io
 import json
 import os
 import re
+import secrets
 import stat
 from collections import Counter
-from collections.abc import Sequence
-from contextlib import AbstractContextManager, suppress
+from collections.abc import Iterator, Sequence
+from contextlib import AbstractContextManager, contextmanager, nullcontext, suppress
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -21,14 +22,16 @@ from memoket_kite._durable import (
     UnsafeLocation,
     change_mode,
     check_managed_folder,
-    exclusive_lock,
     fsync_directory,
+    list_managed,
     place,
     private_directory,
     remove_file,
     remove_managed,
     stage,
 )
+from memoket_kite.agent.notes import QueryTimeout
+from memoket_kite.agent.storage.locks import exclusive_lock
 from memoket_kite.agent.storage.receipts import (
     SHORTEST,
     Receipt,
@@ -52,10 +55,38 @@ _NO_FOLLOW = getattr(os, "O_NOFOLLOW", 0)
 
 def append(path: Path, receipt: Receipt, at: str) -> None:
     """Append one receipt, stamped `at`, to the log at `path`."""
-    append_record(path, receipt.as_record(at))
+    record = receipt.as_record(at)
+    try:
+        append_record(path, record)
+    except QueryTimeout:
+        if not receipt.stopped:
+            raise
+        # An expired reader cannot wait for a busy receipt writer.
+        run = secrets.token_hex(16)
+        folder = path.with_suffix(".stopped")
+        try:
+            private_directory(folder)
+            data = encode_record(record | {"run": run})
+            place(stage(folder, data), folder / f"{run}.jsonl")
+        except OSError as error:
+            raise StorageError(f"could not save the stopped receipt: {error}") from error
 
 
-def _recorded(log: Path, record: dict, data: bytes) -> bool:
+def _stopped(path: Path) -> Iterator[tuple[Path, dict]]:
+    """Read complete pending timeout receipts without waiting on the live log."""
+    folder = path.with_suffix(".stopped")
+    for name in list_managed(folder, re.compile(r"[0-9a-f]{32}\.jsonl")):
+        entry = folder / name
+        data = _log_data(entry)
+        if data is None:
+            continue
+        record = parse_record(data)
+        if not record or not record.get("stopped") or record.get("run") != entry.stem:
+            raise StorageError(f"invalid stopped receipt in {entry}")
+        yield entry, record
+
+
+def _contains_receipt(log: Path, record: dict, data: bytes) -> bool:
     run = record.get("run")
     for line in io.BytesIO(_bytes(log)):
         if not line.endswith(b"\n"):
@@ -67,6 +98,25 @@ def _recorded(log: Path, record: dict, data: bytes) -> bool:
     return False
 
 
+@contextmanager
+def _guarded_append(path: Path) -> Iterator[None]:
+    """Keep the old generation visible until an attachment receipt is flushed and closed."""
+    logs = [_bytes(log) for log in [path, *reversed(archives(path))]]
+    while len(logs) > 1 and not logs[-1]:
+        logs.pop()
+    _stage_generation(path, logs)
+    try:
+        yield
+        remove_file(_merging(path) / _GENERATION)
+    except BaseException:
+        # The mark keeps the old logs authoritative even if restoration is interrupted.
+        with suppress(OSError, StorageError):
+            _switch(path)
+        raise
+    with suppress(OSError, StorageError):
+        _discard(path)
+
+
 def append_record(
     path: Path, record: dict, *, rotate_at: int | None = None, once: bool = False
 ) -> None:
@@ -75,48 +125,55 @@ def append_record(
     limit = rotate_at or ROTATE_BYTES
     try:
         with _log_lock(path):
-            _settle(path, appending=True)
+            attachment = record.get("op") in ("attach", "detach")
+            _settle(path, appending=not attachment)
             if once:
                 logs = [path, *archives(path)]
                 if _platform.windows():
                     logs.append(_rotating(path))
                 for log in logs:
-                    if _recorded(log, record, data):
+                    if _contains_receipt(log, record, data):
                         # A crash could have left the complete line just before fsync.
                         with os.fdopen(_open_log(log, os.O_RDWR), "r+b") as handle:
                             os.fsync(handle.fileno())
                         fsync_directory(path.parent)
                         return
-            created = not os.path.lexists(path)
-            descriptor = _open_live(path)
-            try:
-                end, partial = _complete_end(descriptor)
-                gap = partial if end else any(os.path.lexists(log) for log in archives(path))
-                if partial:
-                    os.ftruncate(descriptor, end)
-                if end and end + len(data) > limit:
-                    os.close(descriptor)
-                    descriptor = -1
-                    rotated, missing = _rotate(path)
-                    created |= rotated
-                    gap |= missing
-                    descriptor = _open_live(path)
-                if gap and well_formed(record):
-                    data = encode_record(record | {"coverage": record["at"]})
-                written = 0
-                while written < len(data):
-                    count = os.write(descriptor, data[written:])
-                    if count == 0:
-                        raise OSError("the file took no more bytes")
-                    written += count
-                os.fsync(descriptor)
-            finally:
-                if descriptor >= 0:
-                    os.close(descriptor)
-        if created:
-            fsync_directory(path.parent)
+            with _guarded_append(path) if attachment else nullcontext():
+                _append_locked(path, record, data, limit)
     except OSError as error:
         raise StorageError(f"could not write the receipt to {path}: {error}") from error
+
+
+def _append_locked(path: Path, record: dict, data: bytes, limit: int) -> None:
+    """The caller must hold the receipt log lock."""
+    created = not os.path.lexists(path)
+    descriptor = _open_live(path)
+    try:
+        end, partial = _complete_end(descriptor)
+        gap = partial if end else any(os.path.lexists(log) for log in archives(path))
+        if partial:
+            os.ftruncate(descriptor, end)
+        if end and end + len(data) > limit:
+            previous, descriptor = descriptor, -1
+            os.close(previous)
+            rotated, missing = _rotate(path)
+            created |= rotated
+            gap |= missing
+            descriptor = _open_live(path)
+        if gap and well_formed(record):
+            data = encode_record(record | {"coverage": record["at"]})
+        written = 0
+        while written < len(data):
+            count = os.write(descriptor, data[written:])
+            if count == 0:
+                raise OSError("the file took no more bytes")
+            written += count
+        os.fsync(descriptor)
+        if created:
+            fsync_directory(path.parent)
+    finally:
+        if descriptor >= 0:
+            os.close(descriptor)
 
 
 def stamp(path: Path) -> tuple[tuple[int, int, int] | None, ...]:
@@ -201,6 +258,12 @@ def _read_all(path: Path) -> tuple[Records, bool, int]:
             incomplete = True
             records.continuous_from = len(records)
         size += length
+    try:
+        for entry, record in _stopped(path):
+            if not any(isinstance(row, dict) and row.get("run") == entry.stem for row in records):
+                records.append(record)
+    except OSError as error:
+        raise StorageError(f"cannot read stopped receipts: {error}") from error
     return records, incomplete, size
 
 
@@ -503,6 +566,7 @@ def _switch(path: Path) -> None:
                 f"{target} is not the log merged in {folder}, which KITE keeps until it is; "
                 f"move {folder} away to keep the logs as they are",
             )
+    remove_file(_rotating(path), reject_links=True)
     fsync_directory(path.parent)
     remove_file(folder / _GENERATION)
     _discard(path)
@@ -531,6 +595,12 @@ def _settle(path: Path, *, appending: bool = False) -> None:
         raise PermissionError(
             errno.EACCES, "cannot finish receipt rotation. Close other readers and retry", str(path)
         )
+    for entry, record in _stopped(path):
+        data = encode_record(record)
+        if not any(_contains_receipt(log, record, data) for log in _logs(path)):
+            _append_locked(path, record, data, ROTATE_BYTES)
+        remove_file(entry)
+        fsync_directory(entry.parent)
 
 
 def _discard(path: Path) -> None:

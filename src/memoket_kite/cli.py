@@ -85,7 +85,7 @@ def _parser() -> argparse.ArgumentParser:
     serve.add_argument(
         "--read-only",
         action="store_true",
-        help="offer overview, recall, history and access requests for this session",
+        help="offer overview, recall, query, history and access requests for this session",
     )
     # Kept as text: Path("") reads as ".", which would hide an empty placeholder.
     serve.add_argument(

@@ -14,7 +14,6 @@ from pathlib import Path
 from memoket_kite import _platform
 from memoket_kite._durable import (
     check_files,
-    exclusive_lock,
     fsync_directory,
     place,
     remove_file,
@@ -39,6 +38,7 @@ from memoket_kite.agent.storage.files import (
     free_backup,
     memory_location,
 )
+from memoket_kite.agent.storage.locks import exclusive_lock
 from memoket_kite.agent.storage.notes.codebook import (
     check_tree,
     empty_memory,

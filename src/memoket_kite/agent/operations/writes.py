@@ -21,7 +21,14 @@ from memoket_kite.agent.operations.screening import FieldClasses, ScreenedNote, 
 from memoket_kite.agent.storage.accounts import index as access_index
 from memoket_kite.agent.storage.erasure.fingerprint import Fingerprint, canonical, note_fingerprints
 from memoket_kite.agent.storage.notes.edit import Edit
-from memoket_kite.agent.storage.notes.records import Draft, Note, Source, Writer, expired
+from memoket_kite.agent.storage.notes.records import (
+    Draft,
+    Note,
+    Source,
+    Writer,
+    expired,
+    is_attached_id,
+)
 from memoket_kite.agent.storage.notes.revisions import linked_notes
 from memoket_kite.agent.storage.receipts import Receipt
 from memoket_kite.governance import Decision, NoteFacts, Policy, Request
@@ -30,6 +37,7 @@ from memoket_kite.governance.policy import FORGOTTEN, place_of
 FORGOTTEN_RULE = "kite.write.forgotten"
 INVALID = "kite.write.invalid"
 REPLACES = "kite.write.replaces"
+READ_ONLY = "kite.write.read-only"
 SECRET_NOTICE = (
     "KITE did not store a secret. The person can keep it in the system keychain with: "
     "kite secret add NAME"
@@ -121,7 +129,9 @@ class _WriteContext:
     edit: Edit
     at: str
     known: _Matches
-    eligible: frozenset[str]
+    readable: Sequence[tuple[Note, str]]
+    conflicts: set[str]
+    removable: dict[str, Note]
     reserved: set[str]
     predecessors: dict[str, Note]
 
@@ -134,6 +144,7 @@ class _Stored:
     rule: str
     existing: bool
     readable: bool
+    eligible_for_update_hint: bool
 
 
 def _suggestions(
@@ -153,10 +164,14 @@ def _suggestions(
             row["existing"] = True
             receipt.disclosed(item.id, "existing", item.rule)
             continue
-        similar = recall.similar(fingerprint, item.draft, readable, batch, retired)
-        if similar:
-            row["similar"] = [note_id for note_id, _ in similar]
-            for note_id, rule in similar:
+        field = "similar"
+        hints = recall.similar(fingerprint, item.draft, readable, batch, retired)
+        if not hints and item.eligible_for_update_hint and receipt.project is not None:
+            field = "may_supersede"
+            hints = recall.update_hints(item.draft, readable, retired, receipt.project)
+        if hints:
+            row[field] = [note_id for note_id, _ in hints]
+            for note_id, rule in hints:
                 if rule is not None:
                     receipt.disclosed(note_id, "share", rule)
         if item.readable:
@@ -183,18 +198,21 @@ class Batch:
         self.items: list[tuple[secret_names.SecretName, str]] = []
         self.refused: list[dict[str, object]] = []
         self.missing: dict[str, None] = {}
-        self.checked, invalid, rejected = screen_batch(notes, reader.policy)
+        checked, invalid, rejected = screen_batch(notes, reader.policy)
         for index, invalid_field in invalid.items():
             self.receipt.decided(INVALID)
             self.refused.append(_refused(index, invalid_field, "invalid", INVALID))
-        if reader.project is None and any(note.scope == "project" for _, note in self.checked):
+        self.copies = secret_offers.detect(checked, rejected).copies if copies is None else copies
+        self.checked = []
+        for index, draft in checked:
+            if any(map(is_attached_id, draft.replaces or draft.supersedes)):
+                field = "replaces" if draft.replaces else "supersedes"
+                self.receipt.decided(READ_ONLY)
+                self.refused.append(_refused(index, field, "read_only", READ_ONLY))
+            else:
+                self.checked.append((index, draft))
+        if self.reader.project is None and any(note.scope == "project" for _, note in self.checked):
             raise NoteError(NO_PROJECT)
-        self.copies = (
-            secret_offers.detect(self.checked, rejected).copies if copies is None else copies
-        )
-        self.replacements = {old for _, note in self.checked for old in note.replaces}
-        self.predecessors = {old for _, note in self.checked for old in note.supersedes}
-        self.conflicts = self.replacements & self.predecessors
 
     def _protect_retries(self, known: _Matches, today: str) -> set[str]:
         reserved = set()
@@ -216,7 +234,7 @@ class Batch:
         unavailable = [
             old
             for old in note.replaces
-            if old not in context.eligible or (old in context.reserved and old != retry)
+            if old not in context.removable or (old in context.reserved and old != retry)
         ]
         if unavailable:
             self.missing.update(dict.fromkeys(unavailable))
@@ -247,6 +265,7 @@ class Batch:
         edit, at = context.edit, context.at
         caller = self.reader.caller
         readable = False
+        eligible_for_update_hint = False
         if found is not None:
             note_id = found
             if existing is not None:
@@ -269,6 +288,12 @@ class Batch:
                 item = secret_names.SecretName(access_index.memory_id(self.path), name, note_id, at)
                 self.items.append((item, value))
             if not expired(note, at[:10]):
+                eligible_for_update_hint = (
+                    caller.origin == "agent"
+                    and index not in self.values
+                    and not note.replaces
+                    and not note.supersedes
+                )
                 if caller.origin == "agent":
                     context.known.own[match_key(note)] = note_id
                 facts = _draft_facts(caller, self.reader.project_id, note, by=caller.name)
@@ -277,7 +302,41 @@ class Batch:
             if old != note_id:
                 edit.supersede(context.predecessors[old], note_id, by=caller.name, at=at)
                 self.receipt.superseded.append(old)
-        return _Stored(index, note, note_id, rule, found is not None, readable)
+        return _Stored(
+            index,
+            note,
+            note_id,
+            rule,
+            existing=found is not None,
+            readable=readable,
+            eligible_for_update_hint=eligible_for_update_hint,
+        )
+
+    def _context(
+        self, edit: Edit, candidates: Sequence[Note], at: str, key: Callable[[Note], Key]
+    ) -> _WriteContext:
+        today = at[:10]
+        reader = self.reader
+        replacements = {old for _, note in self.checked for old in note.replaces}
+        predecessors = {old for _, note in self.checked for old in note.supersedes}
+        current = [
+            note for note in candidates if note.superseded_at is None and not expired(note, today)
+        ]
+        readable = reader.readable(current)
+        known = _known(reader, current, readable, key)
+        eligible = removable(candidates, replacements, reader.caller, reader)
+        return _WriteContext(
+            edit=edit,
+            at=at,
+            known=known,
+            readable=readable,
+            conflicts=replacements & predecessors,
+            removable=eligible,
+            reserved=self._protect_retries(known, today) if eligible else set(),
+            predecessors={n.id: n for n in candidates if n.id in predecessors}
+            if predecessors
+            else {},
+        )
 
     def apply(
         self,
@@ -289,18 +348,7 @@ class Batch:
     ) -> dict[str, list[object]]:
         today = at[:10]
         reader, receipt = self.reader, self.receipt
-        current = [
-            note for note in candidates if note.superseded_at is None and not expired(note, today)
-        ]
-        readable = reader.readable(current)
-        known = _known(reader, current, readable, key)
-        targets = (
-            {n.id: n for n in candidates if n.id in self.predecessors} if self.predecessors else {}
-        )
-        removable_notes = removable(candidates, self.replacements, reader.caller, reader)
-        eligible = frozenset(removable_notes)
-        reserved = self._protect_retries(known, today) if eligible else set()
-        context = _WriteContext(edit, at, known, eligible, reserved, targets)
+        context = self._context(edit, candidates, at, key)
         stored = []
         for index, note in self.checked:
             if index in self.copies:
@@ -310,7 +358,7 @@ class Batch:
                     | {"notice": SECRET_NOTICE}
                 )
                 continue
-            if self.conflicts.intersection(note.replaces or note.supersedes):
+            if context.conflicts.intersection(note.replaces or note.supersedes):
                 field = "replaces" if note.replaces else "supersedes"
                 receipt.decided(INVALID)
                 self.refused.append(_refused(index, field, "invalid", INVALID))
@@ -320,7 +368,7 @@ class Batch:
             )
             found, existing = (None, None)
             if not expired(note, today) and index not in self.values:
-                found, existing = known.resolve_match(note, receipt)
+                found, existing = context.known.resolve_match(note, receipt)
             retry = found if existing is None else None
             if decision.action != "store" and not (retry and decision.rule == FORGOTTEN_RULE):
                 receipt.decided(decision.rule)
@@ -336,13 +384,17 @@ class Batch:
         _rebind_links(edit, reader.project, stored)
         kept = {item.id for item in stored}
         replaced = {old for item in stored for old in item.draft.replaces} - kept
-        gone = [n for ident, n in removable_notes.items() if ident in replaced]
+        gone = [n for ident, n in context.removable.items() if ident in replaced]
         retired = remove(edit, gone, reader.caller, "replaced", at, receipt)
         retired.update(receipt.superseded)
+        return self.result(_suggestions(stored, receipt, context.readable, fingerprint, retired))
+
+    def result(self, stored: list[dict[str, object]]) -> dict[str, list[object]]:
+        receipt = self.receipt
         self.refused.sort(key=lambda entry: entry["index"])
         receipt.refused = len(self.refused)
         result = {
-            "stored": _suggestions(stored, receipt, readable, fingerprint, retired),
+            "stored": stored,
             "refused": self.refused,
             "forgot": receipt.forgot,
             "not_found": list(self.missing),
@@ -375,11 +427,14 @@ def _owns(caller: Caller, note: Note) -> bool:
     )
 
 
-def _writable_ids(notes: Sequence[Note], reader: Reader | None) -> set[str]:
-    """A session approval only permits reading."""
-    if reader is None:
-        return set()
-    return {n.id for n, rule in reader.readable(notes) if rule != "kite.read.once"}
+def _writable_ids(notes: Sequence[Note], caller: Caller, reader: Reader | None) -> set[str]:
+    """Owners can write their own notes. Session approvals only permit reading."""
+    if caller == PERSON:
+        return {note.id for note in notes}
+    writable = {note.id for note in notes if _owns(caller, note)}
+    if reader is not None:
+        writable.update(n.id for n, rule in reader.readable(notes) if rule != "kite.read.once")
+    return writable
 
 
 def _predecessors(candidates: dict[str, Note], draft: ScreenedNote, reader: Reader) -> set[str]:
@@ -392,12 +447,7 @@ def _predecessors(candidates: dict[str, Note], draft: ScreenedNote, reader: Read
         and note.scope == draft.scope
         and note.superseded_at is None
     ]
-    shared = _writable_ids(possible, reader) if reader.project else set()
-    return {
-        note.id
-        for note in possible
-        if reader.caller == PERSON or _owns(reader.caller, note) or note.id in shared
-    }
+    return _writable_ids(possible, reader.caller, reader if reader.project else None)
 
 
 def removable(
@@ -414,8 +464,8 @@ def removable(
     possible = [note for note in candidates if chain or note.id in ids]
     protected: set[str] = set()
     if caller.origin == "agent":
-        shared = _writable_ids(possible, reader)
-        possible = [note for note in possible if _owns(caller, note) or note.id in shared]
+        writable = _writable_ids(possible, caller, reader)
+        possible = [note for note in possible if note.id in writable]
         protected = {
             note.id for note in possible if note.sources is not None and not _owns(caller, note)
         }

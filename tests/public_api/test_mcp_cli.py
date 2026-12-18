@@ -253,3 +253,13 @@ def test_cli_rejects_empty_models(tmp_path, monkeypatch, capsys, option, value, 
     assert output.out == ""
     assert f"argument {option}: model cannot be empty" in output.err
     factory.assert_not_called()
+
+
+@pytest.mark.parametrize("filename", ["mcp.md", "agent-memory.md"])
+def test_private_store_guides_cover_access_and_rollback(filename):
+    path = Path(__file__).resolve().parents[2] / "docs" / filename
+    guide = " ".join(path.read_text(encoding="utf-8").split())
+    assert "kite memory private PATH" in guide and "<file>.kite/private.sqlite3" in guide
+    assert "reduces what reaches the model provider" in guide
+    assert "no private sentences" in guide and "removes only that call's rows" in guide
+    assert not set("\u2013\u2014").intersection(guide)

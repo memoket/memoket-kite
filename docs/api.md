@@ -169,12 +169,17 @@ Exports include placeholders and receipts but omit both tables.
   `supersedes` and `replaces`. Use `supersedes=[note_id]` to keep an earlier
   decision in history. The `replaces` field requests permanent removal.
 - `overview()`, `recall(query, *, all_projects=False, limit=8)`,
-  `history(note_id, *, all_projects=False)`, `remember(notes)` and
+  `query(plan)`, `history(note_id, *, all_projects=False)`, `remember(notes)` and
   `forget(ids, *, reason="unspecified", chain=False)` return the dictionaries in the
   [tool guide](agent-memory.md#memory-tools). A note that exceeds its limits receives an
   individual refusal with code `invalid`. Secret refusals include a `notice` pointing
   the owner to [`kite secret add`](agent-memory.md#keep-a-secret-in-the-system-keychain).
   The memory stores only a screened placeholder for a keychain item.
+- The `AgentMemory` constructor accepts `query_seconds` (default 10) for
+  [local read deadlines](agent-memory.md#read-time-limits). Exceeding the limit
+  raises `memoket_kite.agent.notes.QueryTimeout`, a subclass of `KiteError`.
+- For `query(plan)`, pass the inner [plan dictionary](agent-memory.md#query-with-a-plan)
+  directly, for example `memory.query({"where": {"classes": ["health"]}, "select": "count"})`.
 - With `PERSON`, use `extend(note_id, valid_until)` to extend the last day a dated
   note applies. Use YYYY-MM-DD in UTC.
 - `review(*, all_projects=False)` lists notes due for review, `projects()` lists the
@@ -195,7 +200,7 @@ Exports include placeholders and receipts but omit both tables.
   `accept_policy` accepts, before anything is installed. See
   [Back up and move](agent-memory.md#back-up-and-move).
 - `NoteError` reports invalid call arguments or a missing project for a project write.
-  `PolicyFileError` reports a policy that prevents recall, history or remember. Both derive from `KiteError`.
+  `PolicyFileError` reports a policy that prevents recall, query, history or remember. Both derive from `KiteError`.
 
 
 `Memory.load` refuses governed XML with `StorageError` because its

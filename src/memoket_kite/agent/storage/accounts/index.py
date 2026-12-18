@@ -21,7 +21,6 @@ from memoket_kite._durable import (
     check_managed_folder,
     check_target,
     disk_spelling,
-    exclusive_lock,
     fsync_directory,
     list_managed,
     open_regular,
@@ -42,6 +41,7 @@ from memoket_kite.agent.storage.accounts.rows import (
 )
 from memoket_kite.agent.storage.dates import utc_stamp, valid_stamp
 from memoket_kite.agent.storage.files import free_backup, locate
+from memoket_kite.agent.storage.locks import exclusive_lock
 from memoket_kite.errors import StorageError
 
 if TYPE_CHECKING:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import builtins
 import ctypes
 import errno
 import io
@@ -14,6 +15,7 @@ import threading
 from collections.abc import Iterator
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
+from os import open as native_open
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -157,20 +159,24 @@ class FakeWindows:
             or (access & DELETE and not share & platform.FILE_SHARE_DELETE)
         )
 
-    def compatible(self, name, access, share):
+    def _open_handles(self, name):
         key = self.key(name)
         for fd, opened in list(self.handles.items()):
             try:
                 status = os.fstat(fd)
+                active = opened.key == (status.st_dev, status.st_ino)
             except OSError:
-                self.handles.pop(fd, None)
+                active = False
+            if not active:
+                if self.handles.get(fd) is opened:
+                    self.handles.pop(fd, None)
                 continue
-            if opened.key != (status.st_dev, status.st_ino):
-                self.handles.pop(fd, None)
-                continue
-            if opened.key == key and not (
-                self._shares(access, opened.share) and self._shares(opened.access, share)
-            ):
+            if opened.key == key:
+                yield opened
+
+    def compatible(self, name, access, share):
+        for opened in self._open_handles(name):
+            if not (self._shares(access, opened.share) and self._shares(opened.access, share)):
                 return False
         return True
 
@@ -195,7 +201,7 @@ class FakeWindows:
             if disposition == platform.CREATE_NEW:
                 return self._fail(platform.ERROR_FILE_EXISTS)
             # The reparse point itself: a stand-in descriptor that reports its tag.
-            handle = os.open(os.devnull, os.O_RDONLY)
+            handle = native_open(os.devnull, os.O_RDONLY)
             self.handles[handle] = Opened(os.fspath(name), access, share, flags, tag)
             return handle
         if existed and not self.compatible(name, access, share):
@@ -205,7 +211,7 @@ class FakeWindows:
         if access & GENERIC_WRITE and os.fspath(name) in self.read_only:
             return self._fail(platform.ERROR_ACCESS_DENIED)
         try:
-            handle = os.open(name, os_flags, 0o600)
+            handle = native_open(name, os_flags, 0o600)
         except FileNotFoundError:
             return self._fail(platform.ERROR_FILE_NOT_FOUND)
         except FileExistsError:
@@ -453,6 +459,15 @@ def simulated(monkeypatch: pytest.MonkeyPatch, **options: object) -> Iterator[Fa
         fake.handles.pop(fd, None)
         close(fd)
 
+    replace = os.replace
+
+    def replace_file(source, target, **kwargs):
+        # MoveFileExW cannot replace a destination with open handles, even
+        # when their sharing mode permits a second open for DELETE access.
+        if os.path.lexists(target) and any(fake._open_handles(target)):
+            raise access_denied(target)
+        return replace(source, target, **kwargs)
+
     def move(source, target, **kwargs):
         if os.path.lexists(target):
             raise platform.windows_error(platform.ERROR_ALREADY_EXISTS, target)
@@ -475,15 +490,35 @@ def simulated(monkeypatch: pytest.MonkeyPatch, **options: object) -> Iterator[Fa
         if kwargs.get("dir_fd") is None:
             fake.dacl(path)
 
-    def stream(path, mode="r", *args, **kwargs):
-        created = (
-            not isinstance(path, int)
-            and any(flag in mode for flag in "wax")
-            and not os.path.lexists(path)
+    def track_crt(path, fd, *, readable, writable):
+        status = os.fstat(fd)
+        if stat.S_ISREG(status.st_mode):
+            access = (GENERIC_READ if readable else 0) | (GENERIC_WRITE if writable else 0)
+            fake.handles[fd] = Opened(
+                os.fspath(path), access, platform.SHARE_OPEN, 0, key=(status.st_dev, status.st_ino)
+            )
+
+    def descriptor(path, flags, *args, **kwargs):
+        fd = native_open(path, flags, *args, **kwargs)
+        track_crt(
+            path,
+            fd,
+            readable=not flags & os.O_WRONLY,
+            writable=flags & (os.O_WRONLY | os.O_RDWR),
         )
-        result = open_stream(path, mode, *args, **kwargs)
+        return fd
+
+    def stream(file, mode="r", *args, **kwargs):
+        created = (
+            not isinstance(file, int)
+            and any(flag in mode for flag in "wax")
+            and not os.path.lexists(file)
+        )
+        result = open_stream(file, mode, *args, **kwargs)
+        if not isinstance(file, int) and not kwargs.get("opener"):
+            track_crt(file, result.fileno(), readable=result.readable(), writable=result.writable())
         if created:
-            fake.dacl(path)
+            fake.dacl(file)
         return result
 
     # SQLite creates its own files in C. Inheritance depends on the ACL at creation.
@@ -516,8 +551,11 @@ def simulated(monkeypatch: pytest.MonkeyPatch, **options: object) -> Iterator[Fa
         patch.setattr(platform, "make_read_only", locked)
         patch.setattr(os, "close", release)
         patch.setattr(os, "mkdir", make_directory)
+        patch.setattr(os, "open", descriptor)
+        patch.setattr(builtins, "open", stream)
         patch.setattr(io, "open", stream)
         patch.setattr(os, "rename", move)
+        patch.setattr(os, "replace", replace_file)
         # Python 3.10's pathlib caches these functions when it is imported.
         if (accessor := getattr(Path, "_accessor", None)) is not None:
             patch.setattr(accessor, "mkdir", make_directory)

@@ -961,7 +961,8 @@ function sharedDrafts(text: string, connector: string, rules: Rules): Draft[] {
     const when = whenOf(note.at)
     if (when !== undefined) d.when = when
     const by = str(note.by)
-    if (by === 'claude-code' || by === 'codex') d.origin = { label: by === 'codex' ? 'by Codex' : 'by Claude Code' }
+    if (id?.includes('.~')) d.origin = { label: 'attached memory' }
+    else if (by === 'claude-code' || by === 'codex') d.origin = { label: by === 'codex' ? 'by Codex' : 'by Claude Code' }
     drafts.push(d)
   }
   return drafts

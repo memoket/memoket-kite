@@ -6,7 +6,7 @@ import hashlib
 import json
 import re
 from collections import Counter
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import asdict, replace
 from heapq import heappop, heappush
 
@@ -20,12 +20,29 @@ from memoket_kite.agent.storage.notes.records import (
     NAME,
     Note,
     Source,
+    is_attached_id,
     xml_text,
 )
 from memoket_kite.governance._jstext import utf16_length
 from memoket_kite.governance.recognize import NOTE_FIELD_LIMIT
 
 _SOURCE_ID = re.compile(r"s[0-9a-f]{40}")
+
+
+def migrated_ids(ids: Iterable[str]) -> dict[str, str]:
+    """Assign the same writable names to a memory and its portable snapshots."""
+    renamed = {}
+    occupied = set(ids)
+    for old in sorted(filter(is_attached_id, occupied)):
+        seed = old.encode()
+        while True:
+            candidate = "m" + hashlib.sha256(seed).hexdigest()[:32]
+            if candidate not in occupied:
+                break
+            seed += b"\0"
+        occupied.add(candidate)
+        renamed[old] = candidate
+    return renamed
 
 
 def contribution_id(note_id: str, source: Source) -> str:

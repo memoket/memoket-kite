@@ -9,8 +9,9 @@ from datetime import datetime
 from typing import Any
 
 from memoket_kite.agent.access import grants
+from memoket_kite.agent.attached import AttachedNote
 from memoket_kite.agent.hosts.project import Project
-from memoket_kite.agent.notes import PERSON, Caller
+from memoket_kite.agent.notes import NO_DEADLINE, PERSON, Caller, Deadline, QueryTimeout
 from memoket_kite.agent.operations.screening import classify
 from memoket_kite.agent.storage.dates import utc_stamp
 from memoket_kite.agent.storage.notes.records import Note, expired, note_problem
@@ -29,9 +30,10 @@ class AccessRequest:
     eligible: tuple[str, ...]
     excluded: tuple[str, ...]
     classes: tuple[str, ...] = ()
-    classless: tuple[bytes, ...] = ()
+    specific_digests: tuple[bytes, ...] = ()
     class_scope: tuple[str, ...] = ()
     other_classes: tuple[str, ...] = ()
+    writers: tuple[str, ...] = ()
     snapshot: bytes = b""
     wanted: tuple[str, ...] = ()
     covered: tuple[tuple[str, str, str | None], ...] = ()
@@ -49,11 +51,11 @@ class SessionScopes:
     """Keep approvals separate so their union cannot authorize a combined hold."""
 
     classes: set[frozenset[str]] = field(default_factory=set)
-    classless: set[bytes] = field(default_factory=set)
+    specific_digests: set[bytes] = field(default_factory=set)
 
     def covers(self, hold: _Hold) -> bool:
         if hold.specific:
-            return hold.digest in self.classless
+            return hold.digest in self.specific_digests
         return any(hold.classes <= scope for scope in self.classes)
 
 
@@ -94,12 +96,27 @@ def visible_fields(
 
 
 ReadGroups = tuple[tuple[frozenset[str], str, str], ...]
+PartialReads = dict[AttachedNote, tuple[Iterator[frozenset[str]], set[str]]]
 
 
-def _read_classes(note: Note, policy: Policy) -> ReadGroups:
+def _read_classes(
+    note: Note, policy: Policy, deadline: Deadline, partial: PartialReads
+) -> ReadGroups:
     """Check both the union and each contribution with its own writer and trust."""
     if note_problem(note) is not None:
         return ((OUTSIDE_LIMITS, note.trust, note.by),)
+    if isinstance(note, AttachedNote):
+        windows, found = partial.pop(note, None) or (note.classifications(policy), set())
+        try:
+            while True:
+                deadline.check()
+                classes = next(windows, None)
+                if classes is None:
+                    return ((frozenset(found), note.trust, note.by),)
+                found.update(classes)
+        except QueryTimeout:
+            partial[note] = windows, found
+            raise
     primary = classify(note.text, note.source, note.topics, policy)[0]
     if not note.sources:
         return ((primary, note.trust, note.by),)
@@ -126,8 +143,11 @@ class Reader:
         policy: Policy,
         receipt: Receipt,
         once: SessionScopes | None = None,
+        deadline: Deadline = NO_DEADLINE,
+        partial: PartialReads | None = None,
     ) -> None:
         self.once = once
+        self.deadline = deadline
         self.covered: dict[str, tuple[str, str | None]] = {}
         self.requestable: set[str] = set()
         self.holds: dict[str, _Hold] = {}
@@ -138,6 +158,7 @@ class Reader:
         self._clock = clock
         self._load_grants = load_grants
         self._recognized = recognized
+        self._partial = partial if partial is not None else {}
         self.policy = policy
         self.receipt = receipt
         self.person = caller == PERSON
@@ -223,9 +244,10 @@ class Reader:
         decisions = {}
         decided = []
         for note in notes:
+            self.deadline.tick()
             groups = recognized.get(note)
             if groups is None:
-                groups = _read_classes(note, policy)
+                groups = _read_classes(note, policy, self.deadline, self._partial)
                 recognized[note] = groups
             place = place_of(note.scope, note.project, self.project_id)
             inputs = (groups, place, note.speaker, note.origin)
@@ -269,6 +291,7 @@ class Reader:
     ) -> list[dict[str, Any]]:
         rows = []
         for note, decision, classes in decided:
+            self.deadline.tick()
             self.receipt.decided(decision.rule)
             if decision.action == "withhold":
                 self.receipt.withheld += 1

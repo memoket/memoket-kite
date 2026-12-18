@@ -229,6 +229,35 @@ def holding(
     return found
 
 
+SERVICES = (
+    "gateway auth search billing storage metrics alerts queue worker "
+    "catalog profiles reports archive images exports mailer scheduler notifications"
+).split()
+
+
+def service_notes(service, index):
+    return [
+        {"text": f"{service} listens on port {8000 + index} in staging."},
+        {"text": f"Canary {service} in one region first.", "kind": "decision"},
+        {"text": f"Check {service} latency after rollout.", "kind": "todo"},
+    ]
+
+
+def fail_receipt(receipt):
+    raise StorageError("receipt unavailable")
+
+
+def assert_read_only(reader, key):
+    result = reader.forget([key])
+    assert result["read_only"] == [key] and not result["not_found"] and not result["forgot"]
+    for field in ("replaces", "supersedes"):
+        result = reader.remember([NoteInput("Move the demo.", **{field: [key]})])
+        assert result["refused"] == [
+            {"index": 0, "field": field, "code": "read_only", "rule": "kite.write.read-only"}
+        ]
+        assert not result["stored"] and not result["not_found"]
+
+
 def note_ids(found):
     return [row["id"] for row in found["notes"]]
 
@@ -240,3 +269,13 @@ def receipt_record(minute: int, op: str = "recall", **fields) -> dict:
 
 def receipt_lines(*records) -> bytes:
     return b"".join(json.dumps(r, separators=(",", ":")).encode() + b"\n" for r in records)
+
+
+def write_book(path, facts, vocab="", session="team-call", session_date="2026-02-01"):
+    path.write_text(
+        f"<codebook><vocab>{vocab}</vocab><timeline>"
+        f'<session id="{session}" date="{session_date}">{facts}</session>'
+        "</timeline></codebook>",
+        encoding="utf-8",
+    )
+    return path

@@ -12,6 +12,7 @@ from memoket_kite.agent.access import grants
 from memoket_kite.agent.hosts.project import Project
 from memoket_kite.agent.mcp import create_server
 
+from .helpers import SERVICES, service_notes, write_book
 from .helpers import anyio_backend as anyio_backend
 
 sdk = pytest.importorskip("mcp")
@@ -19,19 +20,7 @@ Client, types = sdk.Client, sdk.types
 
 pytestmark = pytest.mark.anyio
 AGENTS = ("codex", "claude-code")
-SERVICES = (
-    "gateway auth search billing storage metrics alerts queue worker "
-    "catalog profiles reports archive images exports mailer scheduler notifications"
-).split()
 RULE = {"once": "kite.read.once", "always": "kite.read.granted"}
-
-
-def _service_notes(service, index):
-    return [
-        {"text": f"{service} listens on port {8000 + index} in staging."},
-        {"text": f"Canary {service} in one region first.", "kind": "decision"},
-        {"text": f"Check {service} latency after rollout.", "kind": "todo"},
-    ]
 
 
 def _save(owner, private, text, marker, kind="fact"):
@@ -103,7 +92,10 @@ class Session:
         return payload
 
     async def task(self, label, ids, query, reason, answer):
-        read = await self.call("recall", query=query)
+        if isinstance(query, dict):
+            read = await self.call("query", plan=query)
+        else:
+            read = await self.call("recall", query=query)
         rows = [row for row in read["notes"] if row["id"] in ids]
         assert {row["id"] for row in rows} == set(ids)
         prior = self.decisions.get(label)
@@ -123,12 +115,13 @@ class Session:
 
 
 @pytest.mark.parametrize("mode", ["auto", "legacy"])
-async def test_only_tasks_that_need_held_notes_prompt_for_access(open_as, mode):
+@pytest.mark.parametrize("attached", [False, True])
+async def test_only_tasks_that_need_held_notes_prompt_for_access(open_as, mode, attached, tmp_path):
     private = {}
     codex, claude = [Session(open_as(agent), mode, private) for agent in AGENTS]
     async with codex.client, claude.client:
         for i, service in enumerate(SERVICES):
-            notes = _service_notes(service, i)
+            notes = service_notes(service, i)
             saved = await (codex, claude)[i % 2].call("remember", notes=notes)
             assert len(saved["stored"]) == 3
 
@@ -148,6 +141,22 @@ async def test_only_tasks_that_need_held_notes_prompt_for_access(open_as, mode):
         scan = _save(past, private, "Reschedule my MRI booked for Friday.", "MRI booked", "todo")
         _save(owner, private, "My salary review with Mira is on Tuesday.", "with Mira")
         _save(owner, private, "I have school pickup on Thursday.", "school pickup")
+
+        if attached:
+            owner.interactive = True
+            book = write_book(
+                tmp_path / "team.xml",
+                '<line id="a">My son has a field trip.</line>'
+                '<fact id="family" src="a">Reserve seat number twelve.</fact>'
+                '<fact id="health">My dentist is at the waterfront.</fact>',
+            )
+            owner.attach(book, "team", lambda _: None)
+            for note in owner.recall("team")["notes"]:
+                if note["by"] == "team":
+                    private[note["id"]] = (
+                        NoteInput(note["text"], source=note["source"]),
+                        (note["text"],),
+                    )
 
         for session in (codex, claude):
             overview = await session.call("overview")
@@ -170,6 +179,15 @@ async def test_only_tasks_that_need_held_notes_prompt_for_access(open_as, mode):
         assert codex.questions == {"money": 1} and claude.questions == {"health": 1}
         assert codex.calls["recall"] == claude.calls["recall"] == 20
         assert codex.calls["request_access"] == 1 and claude.calls["request_access"] == 2
+        if attached:
+            for session in (codex, claude):
+                for label in ("health", "family"):
+                    plan = {"where": {"part": ["team"], "classes": [label]}}
+                    (card,) = (await session.call("query", plan=plan))["notes"]
+                    for _ in range(2):
+                        await session.task(label, [card["id"]], plan, "Plan the trip.", "no")
+            assert codex.questions == {"money": 1, "health": 1, "family": 1}
+            assert claude.questions == {"health": 1, "family": 1}
 
 
 COSTS = ("cloud", "money")
@@ -267,7 +285,7 @@ def _seed_projects(open_as, tmp_path, mode, names, notes, project_of):
             needed.extend(SERVICES)
         services[name] = list(dict.fromkeys(needed))[:18]
         for i, service in enumerate(services[name]):
-            drafts = _service_notes(f"{name} {service}", i)
+            drafts = service_notes(f"{name} {service}", i)
             saved = owner.remember([NoteInput(**draft) for draft in drafts])
             assert len(saved["stored"]) == 3
         for group in local:

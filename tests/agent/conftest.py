@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from memoket_kite.agent import AgentMemory, Caller
+from memoket_kite.agent import PERSON, AgentMemory, Caller
 from memoket_kite.agent.hosts.project import Project
 from memoket_kite.agent.storage.maintenance.archive import NOTES_FILE, read_export
 from memoket_kite.agent.storage.maintenance.recovery import export_memory
@@ -24,12 +24,9 @@ from .helpers import minute_clock
 
 
 @pytest.fixture
-def home(tmp_path, monkeypatch) -> Path:
-    path = tmp_path / "kite-home"
-    monkeypatch.setenv("KITE_HOME", str(path))
-    monkeypatch.delenv("KITE_MEMORY", raising=False)
+def home(kite_home, monkeypatch) -> Path:
     monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
-    return path
+    return kite_home
 
 
 @pytest.fixture
@@ -105,6 +102,13 @@ def open_as(memory_file, home, demo) -> Callable[..., AgentMemory]:
     clock = minute_clock(start)
 
     return _memory_factory(memory_file, home, demo, clock)
+
+
+@pytest.fixture
+def owner(open_as) -> AgentMemory:
+    person = open_as(caller=PERSON)
+    person.interactive = True
+    return person
 
 
 class Clock:

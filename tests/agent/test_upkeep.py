@@ -22,6 +22,7 @@ from memoket_kite.agent.storage.notes.codebook import FORMAT
 from .helpers import (
     hold_health_notes,
     note_ids,
+    read_receipts,
     remember_id,
 )
 
@@ -116,13 +117,20 @@ def test_notes_nobody_recalled_for_ninety_days_come_up_for_review(memory_as, clo
     assert used not in [row["id"] for row in rows]
 
 
-def test_unused_review_requires_ninety_days_of_receipts(memory_as, clock):
+def test_unused_review_requires_ninety_days_of_receipts(memory_as, clock, monkeypatch):
+    monkeypatch.setenv("KITE_UNUSED_DAYS", "90")
     memory = memory_as()
-    memory.remember([NoteInput("Docs live in the handbook folder.")])
+    key = remember_id(memory, "Docs live in the handbook folder.")
     clock.advance(100)
     memory.receipts_path.unlink()
     found = memory.review()
-    assert found["notes"] == [] and found["usage_since"] is not None
+    assert found["notes"] == [] and found["usage_since"] is None
+    (first,) = read_receipts(memory)
+    clock.advance(89)
+    next_review = memory.review()
+    assert next_review["notes"] == [] and next_review["usage_since"] == first["at"]
+    clock.advance(2)
+    assert note_ids(memory.review()) == [key]
 
 
 @pytest.mark.parametrize("damage", ["live", "middle", "tail", "archive", "notes", "time"])

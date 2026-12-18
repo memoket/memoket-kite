@@ -153,10 +153,13 @@ def check_target(path: Path) -> None:
         raise UnsafeLocation(errno.EINVAL, "is not a regular file", str(path))
 
 
-def open_regular(path: Path, *, repair: bool = False) -> int:
+def open_regular(path: Path, *, repair: bool = False, share_delete: bool = False) -> int:
     """Open a regular file for reading without following a symlink or junction."""
     descriptor = _platform.open_file(
-        path, os.O_RDONLY | _NO_FOLLOW | _NO_WAIT | _platform.BINARY, repair=repair
+        path,
+        os.O_RDONLY | _NO_FOLLOW | _NO_WAIT | _platform.BINARY,
+        repair=repair,
+        share_delete=share_delete,
     )
     try:
         if not stat.S_ISREG(os.fstat(descriptor).st_mode):
@@ -335,14 +338,6 @@ def _check_access(descriptor: int, mode: int, group: int | None, path: Path) -> 
         raise PermissionError(errno.EPERM, f"did not take the group {group}", str(path))
 
 
-def set_lock(descriptor: int, *, acquire: bool) -> None:
-    """Acquire or release the exclusive file lock."""
-    if acquire:
-        _platform.lock(descriptor)
-    else:
-        _platform.unlock(descriptor)
-
-
 @contextmanager
 def exclusive_lock(
     path: Path,
@@ -351,6 +346,7 @@ def exclusive_lock(
     repair: bool = True,
     group: int | None = None,
     owners: Container[int] = (),
+    wait: Callable[[], None] | None = None,
 ) -> Iterator[None]:
     """Lock a regular file with a trusted owner, repairing permissions when requested."""
     with suppress(FileNotFoundError):
@@ -376,11 +372,11 @@ def exclusive_lock(
                 _require_group(lock.fileno(), status, shared, path)
             change_mode(lock.fileno(), path, mode)
             _check_access(lock.fileno(), mode, shared, path)
-        set_lock(lock.fileno(), acquire=True)
+        _platform.lock(lock.fileno(), wait=wait)
         try:
             yield
         finally:
-            set_lock(lock.fileno(), acquire=False)
+            _platform.unlock(lock.fileno())
 
 
 def change_mode(descriptor: int, path: Path, mode: int) -> None:

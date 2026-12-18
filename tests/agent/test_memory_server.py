@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from threading import Event
 
 import pytest
 
@@ -17,7 +19,13 @@ from memoket_kite.agent.operations.recall import PAYLOAD_LIMIT
 from memoket_kite.cli import main
 from memoket_kite.governance.conformance import generated_key
 
-from .helpers import HOLD_QUOTES, answer_with, assert_absent_from_files, secret_refusal
+from .helpers import (
+    HOLD_QUOTES,
+    answer_with,
+    assert_absent_from_files,
+    read_receipts,
+    secret_refusal,
+)
 from .helpers import anyio_backend as anyio_backend
 
 pytest.importorskip("mcp")
@@ -43,7 +51,7 @@ def _json(result) -> dict:
 
 async def test_read_only_servers_offer_access_requests_but_no_writes(open_as, client):
     tools = {tool.name: tool for tool in (await client.list_tools()).tools}
-    reads = {"overview", "recall", "history", "request_access"}
+    reads = {"overview", "recall", "query", "history", "request_access"}
     assert set(tools) == reads | {"remember", "forget"}
     assert tools["recall"].annotations.read_only_hint is True
     assert tools["history"].annotations.read_only_hint is True
@@ -61,7 +69,9 @@ async def test_tool_schemas_advertise_limits_and_leave_identity_to_the_host(clie
     note = tools["remember"].input_schema["$defs"]["Note"]["properties"]
     args = {k for tool in tools.values() for k in tool.input_schema.get("properties", {})}
     assert (set(note) | args).isdisjoint({"project", "agent", "by", "origin", "user_asked"})
+    where = tools["query"].input_schema["$defs"]["Where"]["properties"]
     assert tuple(note["kind"]["enum"]) == NOTE_KINDS
+    assert tuple(where["kind"]["items"]["enum"]) == NOTE_KINDS
     assert (tuple(note["speaker"]["enum"]), note["speaker"]["default"]) == (NOTE_SPEAKERS, "self")
     assert note["text"]["maxLength"] == 2000 and note["topics"]["maxItems"] == 8
     assert note["supersedes"]["maxItems"] == 100 and "valid_until" in note
@@ -293,12 +303,52 @@ async def test_a_running_server_applies_policy_changes_and_reports_errors(client
     assert _json(await client.call_tool("overview", {}))["policy"]["errors"] >= 1
 
 
+async def test_server_queue_counts_against_read_deadline(open_as, monkeypatch):
+    reader = open_as()
+    reader.query_seconds = 0.1
+    started, release = Event(), Event()
+    request = reader.access_request
+
+    def paused(*args, **kwargs):
+        started.set()
+        assert release.wait(5)
+        return request(*args, **kwargs)
+
+    monkeypatch.setattr(reader, "access_request", paused)
+    monkeypatch.setattr("memoket_kite.agent.mcp.LOCK_SECONDS", 0.1)
+    access = {"ids": ["unknown"], "reason": "Check the build."}
+    async with Client(create_server(reader)) as connection:
+        first = asyncio.create_task(connection.call_tool("request_access", access))
+        try:
+            assert await asyncio.to_thread(started.wait, 2)
+            notes = [{"text": "Beacon uses port 7070."}]
+            write = asyncio.create_task(connection.call_tool("remember", {"notes": notes}))
+            args = {"plan": {"select": "count", "all_projects": True}}
+            result = await asyncio.wait_for(connection.call_tool("query", args), timeout=1)
+            assert not first.done()
+            assert result.is_error and "KITE stopped this query" in result.content[0].text
+            (event,) = read_receipts(reader)
+            assert event["op"] == "query" and event["crossing"] and event["stopped"] == 1
+            assert not event["notes"] and not event["rules"]
+            refused = await asyncio.wait_for(connection.call_tool("request_access", access), 1)
+            assert not first.done()
+            assert refused.is_error and "busy" in refused.content[0].text
+            assert read_receipts(reader)[-1]["refused"] == 1
+            assert not write.done()
+        finally:
+            release.set()
+        assert not (await first).is_error
+        assert _json(await write)["stored"]
+        assert not (await connection.call_tool("query", args)).is_error
+
+
 async def test_every_tool_refuses_a_damaged_file_and_names_the_repair(client, memory_file):
     stored = _json(await client.call_tool("remember", {"notes": [{"text": "Beacon uses 7070."}]}))
     memory_file.write_bytes(b"damaged database")
     calls = {
         "overview": {},
         "recall": {"query": "beacon"},
+        "query": {"plan": {}},
         "history": {"note_id": stored["stored"][0]["id"]},
         "remember": {"notes": [{"text": "Beacon caches for a minute."}]},
         "forget": {"ids": [stored["stored"][0]["id"]]},
@@ -388,6 +438,7 @@ async def test_kite_mcp_binds_its_launch_project_over_stdio(home, demo, other, b
         if binding == "project":
             assert {tool.name for tool in (await client.list_tools()).tools} == {
                 "recall",
+                "query",
                 "overview",
                 "history",
                 "request_access",
@@ -414,3 +465,11 @@ async def test_malformed_note_values_stay_out_of_errors_logs_and_storage(
             assert "notes.0" in result.content[0].text
     assert marker not in caplog.text and marker not in str(capsys.readouterr())
     assert_absent_from_files(home, marker)
+
+
+async def test_query_description_distinguishes_subjects_and_valid_filters(client):
+    tools = {tool.name: tool for tool in (await client.list_tools()).tools}
+    description = tools["query"].description
+    assert "subject" in description
+    assert "Unknown codes within the field limits match nothing" in description
+    assert all(kind in description for kind in NOTE_KINDS)

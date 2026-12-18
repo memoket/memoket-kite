@@ -18,6 +18,9 @@ from memoket_kite.agent.storage.erasure.fingerprint import is_reference
 from memoket_kite.cli import main
 from memoket_kite.governance.conformance import generated_key
 
+from .helpers import terminal as terminal
+from .helpers import write_book
+
 DOCS = Path(__file__).parents[2] / "docs"
 GUIDE = (DOCS / "agent-memory.md").read_text("utf-8")
 
@@ -129,6 +132,15 @@ def test_the_documented_batch_result_matches_a_write_with_a_refusal_and_retry(op
     assert result == json.loads(example.replace(sample_id, result["stored"][0]["id"]))
 
 
+def test_write_refusal_guide_includes_read_only_references(open_as):
+    reader = open_as()
+    codes = GUIDE.split("A memory refusal names", 1)[1].split(") and rule", 1)[0]
+    for field in ("replaces", "supersedes"):
+        draft = NoteInput("Update the schedule.", **{field: ["minutes.~0123456789abcdef"]})
+        (refusal,) = reader.remember([draft])["refused"]
+        assert f"`{refusal['code']}`" in codes
+
+
 def test_the_documented_sources_can_be_reused_after_forget():
     for source in (
         "file:src/app.py",
@@ -199,7 +211,7 @@ def test_the_api_reference_and_guide_name_exported_python_types():
         assert set(names) <= exports
 
 
-def test_the_handoff_setup_installs_both_panes_and_enables_codex_hooks():
+def test_handoff_guide_shows_joint_setup_and_codex_hook_trust():
     section = (
         (DOCS / "handoff.md").read_text("utf-8").split("## Setup\n", 1)[1].split("\n## ", 1)[0]
     )
@@ -225,3 +237,66 @@ def test_api_reference_names_the_default_database(tmp_path, monkeypatch):
     assert default == tmp_path / "memory" / "agents.sqlite3"
     assert "location defaults to `$KITE_MEMORY` or\n`$KITE_HOME/memory/agents.sqlite3`" in reference
     assert "$KITE_HOME/memory/agents.xml" not in reference
+
+
+def test_erase_guide_detaches_memory_before_removing_registry(home, tmp_path, terminal, open_as):
+    book = write_book(tmp_path / "minutes.xml", '<fact id="1">The bus leaves at noon.</fact>')
+    assert terminal("memory", "attach", str(book))[0] == 0
+    marker = tmp_path / "minutes.xml.kite" / "attached"
+    assert marker.exists() and open_as().overview()["notes"]
+    instructions = _removal().split("To erase the shared memory", 1)[1]
+    commands = re.findall(r"`kite (memory (?:attached|detach NAME))`", instructions)
+    assert commands == ["memory attached", "memory detach NAME"]
+    assert "minutes" in terminal(*commands[0].split())[1]
+    assert terminal(*commands[1].replace("NAME", "minutes").split())[0] == 0
+    for name in ("attached.json", "attached.json.lock"):
+        assert f"| `{name}` |" in GUIDE and f"`{name}`" in instructions
+        (home / name).unlink()
+    assert book.is_file() and not marker.exists()
+    assert not open_as().overview()["notes"]
+
+
+def test_overview_guide_distinguishes_source_order_from_dates(open_as, owner, tmp_path):
+    sessions = "".join(
+        f'<session id="s{n}" date="2026-01-{n:02d}"><fact id="f{n}">Update {n}.</fact></session>'
+        for n in range(9, 0, -1)
+    )
+    path = tmp_path / "minutes.xml"
+    path.write_text(f"<codebook><vocab/><timeline>{sessions}</timeline></codebook>", "utf-8")
+    owner.attach(path, None, lambda _: None)
+    reader = open_as()
+    dates = [row["at"][:10] for row in reader.overview()["notes"]]
+    assert dates == [f"2026-01-{day:02d}" for day in range(1, 9)]
+    assert reader.query({"sort": "newest"})["notes"][0]["at"].startswith("2026-01-09")
+    description = next(line for line in GUIDE.splitlines() if line.startswith("| `overview`"))
+    assert "stored notes first" in description and "reverse source order" in description
+    assert '`"sort": "newest"`' in description
+
+
+def test_query_guide_distinguishes_unknown_topics_and_invalid_kinds(open_as):
+    from memoket_kite.agent import NoteError
+    from memoket_kite.agent.notes import NOTE_KINDS
+
+    reader = open_as()
+    assert reader.query({"where": {"topics": ["plan"]}})["matched"] == 0
+    with pytest.raises(NoteError, match="kind"):
+        reader.query({"where": {"kind": ["plan"]}})
+    section = GUIDE.split("### Query with a plan", 1)[1].split("###", 1)[0]
+    assert "Unknown codes that meet the field limits match nothing" in " ".join(section.split())
+    assert all(f"`{kind}`" in section for kind in NOTE_KINDS)
+
+
+def test_query_guide_explains_merged_note_filters(open_as):
+    note = "Plan the winter meetup."
+    reader = open_as()
+    first = reader.remember([NoteInput(note, source="file:first.md")])["stored"][0]
+    second = open_as("cursor").remember([NoteInput(note, source="file:marigold.md")])["stored"][0]
+    assert first["id"] == second["id"]
+    for word in ("marigold", "cursor"):
+        assert reader.query({"where": {"words": word}})["matched"] == 1
+    for where in ({"by": ["cursor"]}, {"grep": "marigold"}, {"grep_all": ["marigold"]}):
+        assert reader.query({"where": where})["matched"] == 0
+    section = " ".join(GUIDE.split("### Query with a plan", 1)[1].split("###", 1)[0].split())
+    assert "`by` matches the first writer" in section
+    assert "`grep` and `grep_all` search the shared text and the first source" in section
+    assert "`words` also searches all visible contributors" in section

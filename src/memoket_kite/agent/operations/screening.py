@@ -10,9 +10,9 @@ from memoket_kite.agent.storage.dates import valid_day
 from memoket_kite.agent.storage.notes.records import (
     MAX_TOPIC,
     MAX_TOPICS,
-    NAME,
     SCOPES,
     Draft,
+    valid_note_id,
     xml_text,
 )
 from memoket_kite.governance import Policy
@@ -135,7 +135,7 @@ def _note_ids(values: object) -> tuple[str, ...]:
     if len(values) > MAX_IDS:
         raise ValueError(f"hold at most {MAX_IDS} note ids")
     for value in values:
-        if not isinstance(value, str) or not NAME.fullmatch(value):
+        if not valid_note_id(value):
             raise ValueError("must contain valid note ids from recall or overview")
     return tuple(dict.fromkeys(values))
 

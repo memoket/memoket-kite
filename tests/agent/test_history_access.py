@@ -17,13 +17,6 @@ FOLLOW_UP = "My dentist appointment moved to Tuesday."
 CALENDAR = "file:appointments.md"
 
 
-@pytest.fixture
-def owner(open_as):
-    person = open_as(caller=PERSON)
-    person.interactive = True
-    return person
-
-
 def assert_held(row):
     assert row["held"] == "ask" and row["action"] == "summary"
     assert {"text", "topics", "source", "sources"}.isdisjoint(row)
@@ -246,7 +239,7 @@ def test_consent_expires_when_a_contributor_gets_a_new_hold(open_as, write_polic
     assert_held(reader.history(key, once=once)["notes"][0])
     assert not reader.answer_access(request, "once")["granted"]
     current = reader.access_request([key])
-    assert current.classes == ("garden",) and current.classless
+    assert current.classes == ("garden",) and current.specific_digests
     assert not reader.answer_access(current, "always")["granted"]
     assert reader.answer_access(current, "once", once=once)["granted"]
     garden["id"] = "new-garden-rule"
