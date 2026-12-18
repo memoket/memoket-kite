@@ -175,7 +175,7 @@ function valueData(values) {
   if (!sortedWords(words, /^[a-z]{3,8}$/) || words.length !== 2048) {
     throw new Error(`${VALUES}: bip39English must be the 2048 words of the BIP39 English list, in order`)
   }
-  const keys = 'bip39English,exampleIbans,givenNames,testCardSources,testCards,testCardsChecked'
+  const keys = 'bip39English,exampleIbans,financialPhrases,givenNames,kinship,personRules,purchaseCues,testCardSources,testCards,testCardsChecked'
   if (Object.keys(values).sort().join() !== keys) throw new Error(`${VALUES}: the keys must be ${keys.split(',').join(', ')}`)
   if (cards === null || typeof cards !== 'object' || !Object.values(cards).every(list => strings(list, /^[0-9]{13,19}$/))) {
     throw new Error(`${VALUES}: testCards must map each provider to card numbers of 13 to 19 digits`)
@@ -188,6 +188,14 @@ function valueData(values) {
   }
   if (!strings(ibans, /^[A-Z]{2}[0-9]{2}[A-Z0-9]{8,30}$/)) {
     throw new Error(`${VALUES}: exampleIbans must be IBANs written together in capitals`)
+  }
+  for (const key of ['kinship', 'purchaseCues']) {
+    if (!sortedWords(values[key], /^[a-zé]+$/)) throw new Error(`${VALUES}: ${key} must contain sorted lowercase words`)
+  }
+  if (!strings(values.financialPhrases, /^[a-z\u3400-\u9fff ]+$/)) throw new Error(`${VALUES}: invalid financial phrases`)
+  const rules = values.personRules
+  for (const key of ['first', 'pronoun', 'relation', 'objects', 'generic', 'work', 'health', 'money', 'salary', 'legal', 'family', 'personal']) {
+    if (!strings(rules[key], /^\S+(?: \S+)*$/) || !rules[key].length) throw new Error(`${VALUES}: invalid personRules.${key}`)
   }
   if (!sortedWords(names, /^[A-Z][a-z]{1,14}$/)) {
     throw new Error(`${VALUES}: givenNames must be capitalized names, sorted`)
@@ -202,6 +210,16 @@ export const TEST_CARDS: Readonly<Record<string, readonly string[]>> = ${JSON.st
 export const EXAMPLE_IBANS: readonly string[] = ${JSON.stringify(ibans)}
 
 export const GIVEN_NAMES: readonly string[] = ${JSON.stringify(names)}
+
+export const FINANCIAL_PHRASES: readonly string[] = ${JSON.stringify(values.financialPhrases)}
+
+export const KINSHIP: readonly string[] = ${JSON.stringify(values.kinship)}
+
+export const PERSON_RULES: Readonly<Record<string, readonly string[]>> = {
+${Object.entries(rules).map(([key, words]) => `  ${key}: ${JSON.stringify(words)},`).join('\n')}
+}
+
+export const PURCHASE_CUES: readonly string[] = ${JSON.stringify(values.purchaseCues)}
 `
 }
 

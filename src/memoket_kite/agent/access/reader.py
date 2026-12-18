@@ -6,6 +6,7 @@ import hashlib
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
+from functools import cached_property
 from typing import Any
 
 from memoket_kite.agent.access import grants
@@ -233,8 +234,18 @@ class Reader:
             ]
         return next((grant for grant in self._grants if classes.issubset(grant.classes)), None)
 
+    @cached_property
+    def _today(self) -> str:
+        return utc_stamp(self._clock())[:10]
+
+    def _current(self, note: Note) -> bool:
+        return note.superseded_at is None and (
+            note.valid_until is None or not expired(note, self._today)
+        )
+
     def fields(self, note: Note, decision: Decision, classes: frozenset[str]) -> dict[str, Any]:
-        return visible_fields(note, decision, classes, requestable=note.id in self.requestable)
+        requestable = note.id in self.requestable and self._current(note)
+        return visible_fields(note, decision, classes, requestable=requestable)
 
     def decisions(
         self, notes: Iterator[Note] | Sequence[Note]
@@ -246,6 +257,8 @@ class Reader:
         decided = []
         for note in notes:
             self.deadline.tick()
+            if self.receipt.op == "request_access" and not self._current(note):
+                continue
             groups = recognized.get(note)
             if groups is None:
                 groups = _read_classes(note, policy, self.deadline, self._partial)
@@ -276,11 +289,10 @@ class Reader:
         decided = self.decisions(heads)
         if not any(note.valid_until for note, _, _ in decided):
             return decided
-        today = utc_stamp(self._clock())[:10]
         current = []
         for item in decided:
             note, decision, _ = item
-            if decision.action != "withhold" and expired(note, today):
+            if decision.action != "withhold" and not self._current(note):
                 receipt.decided(decision.rule)
                 receipt.expired += 1
             else:

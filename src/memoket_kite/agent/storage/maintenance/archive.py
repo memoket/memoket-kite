@@ -25,6 +25,7 @@ from memoket_kite.agent.storage.dates import utc_stamp, valid_stamp
 from memoket_kite.agent.storage.erasure.fingerprint import VERSION
 from memoket_kite.agent.storage.notes.codebook import (
     FORMAT,
+    check_writes,
     encoding_problem,
     printable,
     xml_snapshot,
@@ -78,7 +79,7 @@ def bundle(
     files = {NOTES_FILE: data}
     if salt is not None:
         files[SALT_FILE] = salt
-    rules, fingerprint = _export_policy(home)
+    rules = _export_policy(home)
     if rules is not None:
         files[POLICY_FILE] = rules
     files |= dict(receipt_log.log_bytes(file.sidecar.receipts))
@@ -90,6 +91,12 @@ def bundle(
     if sum(map(len, files.values())) > _TOTAL_LIMIT:
         raise StorageError(f"{file.path} and its receipts are larger than an export holds")
     snapshot = xml_snapshot(root)
+    try:
+        fingerprint = check_writes(snapshot, salt, current_policy(home))
+    except StorageError as error:
+        raise StorageError(
+            f"Import would refuse this backup, so no archive was written. {error}"
+        ) from error
     created = clock().astimezone(timezone.utc)
     manifest = {
         "kind": KIND,
@@ -304,7 +311,7 @@ def _not_export(source: Path, why: str) -> StorageError:
     return StorageError(f"{source} is not a KITE memory export: {why}")
 
 
-def _export_policy(home: str | os.PathLike[str] | None) -> tuple[bytes | None, str | None]:
+def _export_policy(home: str | os.PathLike[str] | None) -> bytes | None:
     path = policy_path(home)
     try:
         status = os.stat(path)
@@ -315,8 +322,7 @@ def _export_policy(home: str | os.PathLike[str] | None) -> tuple[bytes | None, s
         data = None
     except OSError as error:
         raise StorageError(f"cannot read the policy file {path}: {error}") from error
-    fingerprint, _ = current_policy(home)
-    return data, fingerprint
+    return data
 
 
 def policy_difference(

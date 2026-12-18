@@ -225,7 +225,10 @@ kite memory detach team
 
 The preview counts shared, held and withheld notes under the CLI rules.
 It groups held notes by class and lists live grants that would release
-them. **Class grants and session approvals cover all matching held notes
+them. Review the preview and enter `y` or `yes` to attach. Pressing Enter,
+closing input or giving any other answer cancels the change.
+
+**Class grants and session approvals cover all matching held notes
 in the project**, including those added later. Detaching leaves the file
 and grants intact. Only a person with terminal input and output can attach
 or detach. The list includes local paths even when redirected.
@@ -644,7 +647,7 @@ project keyword ineligible for storage or disclosure:
 
 ```text
 $ echo "Salary review moved to Friday" | kite policy explain -
-classes: salary (salary)
+classes: salary (salary) [personal event]
 tier: ask
 written by an agent: store (kite.write.default)
 written by you: store (kite.write.default)
@@ -667,7 +670,8 @@ recognition and overrides are described in the [policy specification](../governa
 ## Grant access to sensitive notes
 
 An agent can send eligible ids together in `request_access`. KITE checks
-each id against the current rules. It lists ineligible ids under
+each id against the current rules. Expired and superseded notes are
+ineligible even when a grant covers their class. KITE lists ineligible ids under
 `not_requestable` and asks once about the notes that need permission.
 The question names the agent, project, writers and classes and gives the
 number of held notes. It labels the reason as the agent's words after
@@ -1015,7 +1019,9 @@ These checks follow the filesystem's case rules.
 
 When KITE finds `agents.xml` and no database, the process that opens the
 memory takes the writer lock, validates the XML and imports it in one
-transaction. Other processes wait for that migration. KITE records a
+transaction. KITE checks each revision and contributor against the current
+write rules. An invalid policy or a refused note stops the entire migration
+and leaves the original XML in place. Other processes wait for that migration. KITE records a
 `migrate` receipt and keeps the original as a private backup beside the
 database, for example `agents.xml.migrated-20261206T093000Z`, and records
 its name in the database. Subsequent opens use the database. The next
@@ -1197,8 +1203,11 @@ when present and `manifest.json`.
 The manifest lists the format versions, note and tombstone counts, policy
 fingerprint, file sizes and SHA-256 checksums, export time and KITE version.
 Keep the archive private because it contains the full text of every note.
-Export checks the memory and salt against the same requirements as import
-and reports the repair command if validation fails.
+Export checks the memory, salt and each revision against the local import
+rules. If a revision matches a forgotten note or another write rule refuses
+it, KITE reports the rule and writes no archive. A different policy at the
+destination can still block an import. If the local policy changes during
+validation, run the import again.
 
 Export creates an archive with mode 0600 on Unix or owner-only access on
 Windows. It refuses to overwrite existing files. KITE flushes the archive
@@ -1313,6 +1322,10 @@ with `kite policy show --home FOLDER`. If you want agents to read the notes
 under those rules, add `--accept-policy`. Import prints the difference before
 it installs anything. `import.json` keeps that choice, so finishing an import
 cut short needs no second confirmation.
+
+KITE still checks every revision and contributor against the destination's
+write rules, even with `--accept-policy`. An invalid policy or a refused note
+stops the whole import so that revision links and sources stay together.
 
 Import suggests copying the exported `policy.json` only when applying it to
 the installed defaults reproduces the exported policy. In that case, extract

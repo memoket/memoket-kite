@@ -238,8 +238,11 @@ def test_api_reference_names_the_default_database(tmp_path, monkeypatch):
     assert "$KITE_HOME/memory/agents.xml" not in reference
 
 
-def test_erase_guide_detaches_memory_before_removing_registry(home, tmp_path, terminal, open_as):
+def test_erase_guide_detaches_memory_before_removing_registry(
+    home, tmp_path, terminal, open_as, monkeypatch
+):
     book = write_book(tmp_path / "minutes.xml", '<fact id="1">The bus leaves at noon.</fact>')
+    monkeypatch.setattr("sys.stdin.readline", lambda: "y\n")
     assert terminal("memory", "attach", str(book))[0] == 0
     marker = tmp_path / "minutes.xml.kite" / "attached"
     assert marker.exists() and open_as().overview()["notes"]

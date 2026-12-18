@@ -27,6 +27,7 @@ def test_repeated_keys_keep_both_source_offsets_and_normalize_github_pat(provide
     [
         ("password={}", "hunter22", "password"),
         ("The wifi password is {}.", "blueSky24", "password"),
+        ("My password is {} and my card", "Hunter2!x9", "password"),
         ('The password for the door is "{}".', "two words 🦋", "password"),
         ("login is sam / {}", "Tr0ub4dor&3", "password"),
         ("login sam / {}", "Tr0ub4dor&3", "password"),
@@ -137,3 +138,16 @@ def test_unquoted_placeholder_must_end_the_password(prefix):
         assert holds_note_secret(text)
         assert note_secret_spans(text) == [(len(prefix), len(text), "password")]
     assert holds_note_secret(prefix + MARKER + " PIN: 1234")
+
+
+def test_unlabelled_password_offsets_exclude_surrounding_prose():
+    value = "n7B!Qw4%Zk8s"
+    text = "🔒 换成了" + value + "."
+    start = text.index(value)
+    assert note_secret_spans(text) == [(start, start + len(value), "password")]
+    assert note_secret_spans("Support: May42.Test9@example.org") == []
+
+
+def test_unlabelled_password_scan_grows_linearly(assert_linear):
+    for fragment in ("Ya9!" * 20, "Ax9@Q3456.co ", "B6#q4R!x3d* ", "Xx9!" + "a" * 60 + " "):
+        assert_linear(holds_note_secret, fragment * 100, fragment * 400)

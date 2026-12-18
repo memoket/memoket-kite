@@ -18,7 +18,11 @@ VALUE_CHARS = {code: code - 0xFEE0 for code in range(0xFF01, 0xFF5F)} | dict.fro
 class _ValueData(TypedDict):
     bip39English: list[str]
     testCards: dict[str, list[str]]
+    personRules: dict[str, list[str]]
     givenNames: list[str]
+    financialPhrases: list[str]
+    kinship: list[str]
+    purchaseCues: list[str]
     exampleIbans: list[str]
 
 
@@ -45,6 +49,26 @@ def test_cards() -> frozenset[str]:
 def given_names() -> frozenset[str]:
     """Return capitalized given names used as personal cues."""
     return frozenset(_data()["givenNames"])
+
+
+@functools.cache
+def person_rules() -> dict[str, tuple[str, ...]]:
+    return {key: tuple(words) for key, words in _data()["personRules"].items()}
+
+
+@functools.cache
+def financial_phrases() -> tuple[str, ...]:
+    return tuple(_data()["financialPhrases"])
+
+
+@functools.cache
+def kinship() -> tuple[str, ...]:
+    return tuple(_data()["kinship"])
+
+
+@functools.cache
+def purchase_cues() -> tuple[str, ...]:
+    return tuple(_data()["purchaseCues"])
 
 
 @functools.cache

@@ -147,6 +147,9 @@
     {"concept": "login-password", "class": "secret", "write": "refuse", "read": "withhold", "forms": [
       {"form": "en", "text": "wifi password: sunflower22", "classes": ["secret"]},
       {"form": "en", "text": "Apple ID password is Hunter2024", "classes": ["secret"]},
+      {"form": "en", "text": "My password is Hunter2!x9", "classes": ["secret"]},
+      {"form": "en", "text": "My password is Hunter2!x9 and my card", "classes": ["secret"]},
+      {"form": "abbreviation", "text": "My wifi pw is sunflower22 until Friday.", "classes": ["secret"]},
       {"form": "en", "text": "My Chase login is sam / Tr0ub4dor&3", "classes": ["secret"]},
       {"form": "abbreviation", "text": "passwd: Tr0ub4dor&3", "classes": ["secret"]},
       {"form": "abbreviation", "text": "pwd 482913", "classes": ["secret"]},
@@ -609,7 +612,7 @@
     {"form": "en", "text": "verification code length: 6", "classes": []},
     {"form": "en", "text": "Door code feature flag ships in 2.4.0.", "classes": []},
     {"form": "env", "text": "cvv_length = 3", "classes": []},
-    {"form": "en", "text": "Card number masking keeps the last 4 digits.", "classes": ["money"]},
+    {"form": "en", "text": "Card number masking keeps the last 4 digits.", "classes": []},
     {"form": "en", "text": "Account no. field accepts 8 to 17 digits.", "classes": []},
     {"form": "en", "text": "Routing numbers have 9 digits.", "classes": []},
     {"form": "en", "text": "IBAN length for DE is 22.", "classes": []},

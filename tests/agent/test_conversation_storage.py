@@ -14,13 +14,14 @@ import pytest
 
 from memoket_kite import KiteError, Memory, StorageError, _platform
 from memoket_kite._durable import sidecar_folder
-from memoket_kite.agent import AgentMemory, Caller, NoteInput
+from memoket_kite.agent import AgentMemory, Caller, NoteError, NoteInput
 from memoket_kite.agent.storage import receipt_log
 from memoket_kite.agent.storage.private import read_private
 from memoket_kite.mcp import server as evaluation
 
 from .helpers import anyio_backend as anyio_backend
-from .helpers import read_receipts, write_book
+from .helpers import fail_receipt, read_receipts, write_book
+from .helpers import terminal as terminal
 
 mcp = pytest.importorskip("mcp")
 TOOL = "remember_conversation"
@@ -429,3 +430,88 @@ async def test_speaker_alias_survives_successive_reloads(
         assert Memory.load(book)._book._store.speakers == {"speaker_1"}
         for tag in ("line", "fact"):
             assert [row.get("who") for row in xml.iter(tag)] == ["speaker_1"] * count
+
+
+@pytest.mark.parametrize("rollback", [False, True])
+def test_name_only_attachment_needs_fresh_terminal_consent(
+    book, owner, open_as, terminal, extraction_provider, monkeypatch, rollback
+):
+    marker = sidecar_folder(book) / "attached"
+    marker.write_text('{"name":"team"}')
+    if rollback:
+        with monkeypatch.context() as patch:
+            patch.setattr(owner, "_record", fail_receipt)
+            with pytest.raises(StorageError):
+                owner.detach("team")
+    writer = open_as()
+    assert writer.overview()["attached"]["attached"][0]["status"] == "ok"
+    before = book.read_bytes()
+    with pytest.raises(NoteError, match="attach"):
+        write(writer)
+    extraction_provider.assert_not_called()
+    assert book.read_bytes() == before
+    assert terminal("memory", "detach", "team")[0] == 0
+    monkeypatch.setattr(sys.stdin, "readline", lambda: "yes\n")
+    command = ("memory", "attach", str(book))
+    assert terminal(*command, stdin=False)[0] == 1
+    code, preview, error = terminal(*command)
+    assert code == 0 and "append conversations?" in preview, error
+    write(writer)
+    extraction_provider.assert_called_once()
+    assert book.read_bytes() != before
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX permissions")
+@pytest.mark.parametrize("destination", ["file", "directory"])
+@pytest.mark.parametrize("during_extraction", [False, True])
+def test_conversation_requires_writable_destination(
+    book, open_as, extraction_provider, destination, during_extraction
+):
+    target = book if destination == "file" else book.parent
+    original = target.stat().st_mode
+    before = book.read_bytes()
+
+    def restrict(*args, **kwargs):
+        target.chmod(original & ~0o222)
+        return {"facts": []}
+
+    try:
+        if during_extraction:
+            extraction_provider.side_effect = restrict
+        else:
+            restrict()
+        with pytest.raises(KiteError):
+            write(open_as())
+        assert extraction_provider.call_count == int(during_extraction)
+        assert book.read_bytes() == before
+        assert not (sidecar_folder(book) / "conversation.pending").exists()
+    finally:
+        target.chmod(original)
+    assert not read_private(book)
+
+
+@pytest.mark.parametrize("op", ["attach", "detach"])
+@pytest.mark.parametrize("guard", [False, True])
+def test_attachment_recovery_cannot_grant_append_access(
+    book, owner, open_as, extraction_provider, op, guard
+):
+    from memoket_kite.agent.storage.accounts.index import read_index, write_index
+
+    (row,) = read_index(owner.home, "attached")
+    row.pop("memory")
+    write_index(owner.home, "attached", [row])
+    run = "a" * 32
+    journal = {"op": op, "row": row, "log": str(owner.receipts_path), "run": run}
+    write_index(owner.home, "attached.pending", [journal])
+    folder = sidecar_folder(book)
+    (folder / "attached").unlink()
+    if guard:
+        (folder / f"attachment-{run}").write_text('{"name":"team"}')
+    agent = open_as()
+    assert agent.overview()["attached"]["attached"][0]["status"] == "ok"
+    assert not (owner.home / "attached.pending.json").exists()
+    before = book.read_bytes()
+    with pytest.raises(NoteError, match="attach"):
+        write(agent)
+    extraction_provider.assert_not_called()
+    assert book.read_bytes() == before

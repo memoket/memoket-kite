@@ -33,6 +33,7 @@ from memoket_kite.agent.storage.files import SNAPSHOT_NAME
 from memoket_kite.agent.storage.maintenance import archive, backups
 from memoket_kite.agent.storage.maintenance.archive import NOTES_FILE, POLICY_FILE, SALT_FILE
 from memoket_kite.agent.storage.notes.codebook import (
+    check_writes,
     parse_memory,
     read_legacy,
     same_memory,
@@ -84,7 +85,14 @@ def repair_memory(
             report["import_ended"] = True
         access_damage = False
         try:
-            data, root, problem = backups.inspect(file, repairing=True)
+            data, root, problem = backups.inspect(file)
+            if problem and root is not None:
+                put = _put_back_salt(file, root, clock)
+                if put is not None:
+                    report["salt"] = put
+                elif not drop_fingerprints:
+                    return report | {"state": "unrepaired", "problem": problem}
+                data, root, problem = backups.inspect(file, drop_fingerprints=put is None)
         except DamagedAccess as error:
             data, root, problem = backups.read(file.path), None, str(error)
             access_damage = True
@@ -278,7 +286,9 @@ def import_memory(
         "created": manifest["created"],
         "kite": manifest["kite"],
     }
-    here, rules = current_policy(home)
+    current = current_policy(home)
+    here = check_writes(snapshot, salt, current)
+    rules = current[1]
     difference, can_copy = archive.policy_difference(manifest, files, here, rules)
     if difference is not None:
         report["policy"] = {"same": False, "carried": POLICY_FILE in files, "accepted": False}
@@ -332,6 +342,7 @@ def import_memory(
                     f"{difference}. As --accept-policy asks, agents will read its notes under "
                     "this folder's rules"
                 )
+        file.require_policy(here)
         file.sidecar.remove_staged()
         if pending is None:
             forgotten = root.find("forgotten")
@@ -372,7 +383,7 @@ def import_memory(
                 f"nothing was imported, since {error}. {how[0].upper()}{how[1:]}"
             ) from error
         _install_salt(file, root, salt)
-        unerased = file.install(data)
+        unerased = file.install(data, policy=here)
         try:
             merged = receipt_log.merge(file.sidecar.receipts, logs)
         except StorageError as error:
