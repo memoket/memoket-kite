@@ -9,6 +9,7 @@ import re
 import stat
 import string
 import sys
+import threading
 import unicodedata
 import xml.etree.ElementTree as ET
 from collections.abc import Callable, Collection, Container, Iterator
@@ -338,6 +339,9 @@ def _check_access(descriptor: int, mode: int, group: int | None, path: Path) -> 
         raise PermissionError(errno.EPERM, f"did not take the group {group}", str(path))
 
 
+_locks = threading.local()
+
+
 @contextmanager
 def exclusive_lock(
     path: Path,
@@ -347,14 +351,19 @@ def exclusive_lock(
     group: int | None = None,
     owners: Container[int] = (),
     wait: Callable[[], None] | None = None,
+    reentrant: bool = False,
+    read_only: bool = False,
 ) -> Iterator[None]:
-    """Lock a regular file with a trusted owner, repairing permissions when requested."""
+    """A read-only lock requires an existing regular file and preserves its permissions."""
     with suppress(FileNotFoundError):
         if _platform.is_link(os.lstat(path)):
             raise UnsafeLocation(
                 errno.ELOOP, "is a link or junction, not a lock KITE made", str(path)
             )
-    descriptor, writable = _platform.open_lock(path, mode, _NO_FOLLOW | _platform.BINARY)
+    if read_only:
+        descriptor, writable = open_regular(path), False
+    else:
+        descriptor, writable = _platform.open_lock(path, mode, _NO_FOLLOW | _platform.BINARY)
     with os.fdopen(descriptor, "r+b" if writable else "rb") as lock:
         status = os.fstat(lock.fileno())
         if not stat.S_ISREG(status.st_mode):
@@ -366,16 +375,25 @@ def exclusive_lock(
                 raise UnsafeLocation(errno.EINVAL, "lock has another hard link", str(path))
             if not _platform.owned(lock.fileno()):
                 raise UnsafeLocation(errno.EPERM, "belongs to another account", str(path))
-        if status.st_nlink == 1 and (repair or _owns(status)):
+        if not read_only and status.st_nlink == 1 and (repair or _owns(status)):
             shared = group if mode & 0o070 else None
             if shared is not None:
                 _require_group(lock.fileno(), status, shared, path)
             change_mode(lock.fileno(), path, mode)
             _check_access(lock.fileno(), mode, shared, path)
+        held = vars(_locks).setdefault("held", set())
+        key = os.getpid(), status.st_dev, status.st_ino
+        if key in held:
+            yield
+            return
         _platform.lock(lock.fileno(), wait=wait)
+        if reentrant:
+            held.add(key)
         try:
             yield
         finally:
+            if reentrant:
+                held.remove(key)
             _platform.unlock(lock.fileno())
 
 
@@ -737,10 +755,16 @@ def _new_staged(folder: Path, *, private: bool = False) -> tuple[int, Path]:
 
 
 def replace_bytes(
-    target: Path, data: bytes, *, staging: Path, check: Callable[[Path], object]
+    target: Path,
+    data: bytes,
+    *,
+    staging: Path,
+    check: Callable[[Path], object],
+    mode: int = 0o600,
+    group: int | None = None,
 ) -> None:
-    """Publish a private file from bytes."""
-    _replace_staged(target, lambda handle: handle.write(data), staging, check, 0o600, None)
+    """Publish bytes with private permissions unless restoring the original mode."""
+    _replace_staged(target, lambda handle: handle.write(data), staging, check, mode, group)
 
 
 def replace_durably(

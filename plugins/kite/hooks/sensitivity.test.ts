@@ -252,7 +252,9 @@ test('a password said in prose is a secret in a note when its value is quoted or
 const chosenPasswords = () => ['Summer' + '-' + String(2000 + 24), 'Tr0ub4dor' + '-' + String(80 + 8), 'Qmzr' + String(74) + 'x!']
 const noteSecret = (text: string, mode: RecognitionMode = 'note') => recognize(text, DEFAULT_POLICY, mode, false).classes.includes('secret')
 
-test('an unquoted prose value counts only when it ends its clause; more words or code after it make it a description', () => {
+test('an unquoted password can precede more words without matching descriptions or code', () => {
+  expect(noteSecret('My password is Hunter2!x9 and my card')).toBe(true)
+  expect(noteSecret('The password is bcrypt2(value)')).toBe(false)
   for (const ending of ['', '.', '!', '?', ',', ';', ')', '.)', '\n', '.\n', '  \n', ', so rotate it.', '; see the vault', ':', ': ask ops', '."', ".'", ']', '.\u201d']) {
     for (const password of chosenPasswords()) {
       const text = `The wifi password is ${password}${ending}`

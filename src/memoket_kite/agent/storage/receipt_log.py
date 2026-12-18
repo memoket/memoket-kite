@@ -13,7 +13,8 @@ import stat
 from collections import Counter
 from collections.abc import Iterator, Sequence
 from contextlib import AbstractContextManager, contextmanager, nullcontext, suppress
-from dataclasses import dataclass
+from contextvars import ContextVar
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from memoket_kite import _platform
@@ -32,6 +33,7 @@ from memoket_kite._durable import (
 )
 from memoket_kite.agent.notes import QueryTimeout
 from memoket_kite.agent.storage.locks import exclusive_lock
+from memoket_kite.agent.storage.publication import Publication
 from memoket_kite.agent.storage.receipts import (
     SHORTEST,
     Receipt,
@@ -53,11 +55,33 @@ _GENERATION = "generation.json"
 _NO_FOLLOW = getattr(os, "O_NOFOLLOW", 0)
 
 
+_pending: ContextVar[tuple[Path, str] | None] = ContextVar("pending_receipt", default=None)
+
+
+@contextmanager
+def pending(path: Path, operation: Publication) -> Iterator[None]:
+    """Keep the previous log generation visible until the SQLite commit."""
+    try:
+        with _log_lock(path):
+            _settle(path)
+            with _guarded_append(path, operation):
+                token = _pending.set((path, operation.run))
+                try:
+                    yield
+                finally:
+                    _pending.reset(token)
+    except OSError as error:
+        raise StorageError("Could not publish the memory receipt.") from error
+
+
 def append(path: Path, receipt: Receipt, at: str) -> None:
     """Append one receipt, stamped `at`, to the log at `path`."""
     record = receipt.as_record(at)
     try:
-        append_record(path, record)
+        if _pending.get() == (path, receipt.run):
+            _append_locked(path, record, encode_record(record), ROTATE_BYTES)
+        else:
+            append_record(path, record)
     except QueryTimeout:
         if not receipt.stopped:
             raise
@@ -99,15 +123,16 @@ def _contains_receipt(log: Path, record: dict, data: bytes) -> bool:
 
 
 @contextmanager
-def _guarded_append(path: Path) -> Iterator[None]:
+def _guarded_append(path: Path, operation: Publication | None = None) -> Iterator[None]:
     """Keep the old generation visible until an attachment receipt is flushed and closed."""
     logs = [_bytes(log) for log in [path, *reversed(archives(path))]]
     while len(logs) > 1 and not logs[-1]:
         logs.pop()
-    _stage_generation(path, logs)
+    _stage_generation(path, logs, operation)
     try:
         yield
-        remove_file(_merging(path) / _GENERATION)
+        if operation is None:
+            remove_file(_merging(path) / _GENERATION)
     except BaseException:
         # The mark keeps the old logs authoritative even if restoration is interrupted.
         with suppress(OSError, StorageError):
@@ -523,7 +548,9 @@ def _rotated(lines: Sequence[bytes], limit: int) -> list[list[bytes]]:
     return [chunk[::-1] for chunk in reversed(chunks)]
 
 
-def _stage_generation(path: Path, logs: Sequence[bytes]) -> None:
+def _stage_generation(
+    path: Path, logs: Sequence[bytes], operation: Publication | None = None
+) -> None:
     """Write `logs`, the live log first, in full to the merging folder, then mark them whole.
 
     The mark lists the size and SHA-256 of each log, so the move can check every one.
@@ -533,7 +560,8 @@ def _stage_generation(path: Path, logs: Sequence[bytes]) -> None:
     for number, data in enumerate(logs):
         place(stage(folder, data), folder / _slot(path, number).name)
     entries = [_entry(data) for data in logs]
-    marker = json.dumps({"logs": entries}).encode("utf-8")
+    metadata = {"operation": asdict(operation)} if operation else {}
+    marker = json.dumps({"logs": entries, **metadata}).encode("utf-8")
     place(stage(folder, marker), folder / _GENERATION)
 
 
@@ -635,6 +663,8 @@ def _generation(path: Path) -> list[dict[str, object]] | None:
             or not valid_digest(entry["sha256"])
         ):
             return None
+    if "operation" in record and Publication.parse(record["operation"]).committed():
+        return None
     return entries
 
 

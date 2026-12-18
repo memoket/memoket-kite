@@ -1,4 +1,4 @@
-"""Read-only notes from attached memory."""
+"""Project attachments and the notes exposed by their codebooks."""
 
 from __future__ import annotations
 
@@ -10,13 +10,13 @@ import os
 import re
 import secrets
 import xml.etree.ElementTree as ET
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager, nullcontext
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass, field
 from itertools import chain
 from pathlib import Path
 
-from memoket_kite import _platform
+from memoket_kite import _platform, storage
 from memoket_kite._durable import (
     check_managed_folder,
     fsync_directory,
@@ -28,7 +28,8 @@ from memoket_kite._durable import (
 )
 from memoket_kite.agent.hosts.project import Project
 from memoket_kite.agent.notes import NO_DEADLINE, PERSON, Deadline, NoteError, reading
-from memoket_kite.agent.storage import receipt_log
+from memoket_kite.agent.operations.screening import windows
+from memoket_kite.agent.storage import publication, receipt_log
 from memoket_kite.agent.storage.accounts.index import locked_index, read_index, write_index
 from memoket_kite.agent.storage.dates import valid_stamp
 from memoket_kite.agent.storage.locks import exclusive_lock
@@ -39,17 +40,21 @@ from memoket_kite.core.algebra import FactRecord, Store
 from memoket_kite.core.vocab import Vocab
 from memoket_kite.errors import StorageError
 from memoket_kite.governance import Policy
-from memoket_kite.governance._jstext import utf16_length, utf16_view
+from memoket_kite.governance._jstext import utf16_length
 from memoket_kite.governance.recognize import NOTE_FIELD_LIMIT, recognize
 
 MAX_ATTACHED_BYTES = 16 << 20
 MAX_ATTACHED_NOTES = 20_000
 MAX_ATTACHMENTS = 16
-_WINDOW_OVERLAP = 200
 _INDEX = "attached"
 _PENDING = "attached.pending"
 _CHANGE_MARKER = re.compile(r"attachment-[a-f0-9]{32}")
 _FIELDS = {"name", "path", "project", "projectName", "added", "key"}
+
+
+def _valid_path(value: str) -> bool:
+    path = Path(value)
+    return path.is_absolute() and bool(path.name) and not re.search(r"[\0\ud800-\udfff]", value)
 
 
 def _valid_rows(rows: list[dict]) -> bool:
@@ -59,19 +64,18 @@ def _valid_rows(rows: list[dict]) -> bool:
     names = set()
     for row in rows:
         if (
-            row.keys() != _FIELDS
+            row.keys() not in (_FIELDS, _FIELDS | {"memory"})
             or not all(isinstance(value, str) for value in row.values())
+            or ("memory" in row and not _valid_path(row["memory"]))
             or not valid_attached_name(row["name"])
             or row["name"] in names
-            or not Path(row["path"]).is_absolute()
-            or not Path(row["path"]).name
-            or "\0" in row["path"]
+            or not _valid_path(row["path"])
             or os.path.normcase(row["path"]) in paths
             or not re.fullmatch(r"[a-f0-9]{12}", row["project"])
             or not row["projectName"]
             or not valid_stamp(row["added"])
             or not re.fullmatch(r"[a-f0-9]{32}", row["key"])
-            or re.search(r"[\ud800-\udfff]", row["projectName"] + row["path"])
+            or re.search(r"[\ud800-\udfff]", row["projectName"])
         ):
             return False
         names.add(row["name"])
@@ -103,38 +107,54 @@ def _pending(home: Path) -> bool:
     return _platform.file_status(home / f"{_PENDING}.json") is not None
 
 
-def _attached(path: Path, rows: list[dict]) -> str | None:
+def _registered(path: Path, rows: list[dict]) -> dict | None:
     for row in rows:
         if path == Path(row["path"]) or path == Path(os.path.realpath(row["path"])):
-            return row["name"]
+            return row
         try:
             if os.path.samefile(path, row["path"]):
-                return row["name"]
+                return row
         except OSError:
             continue
+    return None
+
+
+def attachment_memory(path: Path, home: Path) -> Path | None:
+    row = _registered(Path(os.path.realpath(path.expanduser())), _registry_snapshot(home))
+    return Path(row["memory"]) if row and "memory" in row else None
+
+
+def _attached(path: Path, rows: list[dict]) -> str | None:
+    if row := _registered(path, rows):
+        return row["name"]
     folder = sidecar_folder(path)
     try:
         check_managed_folder(folder)
         lock = folder / "attachment.lock"
-        with exclusive_lock(lock) if _platform.file_status(lock) else nullcontext():
+        with exclusive_lock(lock, read_only=True) if _platform.file_status(lock) else nullcontext():
             return _marker_name(folder)
     except FileNotFoundError:
         pass
-    except ValueError:
-        return "<unknown>"
     except OSError as error:
         raise StorageError(f"cannot check {folder / 'attached'}") from error
     return None
 
 
-def _marker_name(folder: Path) -> str | None:
+def _marker_name(folder: Path, *, key: str | None = None) -> str | None:
     for filename in ("attached", *list_managed(folder, _CHANGE_MARKER)):
         try:
             with os.fdopen(open_regular(folder / filename), "rb") as handle:
                 marker = json.loads(handle.read(256))
         except FileNotFoundError:
             continue
-        if isinstance(marker, dict) and valid_attached_name(marker.get("name")):
+        except ValueError:
+            return "<unknown>"
+        if (
+            isinstance(marker, dict)
+            and marker.keys() in ({"name"}, {"name", "key"})
+            and valid_attached_name(marker["name"])
+            and (key is None or marker.get("key") == key)
+        ):
             return marker["name"]
         return "<unknown>"
     return None
@@ -145,7 +165,29 @@ def attached_name(path: Path, *, home: Path) -> str | None:
     return _attached(Path(os.path.realpath(path)), _registry_snapshot(home))
 
 
-def _mark(marker: Path, name: str) -> None:
+def _folder(path: Path) -> Path:
+    folder = sidecar_folder(path)
+    try:
+        check_managed_folder(folder)
+    except FileNotFoundError:
+        private_directory(folder)
+    return folder
+
+
+@contextmanager
+def unattached(path: Path, home: Path) -> Iterator[None]:
+    """Exclude attachment changes while publishing an evaluation session."""
+    path = Path(os.path.realpath(path))
+    with (
+        locked_index(home, _INDEX, reentrant=True),
+        exclusive_lock(_folder(path) / "attachment.lock", reentrant=True),
+    ):
+        if _registered(path, _read_registry_locked(home)) or _marker_name(sidecar_folder(path)):
+            raise NoteError("This file is attached to agent memory. Use kite mcp --agent NAME.")
+        yield
+
+
+def _mark(marker: Path, name: str, key: str | None = None) -> None:
     try:
         check_managed_folder(marker.parent)
     except FileNotFoundError:
@@ -154,7 +196,10 @@ def _mark(marker: Path, name: str) -> None:
     descriptor = _platform.open_file(marker, flags, 0o600)
     try:
         with os.fdopen(descriptor, "wb") as handle:
-            handle.write(json.dumps({"name": name}).encode())
+            data = {"name": name}
+            if key is not None:
+                data["key"] = key
+            handle.write(json.dumps(data).encode())
             handle.flush()
             os.fsync(descriptor)
         fsync_directory(marker.parent)
@@ -243,7 +288,6 @@ class _Change:
         return rows
 
     def prepare(self, home: Path) -> None:
-        name = self.row["name"]
         with self.markers() as (marker, guard):
             if self.op == "attach" and _marker_name(marker.parent):
                 raise NoteError(f"{self.row['path']} is already attached")
@@ -251,7 +295,10 @@ class _Change:
             write_index(home, _PENDING, [entry])
             # A retry can retire only its own marker, even after another home attaches.
             if self.op == "attach" or os.path.lexists(marker):
-                _mark(guard, name)
+                key = self.row["key"]
+                if self.op == "detach" and _marker_name(marker.parent, key=key) != self.row["name"]:
+                    key = None
+                _mark(guard, self.row["name"], key)
             if self.op == "detach" and os.path.lexists(marker):
                 remove_file(marker)
                 fsync_directory(marker.parent)
@@ -269,7 +316,12 @@ class _Change:
 
 
 def _candidate(
-    path: str | Path, name: str | None, project: Project, at: str, rows: list[dict]
+    path: str | Path,
+    name: str | None,
+    project: Project,
+    at: str,
+    rows: list[dict],
+    memory: Path | None,
 ) -> dict:
     path = Path(path).expanduser()
     if name is None:
@@ -296,6 +348,8 @@ def _candidate(
         "added": at,
         "key": secrets.token_hex(16),
     }
+    if memory is not None:
+        row["memory"] = str(memory)
     if not _valid_rows([*rows, row]):
         raise NoteError("cannot save this path or project in the attachment registry")
     return row
@@ -310,19 +364,6 @@ class AttachedMetadata:
     entity_codes: tuple[str, ...]
 
 
-def _windows(value: str) -> Iterator[str]:
-    if utf16_length(value) <= NOTE_FIELD_LIMIT:
-        yield value
-        return
-    view = utf16_view(value)
-    start = 0
-    while True:
-        yield view[start : start + NOTE_FIELD_LIMIT]
-        if start + NOTE_FIELD_LIMIT >= len(view):
-            return
-        start += NOTE_FIELD_LIMIT - _WINDOW_OVERLAP
-
-
 @dataclass(frozen=True, kw_only=True)
 class AttachedNote(Note):
     """Keep private recognition inputs in the identity used for caching and consent."""
@@ -332,17 +373,24 @@ class AttachedNote(Note):
     lines: tuple[str, ...]
     speakers: tuple[str, ...]
     entity_labels: tuple[str, ...]
+    topic_labels: tuple[str, ...]
     who: str
 
     def classifications(self, policy: Policy) -> Iterator[frozenset[str]]:
         """Yield one bounded recognition result at a time."""
         text = filter(None, chain((self.text, self.source, self.who), self.lines, self.speakers))
-        labels = chain(self.topics, self.entity_labels)
-        for values, is_label in ((text, False), (labels, True)):
-            for window in chain.from_iterable(map(_windows, values)):
-                yield recognize(window, policy, "note", talk=True).classes
-                if is_label:
-                    yield recognize(window, policy, "label", talk=True).classes
+        labels = chain(self.topic_labels, self.entity_labels)
+        yield from fact_classes(policy, text, labels)
+
+
+def fact_classes(
+    policy: Policy, text: Iterable[str], labels: Iterable[str]
+) -> Iterator[frozenset[str]]:
+    for values, is_label in ((text, False), (labels, True)):
+        for window in chain.from_iterable(map(windows, values)):
+            yield recognize(window, policy, "note", talk=True).classes
+            if is_label:
+                yield recognize(window, policy, "label", talk=True).classes
 
 
 def _provenance(fact: FactRecord) -> str:
@@ -359,14 +407,40 @@ def _provenance(fact: FactRecord) -> str:
     return source
 
 
-def _labels(fact: FactRecord, vocab: Vocab) -> Iterator[str]:
-    for code in fact.entities:
+def topic_branch(codes: Iterable[str], vocab: Vocab) -> set[str]:
+    """Resolve topics and their ancestors, including those hidden during extraction."""
+    branch = set(codes)
+    aliases = set()
+    pending = list(branch)
+    while pending:
+        code = pending.pop()
+        topic = vocab.topics.get(code) or vocab.topics.get(vocab.resolve_topic(code) or "")
+        if topic:
+            branch.add(topic.code)
+            aliases.update(topic.aliases)
+            for parent in topic.parents - branch:
+                pending.append(parent)
+                branch.add(parent)
+    return branch | aliases
+
+
+def entity_labels(codes: Iterable[str], vocab: Vocab) -> Iterator[str]:
+    for code in codes:
         yield code
         entity = vocab.entities.get(code) or vocab.entities.get(vocab.resolve_entity(code) or "")
         if entity:
+            if entity.code != code:
+                yield entity.code
             if entity.name:
                 yield entity.name
+            if entity.etype:
+                yield entity.etype
             yield from sorted(entity.aliases)
+
+
+def attached_id(row: dict, fact_id: str) -> str:
+    digest = hmac.digest(bytes.fromhex(row["key"]), fact_id.encode(), "sha256").hex()
+    return f"{row['name']}.~{digest[:16]}"
 
 
 @dataclass
@@ -391,10 +465,8 @@ class _Book:
     def populate(self, store: Store, vocab: Vocab) -> None:
         row = self.row
         name = row["name"]
-        key = bytes.fromhex(row["key"])
         for fact in store.facts.values():
-            digest = hmac.digest(key, fact.id.encode(), "sha256").hex()
-            note_id = f"{name}.~{digest[:16]}"
+            note_id = attached_id(row, fact.id)
             if note_id in self.notes:
                 raise ValueError("two notes from attached memory have the same id")
             self.notes[note_id] = AttachedNote(
@@ -402,6 +474,7 @@ class _Book:
                 kind="preference" if fact.kind == "preference" else "fact",
                 text=fact.text,
                 topics=fact.topics,
+                topic_labels=tuple(sorted(topic_branch(fact.topics, vocab))),
                 source=_provenance(fact),
                 scope="project",
                 project=row["project"],
@@ -413,7 +486,11 @@ class _Book:
                 trust="external",
                 lines=tuple(store.lines[line].text for line in fact.src),
                 speakers=tuple(dict.fromkeys(store.lines[line].who for line in fact.src)),
-                entity_labels=tuple(dict.fromkeys(_labels(fact, vocab))),
+                entity_labels=tuple(
+                    dict.fromkeys(
+                        chain(entity_labels(fact.entities, vocab), fact.obj, fact.place, fact.event)
+                    )
+                ),
                 who=fact.who,
             )
             self.metadata[note_id] = AttachedMetadata(
@@ -433,19 +510,12 @@ def _stamp(path: Path) -> tuple[int, ...] | None:
 
 
 def _read_book(path: Path) -> bytes | None:
-    # MoveFileExW needs the destination closed, even with delete sharing.
-    guard = nullcontext()
-    if _platform.windows():
-        folder = sidecar_folder(path)
-        try:
-            check_managed_folder(folder)
-        except FileNotFoundError:
-            private_directory(folder)
-        guard = exclusive_lock(folder / "lock")
-    with guard, os.fdopen(open_regular(path, share_delete=True), "rb") as handle:
-        if os.fstat(handle.fileno()).st_size > MAX_ATTACHED_BYTES:
-            return None
-        return handle.read(MAX_ATTACHED_BYTES + 1)
+    with exclusive_lock(_folder(path) / "lock"):
+        publication.recover_locked(path)
+        with os.fdopen(open_regular(path, share_delete=True), "rb") as handle:
+            if os.fstat(handle.fileno()).st_size > MAX_ATTACHED_BYTES:
+                return None
+            return handle.read(MAX_ATTACHED_BYTES + 1)
 
 
 def _load(row: dict, available: int, previous: _Book | None = None) -> _Book:
@@ -492,9 +562,10 @@ def _load(row: dict, available: int, previous: _Book | None = None) -> _Book:
 class AttachedSources:
     """Load attached memory for policy decisions, listings and previews."""
 
-    def __init__(self, home: Path, log: Path | None = None) -> None:
+    def __init__(self, home: Path, log: Path | None = None, *, memory: Path | None = None) -> None:
         self.home = home
         self._log = log
+        self._memory = memory
         self._stamp: tuple[int, ...] | None = None
         self._rows: list[dict] = []
         # Completed parses survive interrupted reads across projects. Lookups
@@ -584,6 +655,57 @@ class AttachedSources:
             for book in self._local(project)
         )
 
+    def target(self, project: Project, name: str | None) -> dict:
+        rows = _registry_snapshot(self.home)
+        local = [row for row in rows if row["project"] in project.ids]
+        if not local:
+            raise NoteError("attach a memory to this project with kite memory attach PATH")
+        if name is None and len(local) > 1:
+            raise NoteError("give the memory name from overview for this project")
+        row = next((row for row in local if name is None or row["name"] == name), None)
+        if row is None:
+            raise NoteError("no attached memory with that name in this project")
+        return row
+
+    def validate_target(self, row: dict) -> list[dict]:
+        rows = _read_registry_locked(self.home)
+        path = Path(row["path"])
+        folder = sidecar_folder(path)
+        if (
+            row not in rows
+            or not os.path.lexists(folder / "attached")
+            or _marker_name(folder, key=row["key"]) != row["name"]
+            or list_managed(folder, _CHANGE_MARKER)
+        ):
+            raise NoteError(
+                "This attachment has no matching append approval. "
+                "The person can detach it and attach it again at a terminal."
+            )
+        if not (
+            path.stat().st_mode & 0o222
+            and os.access(path, os.R_OK | os.W_OK)
+            and path.parent.stat().st_mode & 0o222
+            and os.access(path.parent, os.W_OK | os.X_OK)
+        ):
+            raise NoteError("The attached memory and its directory must be writable.")
+        return rows
+
+    @contextmanager
+    def writing(self, row: dict) -> Iterator[tuple[tuple[AttachedNote, ...], int]]:
+        """Pin the destination and its vocabulary for screening and publication."""
+        path = Path(row["path"])
+        folder = sidecar_folder(path)
+        with locked_index(self.home, _INDEX, reentrant=True):
+            check_managed_folder(folder)
+            with exclusive_lock(folder / "attachment.lock", reentrant=True):
+                rows = self.validate_target(row)
+                with storage.book_lock(path):
+                    available = self._refresh(rows)
+                    book = self._books[row["name"]]
+                    if book.status != "ok":
+                        raise NoteError("the attached memory is unavailable")
+                    yield tuple(book.notes.values()), available
+
     def listing(self) -> list[dict]:
         self._refresh(_registry_snapshot(self.home))
         return [
@@ -598,17 +720,21 @@ class AttachedSources:
         name: str | None,
         project: Project,
         at: str,
-        preview: Callable[[str, tuple[AttachedNote, ...]], None],
+        preview: Callable[[str, tuple[AttachedNote, ...]], AbstractContextManager[None] | None],
         record: Callable[[Receipt], None],
     ) -> str:
         rows = _registry_snapshot(self.home)
-        row = _candidate(path, name, project, at, rows)
+        row = _candidate(path, name, project, at, rows, self._memory)
         name = row["name"]
         book = _load(row, self._refresh(rows))
         if book.status != "ok":
             raise NoteError(f"{printable(row['path'])} is {book.status}: {book.detail}")
-        preview(name, tuple(book.notes.values()))
-        with locked_index(self.home, _INDEX):
+        access = preview(name, tuple(book.notes.values()))
+        with (
+            access or nullcontext(),
+            locked_index(self.home, _INDEX),
+            exclusive_lock(_folder(Path(row["path"])) / "attachment.lock", reentrant=True),
+        ):
             if rows != _read_registry_locked(self.home):
                 raise NoteError("the attachments changed during the preview. Try again")
             if _load(row, self._refresh(rows), book) is not book:

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 
 from memoket_kite.agent.notes import MAX_IDS, NOTE_KINDS, NOTE_SPEAKERS, NoteError, NoteInput
@@ -16,8 +16,24 @@ from memoket_kite.agent.storage.notes.records import (
     xml_text,
 )
 from memoket_kite.governance import Policy
-from memoket_kite.governance._jstext import utf16_length
+from memoket_kite.governance._jstext import utf16_length, utf16_view
 from memoket_kite.governance.recognize import NOTE_FIELD_LIMIT, note_fields
+
+_WINDOW_OVERLAP = 200
+
+
+def windows(value: str) -> Iterator[str]:
+    """Cover long fields with overlapping windows within the note recognizer's limit."""
+    if utf16_length(value) <= NOTE_FIELD_LIMIT:
+        yield value
+        return
+    view = utf16_view(value)
+    start = 0
+    while True:
+        yield view[start : start + NOTE_FIELD_LIMIT]
+        if start + NOTE_FIELD_LIMIT >= len(view):
+            return
+        start += NOTE_FIELD_LIMIT - _WINDOW_OVERLAP
 
 
 class InvalidField(Exception):

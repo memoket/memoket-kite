@@ -13,7 +13,7 @@ from memoket_kite.agent.storage.accounts.rows import placeholder
 from memoket_kite.agent.storage.notes.edit import Edit
 from memoket_kite.agent.storage.notes.records import Draft
 from memoket_kite.errors import ConfigurationError, KiteError, StorageError
-from memoket_kite.governance.secrets import note_secret_spans
+from memoket_kite.governance.secrets import note_secret_spans, residual_values
 
 if TYPE_CHECKING:
     from memoket_kite.agent.operations.screening import ScreenedNote
@@ -86,7 +86,9 @@ class Offer:
 
 def detect(checked: Sequence[tuple[int, ScreenedNote]], rejected: Sequence[str]) -> Offer:
     """Find secrets and flag drafts that repeat a value outside a recognized span."""
-    values = {text[start:end] for text in rejected for start, end, _ in note_secret_spans(text)}
+    values = {
+        text[start:end]: kind for text in rejected for start, end, kind in note_secret_spans(text)
+    }
     if not values and not any("secret" in draft.classes for _, draft in checked):
         return Offer([], {}, {})
     spans: list[Span] = []
@@ -101,7 +103,7 @@ def detect(checked: Sequence[tuple[int, ScreenedNote]], rejected: Sequence[str])
             for start, end, kind in matches:
                 overlap |= start < previous
                 parts.append((name, text[previous:start]))
-                values.add(text[start:end])
+                values[text[start:end]] = kind
                 spans.append(Span(index, position, start, end, kind))
                 previous = max(previous, end)
             parts.append((name, text[previous:]))
@@ -113,7 +115,7 @@ def detect(checked: Sequence[tuple[int, ScreenedNote]], rejected: Sequence[str])
     copies = {}
     for index, parts in residual.items():
         for name, part in parts:
-            if part and any(value in part for value in values):
+            if part and any(residual_values(part, values)):
                 copies[index] = name
                 break
     # A batch that cannot be offered still needs protection against plaintext copies.

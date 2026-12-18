@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import getpass
 import json
+import os
 import sys
 import warnings
 from collections import Counter
@@ -20,6 +21,7 @@ from memoket_kite._terminal import (
 )
 from memoket_kite.agent import PERSON, AgentMemory, NoteInput, open_memory
 from memoket_kite.agent.access import grants, keychain, secret_names
+from memoket_kite.agent.attached import attachment_memory
 from memoket_kite.agent.hosts.project import find_project
 from memoket_kite.agent.hosts.shell import command_line
 from memoket_kite.agent.notes import (
@@ -41,7 +43,6 @@ from memoket_kite.agent.storage.maintenance.recovery import (
     repair_memory,
 )
 from memoket_kite.agent.storage.notes.codebook import printable
-from memoket_kite.agent.storage.private import read_private
 from memoket_kite.agent.storage.store import MemoryFile, open_file
 from memoket_kite.errors import ConfigurationError
 from memoket_kite.governance.policy import kite_home
@@ -131,6 +132,12 @@ def configure_memory(commands: argparse._SubParsersAction, files: argparse.Argum
     forget.add_argument("ids", nargs="+", metavar="ID")
     forget.add_argument("--reason", choices=FORGET_REASONS, default="unspecified")
     forget.add_argument("--chain", action="store_true", help="forget each note's entire history")
+    forget.add_argument(
+        "--private",
+        type=Path,
+        metavar="PATH",
+        help="forget private entries by session id for this codebook",
+    )
     forget.set_defaults(run=_forget)
 
     overview = commands.add_parser(
@@ -232,23 +239,22 @@ def configure_memory(commands: argparse._SubParsersAction, files: argparse.Argum
     export = upkeep.add_parser(
         "export",
         parents=[files],
-        help="write the memory, its salt, its receipts and the policy to one private file",
-        description="Write one private .tar.gz file with the memory file, its salt, its "
-        "receipts, the policy file and a manifest of checksums, for a backup or another "
-        "computer. The file holds the salt and the full text of every note. PATH must not "
-        "exist yet.",
+        help="write a private archive or export full notes as JSON lines",
+        description="Back up notes, receipts and a checksum manifest in a private .tar.gz "
+        "archive with salt and policy files when present. JSON lines include held text "
+        "without read screening. PATH must not exist yet.",
     )
     export.add_argument("path", type=Path, metavar="PATH", help="the file to write")
     export.add_argument(
         "--jsonl",
         action="store_true",
-        help="instead write every note with its full text as JSON lines, one note per line",
+        help="write full note text, including held notes, as JSON lines without receipts",
     )
     export.set_defaults(run=_memory_export)
     imported = upkeep.add_parser(
         "import",
         parents=[files],
-        help="install a file written by kite memory export",
+        help="install an archive written by kite memory export",
         description="Check an export's manifest, checksums and memory file, then install it. "
         "A memory without notes takes it directly. A memory with notes is replaced only with "
         "--replace, which first keeps the current memory as an export in its sidecar folder, "
@@ -265,12 +271,11 @@ def configure_memory(commands: argparse._SubParsersAction, files: argparse.Argum
     imported.add_argument(
         "--accept-policy",
         action="store_true",
-        help="when the export was made under other policy rules, let agents read its notes "
-        "under the rules of this KITE folder",
+        help="accept a policy mismatch only. All local write checks still apply",
     )
     imported.set_defaults(run=_memory_import)
     attach = upkeep.add_parser(
-        "attach", parents=[files], help="attach existing memory to a project as read-only notes"
+        "attach", parents=[files], help="attach memory for project reads and conversation writes"
     )
     attach.add_argument("path", type=Path, metavar="PATH")
     attach.add_argument("--name")
@@ -281,9 +286,13 @@ def configure_memory(commands: argparse._SubParsersAction, files: argparse.Argum
     detach.set_defaults(run=_memory_detach)
     attached = upkeep.add_parser("attached", parents=[files], help="list attached memory")
     attached.set_defaults(run=_memory_attached)
-    private = upkeep.add_parser("private", help="show sentences held locally for a codebook")
+    private = upkeep.add_parser(
+        "private",
+        parents=[location],
+        help="show private entries for a codebook, including retained metadata",
+    )
     private.add_argument("path", type=Path, metavar="PATH")
-    private.set_defaults(run=_memory_private, home=None, memory=None)
+    private.set_defaults(run=_memory_private)
     due = upkeep.add_parser(
         "review", parents=[location], help="list old todos, near-duplicates and unused notes"
     )
@@ -309,13 +318,17 @@ def _limit(value: str) -> int:
     return number
 
 
-def _memory(args: argparse.Namespace) -> AgentMemory:
+def _memory(args: argparse.Namespace, *, private: Path | None = None) -> AgentMemory:
+    memory = args.memory
+    interactive = _interactive()
+    if interactive and private is not None and memory is None and not os.environ.get("KITE_MEMORY"):
+        memory = attachment_memory(private, kite_home(args.home).absolute())
     return open_memory(
         PERSON,
-        memory=args.memory,
+        memory=memory,
         home=args.home,
         project=getattr(args, "project", None),
-        interactive=_interactive(),
+        interactive=interactive,
     )
 
 
@@ -340,6 +353,9 @@ def _preview_attachment(info: dict) -> None:
         print(
             f"grant {grant.id}: {grant.agent} can read {', '.join(grant.classes)} until {grant.expires}"
         )
+    print("Attach and let project agents append conversations? [y/N] ", end="", flush=True)
+    if sys.stdin.readline().strip().lower() not in ("y", "yes"):
+        raise ConfigurationError("Attachment cancelled.")
 
 
 def _memory_attach(args: argparse.Namespace) -> int:
@@ -373,12 +389,11 @@ def _memory_attached(args: argparse.Namespace) -> int:
 
 
 def _memory_private(args: argparse.Namespace) -> int:
-    _memory(args)._require_person()
-    sentences = read_private(args.path)
+    sentences = _memory(args, private=args.path).private_sentences(args.path)
     if not sentences:
-        print("no private sentences")
+        print("no private entries")
         return 0
-    rows = [("SESSION", "LINE", "PLACEHOLDER", "SENTENCE")]
+    rows = [("SESSION", "LINE", "PLACEHOLDER", "ENTRY")]
     for item in sentences:
         rows.append(
             (
@@ -552,6 +567,14 @@ def _overview(args: argparse.Namespace) -> int:
 
 
 def _forget(args: argparse.Namespace) -> int:
+    if args.private:
+        if args.chain:
+            raise ConfigurationError("--chain applies only to notes")
+        count = _memory(args, private=args.private).forget_private(
+            args.private, args.ids, reason=args.reason
+        )
+        print(f"forgot {count} private {'entry' if count == 1 else 'entries'}")
+        return 0 if count else 1
     result = _memory(args).forget(args.ids, reason=args.reason, chain=args.chain)
     for note_id in result["forgot"]:
         print(f"forgot {note_id}")
@@ -868,6 +891,8 @@ def _receipt_row(record: dict) -> tuple[str, str, str, str, str]:
     for key in ("withheld", "refused", "expired", "stopped"):
         if record.get(key):
             done.append(f"{record[key]} {key}")
+    if count := record.get("private_sentences"):
+        done.append(f"{count} private {'entry' if count == 1 else 'entries'}")
     if record.get("op") == "prune":
         done.extend(f"{record.get(key, 0)} {key}" for key in ("pruned", "deferred"))
     for key in ("forgot", "moved", "superseded", "merged", "withdrawn", "extended"):

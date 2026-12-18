@@ -1,4 +1,4 @@
-"""Owner access and atomic storage of private sentences."""
+"""Owner access and atomic storage of private entries."""
 
 import os
 import sqlite3
@@ -10,7 +10,7 @@ import pytest
 
 from memoket_kite import StorageError
 from memoket_kite._durable import sidecar_folder
-from memoket_kite.agent import Caller, commands
+from memoket_kite.agent import Caller, NoteError, NoteInput, commands
 from memoket_kite.agent.mcp import create_server
 from memoket_kite.agent.storage.private import PrivateSentence, read_private, write_private
 from tests.fake_windows import LOOSE, assert_private, windows_environment
@@ -38,6 +38,7 @@ def test_private_requires_both_terminals_and_lists_sentences(terminal, book):
         assert "dentist" not in error
     code, output, error = terminal(*command)
     assert code == 0, error
+    assert output.splitlines()[0].split() == ["SESSION", "LINE", "PLACEHOLDER", "ENTRY"]
     assert [" ".join(row.split()) for row in output.splitlines()[1:]] == [
         "first firstL1 [held: health] My dentist called.",
         r"next nextL2 [held: family] My son\x1b[2J visited.",
@@ -80,9 +81,9 @@ def test_private_store_has_an_owner_only_windows_acl(book, monkeypatch):
 def test_private_store_refuses_an_extra_link(book):
     write_private(book, [HEALTH])
     os.link(sidecar_folder(book) / "private.sqlite3", book.with_suffix(".copy"))
-    with pytest.raises(StorageError, match="private sentences"):
+    with pytest.raises(StorageError, match="private entries"):
         write_private(book, [FAMILY])
-    with pytest.raises(StorageError, match="private sentences"):
+    with pytest.raises(StorageError, match="private entries"):
         read_private(book)
 
 
@@ -104,7 +105,7 @@ def test_private_batch_rolls_back_without_exposing_errors(book):
             "CREATE TRIGGER fail BEFORE INSERT ON sentences WHEN NEW.session_id='next' "
             "BEGIN SELECT RAISE(ABORT, 'private detail'); END"
         )
-    with pytest.raises(StorageError, match="private sentences") as error:
+    with pytest.raises(StorageError, match="private entries") as error:
         write_private(book, [HEALTH, FAMILY])
     assert "private detail" not in str(error.value)
     assert read_private(book) == [HEALTH]
@@ -118,7 +119,7 @@ def test_private_lists_no_sentences_when_empty(terminal, book, missing):
         with closing(sqlite3.connect(folder / "private.sqlite3")) as db:
             db.execute("DELETE FROM sentences")
             db.commit()
-    assert terminal("memory", "private", str(book)) == (0, "no private sentences\n", "")
+    assert terminal("memory", "private", str(book)) == (0, "no private entries\n", "")
     if missing:
         assert not folder.exists()
 
@@ -144,9 +145,9 @@ def test_damaged_private_store_stops_reads_and_writes(book, terminal, damage):
         path.unlink()
         path.with_name(path.name + "-journal").write_bytes(bytes.fromhex("d9d505f920a163d7"))
     code, output, error = terminal("memory", "private", str(book))
-    assert code == 1 and not output and "Could not read private sentences" in error
+    assert code == 1 and not output and "Could not read private entries" in error
     assert "private detail" not in error
-    with pytest.raises(StorageError, match="Could not save private sentences"):
+    with pytest.raises(StorageError, match="Could not save private entries"):
         write_private(book, [FAMILY])
     if damage == "orphan":
         assert not path.exists()
@@ -159,16 +160,33 @@ def test_damaged_private_row_stops_listing_all_sentences(book, terminal, field):
         db.execute(f"UPDATE sentences SET {field} WHERE rowid=2")
         db.commit()
     code, output, error = terminal("memory", "private", str(book))
-    assert code == 1 and not output and "Could not read private sentences" in error
+    assert code == 1 and not output and "Could not read private entries" in error
     assert HEALTH.original not in error
 
 
 @pytest.mark.anyio
-async def test_agent_tools_never_open_the_private_store(book, owner, open_as, caplog):
+async def test_agent_tools_never_read_private_sentences(
+    book, owner, open_as, caplog, extraction_provider
+):
     sdk = pytest.importorskip("mcp")
     write_private(book, [HEALTH])
     reader = open_as()
-    with patch.object(sqlite3, "connect", wraps=sqlite3.connect) as connect:
+    original = sqlite3.connect
+    reads = []
+
+    def connect(path, *args, **kwargs):
+        db = original(path, *args, **kwargs)
+        if str(path).startswith((sidecar_folder(book) / "private.sqlite3").as_uri()):
+
+            def authorize(action, table, column, *_):
+                if action == sqlite3.SQLITE_READ and table == "sentences":
+                    reads.append(column)
+                return sqlite3.SQLITE_OK
+
+            db.set_authorizer(authorize)
+        return db
+
+    with patch.object(sqlite3, "connect", side_effect=connect) as connections:
         owner.attach(book, "team", lambda _: None)
         (note,) = reader.overview()["notes"]
         arguments = {
@@ -177,16 +195,20 @@ async def test_agent_tools_never_open_the_private_store(book, owner, open_as, ca
             "query": {"plan": {}},
             "history": {"note_id": note["id"]},
             "request_access": {"ids": [note["id"]], "reason": "Check the schedule."},
+            "remember_conversation": {"messages": [{"role": "Alice", "content": "Meet at noon."}]},
             "remember": {"notes": [{"text": "Meeting at noon."}]},
             "forget": {"ids": [note["id"]]},
         }
         async with sdk.Client(create_server(reader), raise_exceptions=True) as client:
             for tool in (await client.list_tools()).tools:
+                connections.reset_mock()
                 result = await client.call_tool(tool.name, arguments[tool.name])
+                if tool.name != "remember_conversation":
+                    assert "private.sqlite3" not in str(connections.call_args_list)
                 assert not result.is_error, result.content
                 assert "dentist" not in result.model_dump_json()
         assert "dentist" not in caplog.text + str(read_receipts(reader))
-        assert "private.sqlite3" not in str(connect.call_args_list)
+        assert not reads
 
 
 def test_private_batch_refuses_silently_skipped_rows(book):
@@ -196,7 +218,7 @@ def test_private_batch_refuses_silently_skipped_rows(book):
             "CREATE TRIGGER skip BEFORE INSERT ON sentences WHEN NEW.session_id='next' "
             "BEGIN SELECT RAISE(IGNORE); END"
         )
-    with pytest.raises(StorageError, match="private sentences"):
+    with pytest.raises(StorageError, match="private entries"):
         write_private(book, [HEALTH, FAMILY])
     assert read_private(book) == [HEALTH]
 
@@ -211,6 +233,40 @@ def test_failed_private_publication_leaves_no_rows(book, monkeypatch):
         raise OSError("directory flush failed")
 
     monkeypatch.setattr(private, "place", failed)
-    with pytest.raises(StorageError, match="private sentences"):
+    with pytest.raises(StorageError, match="private entries"):
         write_private(book, [HEALTH])
     assert not read_private(book)
+
+
+def test_person_can_forget_private_sessions_and_block_agent_rewrites(
+    terminal, book, owner, open_as, tmp_path
+):
+    from memoket_kite.agent.storage.maintenance.archive import read_export
+    from memoket_kite.agent.storage.maintenance.recovery import export_memory
+
+    write_private(book, [HEALTH, FAMILY])
+    owner.remember([NoteInput("Ship today.")])
+    assert HEALTH.original in terminal("memory", "private", str(book))[1]
+    command = ("forget", "--private", str(book), HEALTH.session_id)
+    assert terminal(*command, stdout=False)[0] == 1
+    assert read_private(book) == [HEALTH, FAMILY]
+    with pytest.raises(NoteError, match="interactive terminal"):
+        open_as().forget_private(book, [HEALTH.session_id], reason="private")
+    archive = tmp_path / "backup.tar.gz"
+    export_memory(archive, owner.path, owner.home)
+    _, files = read_export(archive)
+    assert "private.sqlite3" not in files
+    assert all(HEALTH.original.encode() not in data for data in files.values())
+    code, output, error = terminal(*command)
+    assert code == 0, error
+    assert "forgot 1 private entry" in output
+    assert read_private(book) == [FAMILY]
+    assert HEALTH.original.encode() not in (sidecar_folder(book) / "private.sqlite3").read_bytes()
+    events = read_receipts(owner)
+    assert [(e["op"], e["private_sentences"]) for e in events[-2:]] == [
+        ("private", 2),
+        ("forget", 1),
+    ]
+    assert HEALTH.original not in str(events)
+    refused = open_as().remember([NoteInput(HEALTH.original)])["refused"]
+    assert refused[0]["code"] == "forgotten"

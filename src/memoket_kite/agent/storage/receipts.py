@@ -24,6 +24,8 @@ from memoket_kite.errors import ConfigurationError
 UNUSED_DAYS = 90
 OPS = (
     "remember",
+    "remember_conversation",
+    "private",
     "recall",
     "query",
     "overview",
@@ -44,7 +46,7 @@ OPS = (
 ACTIONS = ("share", "summary", "store", "existing")
 _LISTS = ("forgot", "moved", "superseded", "merged", "withdrawn", "extended")
 _READS = ("recall", "overview", "history", "review", "query")
-_COUNTS = ("stopped", "withheld", "refused", "expired", "pruned", "deferred")
+_COUNTS = ("private_sentences", "stopped", "withheld", "refused", "expired", "pruned", "deferred")
 _FIELDS = {
     "at",
     "agent",
@@ -84,6 +86,7 @@ class Receipt:
     merged: list[str] = field(default_factory=list)
     withdrawn: list[str] = field(default_factory=list)
     extended: list[str] = field(default_factory=list)
+    private_sentences: int = 0
     expired: int = 0
     pruned: int = 0
     deferred: int = 0
@@ -133,6 +136,8 @@ class Receipt:
         for key in ("moved", "superseded", "merged", "withdrawn", "extended", "expired", "stopped"):
             if value := getattr(self, key):
                 record[key] = value
+        if self.private_sentences:
+            record["private_sentences"] = self.private_sentences
         if self.op == "prune":
             record.update(pruned=self.pruned, deferred=self.deferred)
         if self.op in ("grant", "revoke"):
@@ -191,10 +196,15 @@ def _valid_fields(record: dict) -> bool:
 
 
 def _valid_operation(record: dict, op: str) -> bool:
+    if "private_sentences" in record and op not in ("remember_conversation", "private", "forget"):
+        return False
     if "stopped" in record and not _valid_stop(record, op):
         return False
     if "run" in record and (
-        (op not in ("prune", "attach", "detach") and not record.get("stopped"))
+        (
+            op not in ("prune", "attach", "detach", "remember_conversation", "forget")
+            and not record.get("stopped")
+        )
         or type(record["run"]) is not str
         or not re.fullmatch(r"[0-9a-f]{32}", record["run"])
     ):
@@ -224,6 +234,8 @@ def _valid_operation(record: dict, op: str) -> bool:
             and record.get("agent") == "user"
             and _name(record.get("project"))
         )
+    if op == "remember_conversation" and "attached" in record:
+        return valid_attached_name(record["attached"]) and _name(record.get("project"))
     return "attached" not in record
 
 

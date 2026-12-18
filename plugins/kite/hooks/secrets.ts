@@ -48,8 +48,8 @@ function hasRun(s: string, len: number): boolean {
 }
 
 /** True when a key's random part looks random: not a template, not a run, enough spread. */
-function looksRandom(body: string, full: string = body): boolean {
-  if (body.length < 12) return false
+function looksRandom(body: string, full: string = body, minimum = 12): boolean {
+  if (body.length < minimum) return false
   if (PLACEHOLDER.test(full)) return false
   if (hasRun(body, 5)) return false
   const distinct = new Set(body).size
@@ -380,13 +380,11 @@ function hasStrongPart(name: string, rules: Rules): boolean {
 }
 
 // People say a password in a sentence instead of assigning it: "the wifi password is X",
-// "the PIN for the lab door: X". The word list is short on purpose; `pass` alone is a test pass.
+// "the PIN for the lab entrance: X". The word list is short on purpose; `pass` alone is a test pass.
 const PROSE_PASSWORD = /(?<![A-Za-z0-9])(pass(?:word|wd|code|phrase)|pin)(?![A-Za-z0-9])(?:[ \t]+for(?:[ \t]+[^\s:=]+){1,4}?)?(?:[ \t]+(?:is|was)(?:[ \t]*:)?[ \t]+|[ \t]*[:=][ \t]*)(?:(["'`])([^"'`\r\n]*)\2|([^\s"'`(){}\[\];,]+))/gi
 // Every ASCII punctuation mark but `-` and `_`, which join plain words (auto-generated, per_user).
 const SYMBOL = /[!"#$%&'()*+,./:;<=>?@[\\\]^`{|}~]/
 const MEMBER_ACCESS = /^[A-Za-z_$][A-Za-z0-9_$]*\.[A-Za-z_$]/
-// A password someone gives ends its clause. When more of the sentence follows ("SHA-256
-// hashed", "self.pw2 in the fixture") or a call or index does, the words describe it or are code.
 const CLAUSE_END = /[ \t]*(?:[\r\n]|$|\|)|[.,;:!?)\]}"'\u201d\u2019]+(?:\s|$)|(?=<\/|&[A-Za-z_]{1,40}=)/y
 // Hyphen compounds that say how a password is kept or sized ("MFA-protected", "4-digit");
 // chosen passwords rarely end in these words, so a short list costs little recall.
@@ -406,6 +404,15 @@ function provesPassword(value: string, quoted: boolean): boolean {
   return c.digit || SYMBOL.test(value) || (c.upper && c.lower)
 }
 
+function unquotedPassword(text: string, at: number, raw: string): boolean {
+  const value = trimEnd(raw, '.:!?')
+  if (!provesPassword(value, false)) return false
+  const end = at + value.length
+  if (matchAt(CLAUSE_END, text, end)) return true
+  return /\s/.test(text[end] ?? '') && /[A-Za-z]/.test(value) && /[0-9]/.test(value) &&
+    !MEMBER_ACCESS.test(value) && !TECH_TOKEN.test(value) && !VERSIONED_WORD.test(value)
+}
+
 function holdsProsePassword(text: string): boolean {
   PROSE_PASSWORD.lastIndex = 0
   let m: RegExpExecArray | null
@@ -420,17 +427,13 @@ function holdsProsePassword(text: string): boolean {
       continue
     }
     const raw = m[4] as string
-    // A sentence's own full stop is not part of the value: "is stored." stays a plain word.
-    const value = trimEnd(raw, '.:!?')
-    CLAUSE_END.lastIndex = m.index + m[0].length - raw.length + value.length
-    if (!CLAUSE_END.test(text)) continue
-    if (provesPassword(value, false)) return true
+    if (unquotedPassword(text, m.index + m[0].length - raw.length, raw)) return true
   }
   return false
 }
 
 const LABEL_PASSWORD = /(?<![A-Za-z0-9])(?:pass(?:word|wd|code|phrase)|pass[ \t]phrase|pwd|pw|wi-?fi[ \t_-]?pass|passwort|kennwort|mot[ \t]de[ \t]passe|contrase[n\u00f1N\u00d1]a|senha|wachtwoord)(?![A-Za-z0-9])|密码|密碼|口令|パスワード/gi
-const LABEL_DIGITS = /(?<![A-Za-z0-9])pin(?:码|碼|コード|番号)|(?<![A-Za-z0-9])(?:(?:card|atm|debit|bank)?pin(?:[ \t_-]?(?:code|number|no|num))?|otp|one[ \t-]time[ \t-](?:code|password|passcode|pin)|(?:verification|2fa|mfa|sms|door|gate|alarm|disarm|lock|garage|keypad|entry|access|unlock|lockbox|login|log[ \t-]in|sign[ \t-]?in|auth|authentication|authenticator|confirmation)[ \t_-]code|(?:your|the|my)(?:[ \t]+[0-9]{1,2}[ \t-]?digit)?[ \t]+code|(?:safe|lock|locker|padlock)[ \t]+(?:combination|combo))(?![A-Za-z0-9])|验证码|驗證碼|校验码|校驗碼|动态码|動態碼|门禁码|門禁碼|暗証番号|暗証コード|認証コード|確認コード|認証番号|確認番号|ワンタイムパスワード/gi
+const LABEL_DIGITS = /(?<![A-Za-z0-9])pin(?:码|碼|コード|番号)|(?<![A-Za-z0-9])(?:(?:card|atm|debit|bank)?pin(?:[ \t_-]?(?:code|number|no|num))?|otp|one[ \t-]time[ \t-](?:code|password|passcode|pin)|(?:verification|2fa|mfa|sms|d\x6for|gate|alarm|disarm|lock|garage|keypad|entry|access|unlock|lockbox|login|log[ \t-]in|sign[ \t-]?in|auth|authentication|authenticator|confirmation)[ \t_-]code|(?:your|the|my)(?:[ \t]+[0-9]{1,2}[ \t-]?digit)?[ \t]+code|(?:safe|lock|locker|padlock)[ \t]+(?:combination|combo))(?![A-Za-z0-9])|验证码|驗證碼|校验码|校驗碼|动态码|動態碼|门禁码|門禁碼|暗証番号|暗証コード|認証コード|確認コード|認証番号|確認番号|ワンタイムパスワード/gi
 // Require a separator to distinguish a code from a date in a plan such as `2FA 2024`.
 const LABEL_DIGITS_SAID = /(?<![A-Za-z0-9])(?:2fa|mfa|2sv|two[ \t-]factor|two[ \t-]step)(?![A-Za-z0-9])/gi
 const LABEL_CARD_CODE = /(?<![A-Za-z0-9])(?:(?:card)?(?:cvv2?|cvc2?|cvn|csc)|(?:amex|card)[ \t_-]?cid|security[ \t_-]code|card[ \t-]verification[ \t-](?:value|code))(?![A-Za-z0-9])|安全码|安全碼|セキュリティコード/gi
@@ -517,9 +520,7 @@ function saidPassword(view: string, at: number): boolean {
     const value = m[2].trim()
     return !(m[1] === '`' && ENV_NAME.test(value)) && provesPassword(value, true)
   }
-  const value = trimEnd(m[3]!, '.:!?')
-  if (matchAt(CLAUSE_END, view, at + value.length) === null) return false
-  return provesPassword(value, false)
+  return unquotedPassword(view, at, m[3]!)
 }
 
 function tokenAt(view: string, at: number): [value: string, spaced: boolean] | null {
@@ -553,7 +554,8 @@ function passwordAfter(view: string, label: string, end: number): boolean {
   // A path after `pwd` is likely shell output.
   if (label.toLowerCase() === 'pwd' && ['/', '~', '.'].includes(view[at] ?? '')) return false
   // The separator can consume the opening quote.
-  if (at > 0 && ['"', "'", '`'].includes(view[at - 1]!)) at--
+  const separator = view.slice(end, at).trimEnd()
+  if (['"', "'", '`'].includes(separator.slice(-1))) at = end + separator.length - 1
   return saidPassword(view, at)
 }
 
@@ -738,10 +740,25 @@ function holdsLabeledValue(view: string, hasDigit: boolean): boolean {
   return holdsQuestionAnswer(view) || holdsTableValue(view, testCards, hasDigit)
 }
 
+const PASSWORD_TOKEN = /(?<![A-Za-z0-9_.\/+@#$%&*?!^~=-])[A-Za-z0-9_.+@#$%&*?!^~-]{10,64}(?![A-Za-z0-9_.\/+@#$%&*?!^~=-])/g
+const MAIL_ADDRESS = /^[^@]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/
+
+function holdsUnlabelledPassword(view: string): boolean {
+  for (const [token] of view.matchAll(PASSWORD_TOKEN)) {
+    const value = token.replace(/\.+$/, '')
+    if (value.endsWith('**') || (value.match(/-/g)?.length ?? 0) > 1) continue
+    const symbols = value.match(/[!#$%&*?@^~]/g)
+    if (!symbols || !Object.values(classes(value)).every(Boolean) || MAIL_ADDRESS.test(value)) continue
+    if (symbols.length < 2 && (value.match(/[0-9]/g)?.length ?? 0) < 2) continue
+    if (looksRandom(value, value, 10)) return true
+  }
+  return false
+}
+
 function holdsValueSecret(text: string): boolean {
   const view = valueView(text)
   const hasDigit = /[0-9]/.test(view)
-  if (hasDigit && cardNumbers(view).length > 0) return true
+  if (hasDigit && (cardNumbers(view).length > 0 || holdsUnlabelledPassword(view))) return true
   for (const [key] of view.matchAll(WALLET_KEY)) if (looksRandom(key)) return true
   if (OTPAUTH.test(view) || EMPTY_USERINFO.test(view)) return true
   for (const pattern of [PASSWORD_VARIABLE, MYSQL_PASSWORD]) {

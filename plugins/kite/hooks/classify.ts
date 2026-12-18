@@ -213,6 +213,7 @@ export function sharedMemoryOp(tool: string): 'read' | 'store' | 'forget' | unde
     case 'mcp__kite_memory__query':
     case 'mcp__kite_memory__history':
     case 'mcp__kite_memory__overview': return 'read'
+    case 'mcp__kite_memory__remember_conversation':
     case 'mcp__kite_memory__remember': return 'store'
     case 'mcp__kite_memory__forget': return 'forget'
   }

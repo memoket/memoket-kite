@@ -627,6 +627,34 @@ def create_server(memory: AgentMemory, *, read_only: bool = False) -> "MCPServer
                 return as_json(await run(keep, inputs, question))
             return as_json(await run(memory.remember, inputs, once=question.once))
 
+    write_conversation = memory.remember_conversation
+
+    class Message(BaseModel):
+        model_config = ConfigDict(extra="forbid", strict=True)
+        role: str = Field(min_length=1, pattern=r"\S")
+        content: str = Field(min_length=1, pattern=r"\S")
+        time: str | None = None
+
+    async def remember_conversation(
+        messages: Annotated[list[Message], Field(min_length=1)],
+        title: str | None = None,
+        memory: str | None = None,
+    ) -> str:
+        """Append a conversation to this project's attached memory.
+
+        Give the memory name from overview if several are attached. KITE screens
+        the messages locally and sends the screened conversation to the configured
+        model provider for fact extraction. Do not include secrets.
+        """
+        return as_json(
+            await run(
+                write_conversation,
+                [message.model_dump(exclude_none=True) for message in messages],
+                title=title,
+                memory=memory,
+            )
+        )
+
     async def forget(
         ids: Annotated[list[str], Field(json_schema_extra={"minItems": 1, "maxItems": MAX_IDS})],
         reason: Literal["wrong", "outdated", "private", "unspecified"] = "unspecified",
@@ -657,6 +685,8 @@ def create_server(memory: AgentMemory, *, read_only: bool = False) -> "MCPServer
                     fields.update(Plan.model_fields, Where.model_fields)
                 elif self.name == "remember":
                     fields.update(Note.model_fields)
+                elif self.name == "remember_conversation":
+                    fields.update(Message.model_fields)
                 problems = []
                 for problem in cause.errors(include_input=False, include_context=False):
                     path = problem["loc"]
@@ -668,7 +698,7 @@ def create_server(memory: AgentMemory, *, read_only: bool = False) -> "MCPServer
                     problems.append(f"{location or 'arguments'} ({problem['type']})")
                 if context.request_state in pending:
                     await abandon(context.request_state)
-                elif self.name in ("request_access", "remember"):
+                elif self.name in ("request_access", "remember", "remember_conversation"):
                     await record_refusal(self.name)
                 raise ToolError(
                     "Invalid arguments for " + self.name + ". " + ", ".join(problems)
@@ -695,5 +725,12 @@ def create_server(memory: AgentMemory, *, read_only: bool = False) -> "MCPServer
         removing = ToolAnnotations(
             read_only_hint=False, destructive_hint=True, open_world_hint=False
         )
-        tools += [tool(remember, writing), tool(forget, removing)]
+        conversation = ToolAnnotations(
+            read_only_hint=False, destructive_hint=False, open_world_hint=True
+        )
+        tools += [
+            tool(remember, writing),
+            tool(remember_conversation, conversation),
+            tool(forget, removing),
+        ]
     return MCPServer(SERVER_NAME, instructions=INSTRUCTIONS, tools=tools, lifespan=lifespan)

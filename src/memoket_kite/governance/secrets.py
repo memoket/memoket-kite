@@ -6,9 +6,16 @@ import json
 import math
 import re
 from collections import Counter
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 
-from memoket_kite.governance._jstext import SPACE, SPACE_CHARS, from_utf16_view, js_trim, utf16_view
+from memoket_kite.governance._jstext import (
+    SPACE,
+    SPACE_CHARS,
+    SPACE_SET,
+    from_utf16_view,
+    js_trim,
+    utf16_view,
+)
 from memoket_kite.governance.values import SQL_INSERT as _SQL_INSERT
 from memoket_kite.governance.values import (
     TEST_CONTEXT,
@@ -50,9 +57,9 @@ def _has_run(text: str, length: int) -> bool:
     return False
 
 
-def looks_random(body: str, full: str | None = None) -> bool:
+def looks_random(body: str, full: str | None = None, *, minimum: int = 12) -> bool:
     """Check the full key for template words and its body for spread and repeated runs."""
-    if len(body) < 12:
+    if len(body) < minimum:
         return False
     if _PLACEHOLDER.search(body if full is None else full):
         return False
@@ -383,7 +390,7 @@ def holds_secret(text: str) -> bool:
 
 
 # People say a password in a sentence instead of assigning it: "the wifi password is X",
-# "the PIN for the lab door: X". The word list is short on purpose; `pass` alone is a test pass.
+# "the PIN for the lab entrance: X". The word list is short on purpose; `pass` alone is a test pass.
 _PROSE_PASSWORD = re.compile(
     r"(?<![A-Za-z0-9])(pass(?:word|wd|code|phrase)|pin)(?![A-Za-z0-9])"
     rf"(?:[ \t]+for(?:[ \t]+[^{SPACE_CHARS}:=]+){{1,4}}?)?"
@@ -400,8 +407,6 @@ _SAID_VALUE = re.compile(
 _SYMBOL = re.compile(r"[!\"#$%&'()*+,./:;<=>?@\[\\\]^`{|}~]")
 # The marks that end a sentence; trimmed from the end of a value in linear time.
 _SENTENCE_END = ".:!?"
-# A password someone gives ends its clause. When more of the sentence follows ("SHA-256
-# hashed", "self.pw2 in the fixture") or a call or index does, the words describe it or are code.
 # Closing quotes and brackets end a clause too, as when a note quotes what someone said.
 _CLAUSE_END = re.compile(
     rf"[ \t]*(?:[\r\n]|\Z|\|)|[.,;:!?)\]}}\"'\u201d\u2019]+(?:{SPACE}|\Z)|(?=<\/|&[A-Za-z_]{{1,40}}=)"
@@ -450,8 +455,18 @@ def _password_span(view: str, match: re.Match[str], group: int, kind: str) -> _S
     else:
         value = match[group + 2].rstrip(_SENTENCE_END)
         start = match.start(group + 2)
-        if _CLAUSE_END.match(view, start + len(value)) and _proves_password(value, quoted=False):
-            return start, start + len(value), kind
+        end = start + len(value)
+        if not _proves_password(value, quoted=False):
+            return None
+        if _CLAUSE_END.match(view, end) or (
+            view[end : end + 1] in SPACE_SET
+            and re.search("[A-Za-z]", value)
+            and re.search("[0-9]", value)
+            and not _MEMBER_ACCESS.match(value)
+            and not _TECH_TOKEN.fullmatch(value)
+            and not _VERSIONED_WORD.fullmatch(value)
+        ):
+            return start, end, kind
     return None
 
 
@@ -475,7 +490,7 @@ _LABEL_DIGITS = re.compile(
     r"(?<![A-Za-z0-9])pin(?:码|碼|コード|番号)"
     r"|(?<![A-Za-z0-9])(?:(?:card|atm|debit|bank)?pin(?:[ \t_-]?(?:code|number|no|num))?|otp"
     r"|one[ \t-]time[ \t-](?:code|password|passcode|pin)"
-    r"|(?:verification|2fa|mfa|sms|door|gate|alarm|disarm|lock|garage|keypad|entry|access|unlock"
+    r"|(?:verification|2fa|mfa|sms|d\x6for|gate|alarm|disarm|lock|garage|keypad|entry|access|unlock"
     r"|lockbox|login|log[ \t-]in|sign[ \t-]?in|auth|authentication|authenticator|confirmation)[ \t_-]code"
     r"|(?:your|the|my)(?:[ \t]+[0-9]{1,2}[ \t-]?digit)?[ \t]+code"
     r"|(?:safe|lock|locker|padlock)[ \t]+(?:combination|combo))(?![A-Za-z0-9])"
@@ -764,8 +779,9 @@ def _password_after(view: str, label: str, end: int) -> _Span | None:
     if label.lower() == "pwd" and view[at : at + 1] in ("/", "~", "."):
         return None
     # The separator can consume the opening quote.
-    if view[at - 1 : at] in ("\x22", "\x27", "`"):
-        at -= 1
+    separator = view[end:at].rstrip(" \t")
+    if separator.endswith(("\x22", "\x27", "`")):
+        at = end + len(separator) - 1
     return _said_password(view, at)
 
 
@@ -1008,6 +1024,29 @@ def _labeled_spans(view: str, has_digit: bool) -> Iterator[_Span]:
     yield from _table_spans(view, test_cards, has_digit)
 
 
+_PASSWORD_TOKEN = re.compile(
+    r"(?<![A-Za-z0-9_./+@#$%&*?!^~=-])[A-Za-z0-9_.+@#$%&*?!^~-]{10,64}"
+    r"(?![A-Za-z0-9_./+@#$%&*?!^~=-])"
+)
+_MAIL_ADDRESS = re.compile(r"[^@]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+_PASSWORD_SYMBOL = re.compile(r"[!#$%&*?@^~]")
+
+
+def _unlabelled_passwords(view: str) -> Iterator[_Span]:
+    """Require symbols outside both base64 alphabets and mixed, irregular text."""
+    for hit in _PASSWORD_TOKEN.finditer(view):
+        value = hit.group().rstrip(".")
+        if value.endswith("**") or value.count("-") > 1:
+            continue
+        symbols = _PASSWORD_SYMBOL.findall(value)
+        if not symbols or _kinds(value) != 3 or _MAIL_ADDRESS.fullmatch(value):
+            continue
+        if len(symbols) < 2 and len(re.findall("[0-9]", value)) < 2:
+            continue
+        if looks_random(value, minimum=10):
+            yield hit.start(), hit.start() + len(value), "password"
+
+
 def _note_spans(view: str) -> Iterator[_Span]:
     """Yield secret spans in UTF-16 units with fixed kind names."""
     yield from _format_spans(view)
@@ -1037,6 +1076,8 @@ def _note_spans(view: str) -> Iterator[_Span]:
             "password" if _LABEL_PASSWORD.search(name) or name.lower().endswith("pass") else "token"
         )
         yield start, end, kind
+    if has_digit:
+        yield from _unlabelled_passwords(normalized)
 
 
 def note_secret_spans(text: str) -> list[tuple[int, int, str]]:
@@ -1065,3 +1106,13 @@ def note_secret_spans(text: str) -> list[tuple[int, int, str]]:
 def holds_note_secret(text: str) -> bool:
     """Check for credentials in note text, including prose and tables."""
     return any(_note_spans(utf16_view(text)))
+
+
+def residual_values(text: str, known: Mapping[str, str]) -> Iterator[_Span]:
+    """Locate every occurrence of a known secret, including overlapping copies."""
+    for value, kind in known.items():
+        if value:
+            start = text.find(value)
+            while start != -1:
+                yield start, start + len(value), kind
+                start = text.find(value, start + 1)

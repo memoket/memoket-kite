@@ -124,6 +124,16 @@ for (const server of ['kite_memory', 'codex_apps__kite_memory']) {
   })
 }
 
+test('conversation writes belong only to the local shared server', async () => {
+  const { sharedMemoryOp, judge } = await importSource('../../kite/hooks/classify.ts')
+  const tool = 'mcp__kite_memory__remember_conversation'
+  assert.equal(sharedMemoryOp(tool), 'store')
+  assert.equal(sharedMemoryOp('mcp__codex_apps__kite_memory__remember_conversation'), undefined)
+  const result = await judge({ tool, input: { messages: [{ role: 'user', content: 'Ship today.' }] } }, ctx)
+  assert.equal(result.action, 'write')
+  assert.equal(result.flags.isOutbound, false)
+})
+
 test('attachments retain their names and need an explicit audio kind for a waveform', async () => {
   const notes = [
     { id: 'm1', by: 'codex', text: 'Check the schedule.' },

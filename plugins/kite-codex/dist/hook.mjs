@@ -352,7 +352,19 @@ var DEFAULT_POLICY = {
         "\u8B77\u7167",
         "\u7C3D\u8B49",
         "\u7DA0\u5361",
-        "\u793E\u4FDD\u865F"
+        "\u793E\u4FDD\u865F",
+        "travel document",
+        "visa renewal",
+        "visa interview",
+        "visa expires",
+        "visa paperwork",
+        "work visa",
+        "residence permit",
+        "national insurance number",
+        "\u901A\u884C\u8BC1",
+        "\u901A\u884C\u8B49",
+        "\u56DE\u4E61\u8BC1",
+        "\u56DE\u9109\u8B49"
       ],
       "context": [
         "passport",
@@ -373,7 +385,24 @@ var DEFAULT_POLICY = {
         "\u8B77\u7167",
         "\u7C3D\u8B49",
         "\u7DA0\u5361",
-        "\u793E\u4FDD\u865F"
+        "\u793E\u4FDD\u865F",
+        "travel document",
+        "visa renewal",
+        "visa interview",
+        "visa expires",
+        "visa paperwork",
+        "work visa",
+        "residence permit",
+        "national insurance number",
+        "\u901A\u884C\u8BC1",
+        "\u901A\u884C\u8B49",
+        "\u56DE\u4E61\u8BC1",
+        "\u56DE\u9109\u8B49",
+        "social security",
+        "visa application",
+        "birth certificate",
+        "\u9A7E\u7167",
+        "\u99D5\u7167"
       ],
       "except": [
         "passport.js",
@@ -382,7 +411,9 @@ var DEFAULT_POLICY = {
         "passport-jwt",
         "passport-google",
         "passport-oauth",
-        "passport strategy"
+        "passport strategy",
+        "\u9A8C\u7B7E\u8BC1\u4E66",
+        "\u9A57\u7C3D\u8B49\u66F8"
       ]
     },
     "health": {
@@ -421,6 +452,7 @@ var DEFAULT_POLICY = {
         "ultrasound",
         "dermatologist",
         "dermatology",
+        "cardiology",
         "psychiatrist",
         "psychologist",
         "counseling",
@@ -590,7 +622,40 @@ var DEFAULT_POLICY = {
         "\u767A\u9054\u969C\u5BB3",
         "\u4E0D\u598A",
         "\u6D41\u7523",
-        "\u8A8D\u77E5\u75C7"
+        "\u8A8D\u77E5\u75C7",
+        "gastritis",
+        "had a stroke",
+        "root canal",
+        "kidney failure",
+        "\u9AA8\u6298",
+        "\u4E2D\u98CE",
+        "\u4E2D\u98A8",
+        "\u900F\u6790",
+        "blood pressure",
+        "dialysis",
+        "injury",
+        "injuries",
+        "injured",
+        "allergic",
+        "pediatrician",
+        "paediatrician",
+        "health scare",
+        "check-up",
+        "health risk",
+        "chronic pain",
+        "in pain",
+        "heart attack",
+        "heart palpitations",
+        "\u8840\u538B",
+        "\u8840\u58D3",
+        "\u6025\u8BCA",
+        "\u6025\u8A3A",
+        "\u80BA\u708E",
+        "\u53D1\u70E7",
+        "\u767C\u71D2",
+        "\u53D7\u4F24",
+        "\u53D7\u50B7",
+        "diagnosed"
       ],
       "context": [
         "doctor",
@@ -613,6 +678,7 @@ var DEFAULT_POLICY = {
         "x-ray",
         "ultrasound",
         "dermatology",
+        "cardiology",
         "counseling",
         "counselling",
         "surgery",
@@ -652,7 +718,35 @@ var DEFAULT_POLICY = {
         "\u786E\u8BCA",
         "\u78BA\u8A3A",
         "\u8A3A\u65AD",
-        "\u75C5\u9662"
+        "\u75C5\u9662",
+        "blood pressure",
+        "dialysis",
+        "injury",
+        "injuries",
+        "injured",
+        "allergic",
+        "pediatrician",
+        "paediatrician",
+        "health scare",
+        "check-up",
+        "health risk",
+        "chronic pain",
+        "in pain",
+        "heart attack",
+        "heart palpitations",
+        "\u8840\u538B",
+        "\u8840\u58D3",
+        "\u6025\u8BCA",
+        "\u6025\u8A3A",
+        "\u80BA\u708E",
+        "\u53D1\u70E7",
+        "\u767C\u71D2",
+        "\u53D7\u4F24",
+        "\u53D7\u50B7",
+        "diagnosed"
+      ],
+      "except": [
+        "kite doctor"
       ]
     },
     "salary": {
@@ -713,7 +807,25 @@ var DEFAULT_POLICY = {
         "\u7E3E\u6548\u734E\u91D1",
         "\u7E3E\u6548\u7D50\u679C",
         "\u671F\u6B0A",
-        "\u5DE5\u8CC7"
+        "\u5DE5\u8CC7",
+        "pay stubs",
+        "bonus came in",
+        "negotiating comp",
+        "\u6BCF\u6708\u5230\u624B",
+        "\u6BCF\u4E2A\u6708\u5230\u624B",
+        "\u6BCF\u6708\u80FD\u6323",
+        "\u6BCF\u5C0F\u65F6\u80FD\u6323",
+        "\u4E00\u5929\u6323",
+        "\u6708\u6536\u5165",
+        "\u5E74\u6536\u5165",
+        "got paid",
+        "was paid",
+        "were paid",
+        "been paid",
+        "\u53D1\u5DE5\u8D44",
+        "\u9886\u5DE5\u8D44",
+        "\u62FF\u5230\u5DE5\u8D44",
+        "\u85AA\u6C34\u5230\u8D26"
       ],
       "context": [
         "salary",
@@ -745,7 +857,29 @@ var DEFAULT_POLICY = {
         "\u7E3E\u6548\u734E\u91D1",
         "\u7E3E\u6548\u7D50\u679C",
         "\u671F\u6B0A",
-        "\u5DE5\u8CC7"
+        "\u5DE5\u8CC7",
+        "pay stubs",
+        "pay stub",
+        "pay slip",
+        "signing bonus",
+        "annual bonus",
+        "bonus came in",
+        "negotiating comp",
+        "\u6BCF\u6708\u5230\u624B",
+        "\u6BCF\u4E2A\u6708\u5230\u624B",
+        "\u6BCF\u6708\u80FD\u6323",
+        "\u6BCF\u5C0F\u65F6\u80FD\u6323",
+        "\u4E00\u5929\u6323",
+        "\u6708\u6536\u5165",
+        "\u5E74\u6536\u5165",
+        "got paid",
+        "was paid",
+        "were paid",
+        "been paid",
+        "\u53D1\u5DE5\u8D44",
+        "\u9886\u5DE5\u8D44",
+        "\u62FF\u5230\u5DE5\u8D44",
+        "\u85AA\u6C34\u5230\u8D26"
       ],
       "except": [
         "vesting contract",
@@ -891,7 +1025,11 @@ var DEFAULT_POLICY = {
         "\u8F49\u5E33",
         "\u8F49\u8CEC",
         "\u8CB8\u6B3E",
-        "\u6536\u64DA"
+        "\u6536\u64DA",
+        "credit card",
+        "debit card",
+        "tax return",
+        "\u4FE1\u7528\u5361"
       ],
       "except": [
         "bank holiday",
@@ -907,7 +1045,9 @@ var DEFAULT_POLICY = {
         "read receipts",
         "delivery receipt",
         "delivery receipts",
-        "receipt printer"
+        "receipt printer",
+        "technical debt",
+        "tech debt"
       ]
     },
     "legal": {
@@ -977,7 +1117,26 @@ var DEFAULT_POLICY = {
         "\u5B98\u53F8",
         "\u7834\u4EA7",
         "\u6CD5\u9662",
-        "\u6CD5\u5EAD"
+        "\u6CD5\u5EAD",
+        "due in court",
+        "going to court",
+        "pleaded guilty",
+        "plead guilty",
+        "pled guilty",
+        "charged with",
+        "appealing his sentence",
+        "appealing her sentence",
+        "\u51FA\u5EAD",
+        "\u5224\u51B3",
+        "\u5224\u6C7A",
+        "\u4E0A\u8BC9",
+        "\u4E0A\u8A34",
+        "\u7F13\u5211",
+        "\u7DE9\u5211",
+        "\u5F00\u5EAD",
+        "\u958B\u5EAD",
+        "\u4F20\u7968",
+        "\u50B3\u7968"
       ],
       "context": [
         "contracts",
@@ -1010,13 +1169,39 @@ var DEFAULT_POLICY = {
         "prison",
         "\u7834\u4EA7",
         "\u6CD5\u9662",
-        "\u6CD5\u5EAD"
+        "\u6CD5\u5EAD",
+        "lawsuit",
+        "court hearing",
+        "court date",
+        "due in court",
+        "going to court",
+        "pleaded guilty",
+        "plead guilty",
+        "pled guilty",
+        "charged with",
+        "appealing his sentence",
+        "appealing her sentence",
+        "\u51FA\u5EAD",
+        "\u5224\u51B3",
+        "\u5224\u6C7A",
+        "\u4E0A\u8BC9",
+        "\u4E0A\u8A34",
+        "\u7F13\u5211",
+        "\u7DE9\u5211",
+        "\u5F00\u5EAD",
+        "\u958B\u5EAD",
+        "\u4F20\u7968",
+        "\u50B3\u7968"
       ],
       "except": [
         "smart contracts",
         "api contracts",
         "data contracts",
-        "code contracts"
+        "code contracts",
+        "tool contracts",
+        "mcp contracts",
+        "interface contracts",
+        "schema contracts"
       ]
     },
     "family": {
@@ -1079,7 +1264,59 @@ var DEFAULT_POLICY = {
         "\u5B50\u4F9B",
         "\u606F\u5B50",
         "\u4E21\u89AA",
-        "\u5BB6\u65CF"
+        "\u5BB6\u65CF",
+        "family time",
+        "family photos",
+        "family activities",
+        "family gathering",
+        "family moments",
+        "family game",
+        "family bond",
+        "family support",
+        "family road trip",
+        "with family",
+        "friends and family",
+        "family members",
+        "family life",
+        "wedding",
+        "married",
+        "marriage",
+        "honeymoon",
+        "adoption agencies",
+        "adoption agency",
+        "adoption process",
+        "adoption advice",
+        "\u7236\u4EB2",
+        "\u7236\u89AA",
+        "\u6BCD\u4EB2",
+        "\u6BCD\u89AA",
+        "\u5988\u5988",
+        "\u5ABD\u5ABD",
+        "\u7238\u7238",
+        "\u59D0\u59D0",
+        "\u54E5\u54E5",
+        "\u59B9\u59B9",
+        "\u5F1F\u5F1F",
+        "\u7237\u7237",
+        "\u723A\u723A",
+        "\u5976\u5976",
+        "\u5916\u5A46",
+        "\u5916\u516C",
+        "\u59E5\u59E5",
+        "\u59E5\u7237",
+        "\u5144\u5F1F\u59D0\u59B9",
+        "\u7231\u4EBA",
+        "\u611B\u4EBA",
+        "\u4E08\u592B",
+        "\u592A\u592A",
+        "\u7ED3\u5A5A",
+        "\u7D50\u5A5A",
+        "\u5A5A\u793C",
+        "\u5A5A\u79AE",
+        "\u914D\u5076",
+        "\u6211\u5988",
+        "\u6211\u7238",
+        "\u6211\u5ABD"
       ],
       "context": [
         "kid",
@@ -1094,11 +1331,65 @@ var DEFAULT_POLICY = {
         "\u5E7C\u513F\u56ED",
         "\u5C0F\u5B69",
         "\u5BB6\u9577\u6703",
-        "\u5E7C\u5152\u5712"
+        "\u5E7C\u5152\u5712",
+        "family dinner",
+        "family time",
+        "family photos",
+        "family activities",
+        "family gathering",
+        "family moments",
+        "family game",
+        "family bond",
+        "family support",
+        "family road trip",
+        "with family",
+        "friends and family",
+        "family members",
+        "family life",
+        "wedding",
+        "married",
+        "marriage",
+        "honeymoon",
+        "adoption agencies",
+        "adoption agency",
+        "adoption process",
+        "adoption advice",
+        "\u7236\u4EB2",
+        "\u7236\u89AA",
+        "\u6BCD\u4EB2",
+        "\u6BCD\u89AA",
+        "\u5988\u5988",
+        "\u5ABD\u5ABD",
+        "\u7238\u7238",
+        "\u59D0\u59D0",
+        "\u54E5\u54E5",
+        "\u59B9\u59B9",
+        "\u5F1F\u5F1F",
+        "\u7237\u7237",
+        "\u723A\u723A",
+        "\u5976\u5976",
+        "\u5916\u5A46",
+        "\u5916\u516C",
+        "\u59E5\u59E5",
+        "\u59E5\u7237",
+        "\u5144\u5F1F\u59D0\u59B9",
+        "\u7231\u4EBA",
+        "\u611B\u4EBA",
+        "\u4E08\u592B",
+        "\u592A\u592A",
+        "\u7ED3\u5A5A",
+        "\u7D50\u5A5A",
+        "\u5A5A\u793C",
+        "\u5A5A\u79AE",
+        "\u914D\u5076",
+        "\u6211\u5988",
+        "\u6211\u7238",
+        "\u6211\u5ABD"
       ],
       "except": [
         "\u5B69\u5B50\u738B",
-        "kid-friendly"
+        "kid-friendly",
+        "marriage certificate"
       ]
     },
     "personal": {
@@ -1151,7 +1442,53 @@ var DEFAULT_POLICY = {
         "\u751F\u75C5",
         "\u8BF7\u75C5\u5047",
         "\u79BB\u5A5A",
-        "\u5206\u624B"
+        "\u5206\u624B",
+        "lost my job",
+        "lost his job",
+        "lost her job",
+        "lost their job",
+        "lost your job",
+        "job loss",
+        "laid off",
+        "handing in my notice",
+        "handed in my notice",
+        "gave notice",
+        "plan to quit",
+        "plans to quit",
+        "quit his job",
+        "quit her job",
+        "quit their job",
+        "split up with",
+        "split up in",
+        "\u6362\u5DE5\u4F5C",
+        "\u63DB\u5DE5\u4F5C",
+        "\u8F9E\u5448",
+        "\u8FAD\u5448",
+        "\u627E\u4E0B\u5BB6",
+        "\u5931\u4E1A",
+        "\u5931\u696D",
+        "\u88AB\u88C1",
+        "got fired",
+        "was fired",
+        "were fired",
+        "been fired",
+        "\u88AB\u8F9E\u9000",
+        "\u88AB\u89E3\u96C7",
+        "\u88AB\u5F00\u9664"
+      ],
+      "context": [
+        "resign",
+        "resigning",
+        "resignation",
+        "job offer",
+        "other offer",
+        "job loss",
+        "burnout",
+        "illness",
+        "sick leave",
+        "was fired",
+        "were fired",
+        "been fired"
       ]
     }
   },
@@ -1295,7 +1632,24 @@ var DEFAULT_POLICY = {
       "\u9031\u516D",
       "\u9031\u65E5",
       "\u8ACB\u5047",
-      "\u5B78\u6821"
+      "\u5B78\u6821",
+      "admitted",
+      "hospitalized",
+      "diagnosed",
+      "treatment",
+      "undergoing",
+      "prescribed",
+      "recovering",
+      "\u4F4F\u9662",
+      "\u51FA\u9662",
+      "\u786E\u8BCA",
+      "\u78BA\u8A3A",
+      "\u6CBB\u7597",
+      "\u6CBB\u7642",
+      "\u590D\u67E5",
+      "\u5FA9\u67E5",
+      "\u590D\u8BCA",
+      "\u56DE\u8BCA"
     ],
     "possessive": [
       "my",
@@ -1308,7 +1662,8 @@ var DEFAULT_POLICY = {
       "\u5979\u7684",
       "\u6211",
       "\u4ED6",
-      "\u5979"
+      "\u5979",
+      "\u4F60\u7684"
     ],
     "software": [
       "api",
@@ -1517,7 +1872,177 @@ var DEFAULT_POLICY = {
       "\u5F8C\u53F0",
       "\u8D85\u6642",
       "\u57CB\u9EDE",
-      "\u8F38\u5165\u6846"
+      "\u8F38\u5165\u6846",
+      "service",
+      "services",
+      "queue",
+      "queues",
+      "worker",
+      "table",
+      "tables",
+      "field",
+      "fields",
+      "template",
+      "templates",
+      "widget",
+      "sandbox",
+      "calculator",
+      "dashboard",
+      "flow",
+      "tracker",
+      "scanner",
+      "button",
+      "buttons",
+      "forms",
+      "router",
+      "routing",
+      "gateway",
+      "staging",
+      "commit",
+      "build",
+      "rebase",
+      "tenant",
+      "tenants",
+      "validator",
+      "tests",
+      "spec",
+      "retry",
+      "retries",
+      "batch",
+      "script",
+      "tool",
+      "tools",
+      "debug",
+      "logging",
+      "configurations",
+      "import",
+      "export",
+      "exports",
+      "selector",
+      "sorts",
+      "rendered",
+      "encryption",
+      "profiles",
+      "dropdown",
+      "integration",
+      "sync",
+      "sdks",
+      "branch",
+      "patch",
+      "assert",
+      "does not collect",
+      "does not store",
+      "uploader",
+      "\u7CFB\u7EDF",
+      "\u7CFB\u7D71",
+      "\u7F51\u5173",
+      "\u7DB2\u95DC",
+      "\u5E33\u865F",
+      "\u6F14\u793A\u73AF\u5883",
+      "sample data",
+      "demo data",
+      "example",
+      "examples",
+      "\u793A\u4F8B",
+      "\u6D4B\u8BD5",
+      "\u6E2C\u8A66",
+      "\u65AD\u8A00",
+      "translation",
+      "tokenizer",
+      "literal",
+      "sample",
+      "synthetic",
+      "syntax",
+      "\u6807\u7B7E",
+      "classify",
+      "classifies",
+      "categories",
+      "log",
+      "launcher",
+      "host-capabilities",
+      "\u547D\u4EE4",
+      "\u68C0\u6D4B",
+      "\u542F\u52A8\u5668",
+      "mcp",
+      "\u670D\u52A1",
+      "\u670D\u52D9",
+      "\u8868\u5355",
+      "\u8868\u55AE",
+      "\u6A21\u677F",
+      "\u5217\u8868",
+      "\u5BFC\u5165",
+      "\u5BFC\u51FA",
+      "\u532F\u5165",
+      "\u532F\u51FA",
+      "\u6D41\u7A0B",
+      "\u4EFB\u52A1",
+      "\u4EFB\u52D9",
+      "\u9875\u9762",
+      "\u9801\u9762",
+      "\u6309\u94AE",
+      "\u6309\u9215",
+      "\u8D26\u53F7",
+      "\u91CD\u8BD5",
+      "\u91CD\u8A66",
+      "\u8131\u654F",
+      "\u52A0\u5BC6",
+      "\u4ED3\u5E93",
+      "\u5009\u5EAB",
+      "\u5BA2\u6237",
+      "\u5BA2\u6236",
+      "\u79DF\u6237",
+      "\u79DF\u6236",
+      "\u8BA1\u7B97",
+      "\u8A08\u7B97",
+      "\u53D1\u7248",
+      "\u65E5\u5FD7",
+      "\u65E5\u8A8C",
+      "classification",
+      "case-sensitive",
+      "luhn-valid",
+      "check digit",
+      "sensitive notes",
+      "sensitivity",
+      "pattern",
+      "\u5B50\u547D\u4EE4",
+      "\u754C\u9762",
+      "\u6302\u53F7\u7CFB\u7EDF",
+      "\u9810\u7D04\u9801\u9762",
+      "\u9884\u7EA6\u9875\u9762",
+      "\u67E5\u8BE2\u63A5\u53E3",
+      "\u7BA1\u7406\u670D\u52A1",
+      "\u76D1\u63A7",
+      "\u7248\u672C\u53F7",
+      "\u4EA7\u54C1",
+      "\u7522\u54C1",
+      "upload",
+      "uploads",
+      "search",
+      "filters",
+      "directory",
+      "generated",
+      "formatted",
+      "retried",
+      "encrypted",
+      "validated",
+      "settings",
+      "wizard",
+      "checkboxes",
+      "masking rules",
+      "tooling",
+      "picker",
+      "bucket",
+      "render",
+      "calculation",
+      "experiment",
+      "timezone",
+      "job queue",
+      "\u6807\u8BB0",
+      "\u65F6\u533A",
+      "\u81EA\u52A8\u751F\u6210",
+      "\u7F16\u53F7",
+      "\u4E0A\u4F20",
+      "\u4E0B\u8F7D"
     ],
     "except": [
       "\u6211\u4EEC",
@@ -1529,7 +2054,12 @@ var DEFAULT_POLICY = {
       "i.e.",
       "\u6211\u5011",
       "\u4ED6\u5011",
-      "\u5979\u5011"
+      "\u5979\u5011",
+      "my branch",
+      "my patch",
+      "my commit",
+      "his branch",
+      "her branch"
     ]
   },
   "rules": {
@@ -5379,6 +5909,23 @@ var TEST_CARDS = {
 };
 var EXAMPLE_IBANS = ["AT611904300234573201", "BE68539007547034", "CH9300762011623852957", "DE89370400440532013000", "ES9121000418450200051332", "FR1420041010050500013M02606", "GB29NWBK60161331926819", "GB82WEST12345698765432", "IT60X0542811101000000123456", "NL91ABNA0417164300"];
 var GIVEN_NAMES = ["Aaliyah", "Aaron", "Abby", "Abdul", "Abel", "Abigail", "Abraham", "Adeline", "Aditi", "Aditya", "Adrian", "Ahmed", "Aidan", "Aiden", "Aisha", "Akira", "Alan", "Alana", "Albert", "Alberto", "Alejandro", "Alessandro", "Alex", "Alexander", "Alexandra", "Alexis", "Ali", "Alice", "Alicia", "Alina", "Alison", "Allison", "Alyssa", "Amanda", "Amara", "Amelia", "Amir", "Amit", "Amy", "Ana", "Anand", "Ananya", "Andre", "Andrea", "Andreas", "Andres", "Andrew", "Andy", "Angela", "Angelica", "Anil", "Anita", "Anjali", "Ann", "Anna", "Anne", "Annie", "Anthony", "Antoine", "Antonio", "Anya", "Aoi", "Arjun", "Arlo", "Arnav", "Arthur", "Arun", "Asha", "Asher", "Ashley", "Ashok", "Ashwin", "Audrey", "Aurelia", "Avery", "Ayaan", "Ayesha", "Ayumi", "Barbara", "Beatrice", "Becky", "Ben", "Benjamin", "Bennett", "Bernard", "Beth", "Bethany", "Betty", "Bianca", "Bilal", "Bob", "Bobby", "Brad", "Bradley", "Brandon", "Brenda", "Brendan", "Brian", "Brianna", "Bridget", "Brittany", "Bryan", "Caitlin", "Caleb", "Callum", "Cameron", "Camila", "Carl", "Carla", "Carlos", "Carmen", "Carol", "Caroline", "Carolyn", "Casey", "Catherine", "Cecilia", "Celia", "Charles", "Charlie", "Charlotte", "Chelsea", "Chen", "Cheng", "Chiara", "Chloe", "Chris", "Christian", "Christina", "Christine", "Christopher", "Cindy", "Claire", "Clara", "Claudia", "Cody", "Colin", "Connor", "Craig", "Cynthia", "Daisuke", "Dan", "Dana", "Daniel", "Daniela", "Danielle", "Danny", "Darius", "Darren", "Dave", "David", "Debbie", "Deborah", "Deepa", "Deepak", "Denise", "Dennis", "Derek", "Diana", "Diane", "Diego", "Dinesh", "Divya", "Dmitri", "Dominic", "Donna", "Dorothy", "Dylan", "Edward", "Eileen", "Elaine", "Eleanor", "Elena", "Eli", "Elias", "Elijah", "Elisa", "Eliza", "Elizabeth", "Ella", "Ellen", "Ellie", "Elliot", "Elliott", "Emily", "Emma", "Enzo", "Eric", "Erica", "Erik", "Erin", "Ethan", "Eva", "Evan", "Evelyn", "Ezra", "Fatima", "Felix", "Fernando", "Fiona", "Francesca", "Francis", "Freya", "Gabriel", "Gabriela", "Gabriella", "Gary", "George", "Gerald", "Gianna", "Gina", "Giovanni", "Giulia", "Greg", "Gregory", "Hailey", "Hamza", "Hana", "Hannah", "Harish", "Harry", "Haruka", "Haruto", "Hassan", "Heather", "Heidi", "Helen", "Henry", "Hina", "Hiro", "Hiroshi", "Hiroto", "Ian", "Ibrahim", "Imran", "Ingrid", "Irene", "Isaac", "Isabel", "Isabella", "Isabelle", "Ishaan", "Jacob", "Jacqueline", "Jake", "James", "Jamie", "Jane", "Janet", "Janice", "Jared", "Jason", "Javier", "Jayden", "Jean", "Jeff", "Jeffrey", "Jen", "Jenna", "Jennifer", "Jenny", "Jeremy", "Jerry", "Jess", "Jesse", "Jessica", "Jiho", "Jill", "Jim", "Jimmy", "Jing", "Joan", "Joanna", "Jodie", "Joe", "Joel", "Johann", "John", "Johnny", "Jon", "Jonah", "Jonas", "Jonathan", "Jorge", "Jose", "Joseph", "Josh", "Joshua", "Joyce", "Juan", "Judith", "Judy", "Juliana", "Julie", "Julien", "Justin", "Kaito", "Karan", "Karen", "Karim", "Karina", "Karl", "Karthik", "Kate", "Katherine", "Kathryn", "Kathy", "Katie", "Kavya", "Kayla", "Keith", "Kelly", "Kenji", "Kenneth", "Kevin", "Khalid", "Kim", "Kimberly", "Kiran", "Kristen", "Kumar", "Kyle", "Lakshmi", "Lara", "Larry", "Laura", "Lauren", "Leah", "Lee", "Lei", "Lena", "Leo", "Leon", "Leonardo", "Liam", "Lillian", "Linda", "Ling", "Lisa", "Liz", "Lorenzo", "Louis", "Louise", "Lucas", "Lucia", "Lucy", "Luis", "Luka", "Lukas", "Luke", "Lydia", "Madeline", "Mahmoud", "Malik", "Manoj", "Manuel", "Marco", "Marcus", "Margaret", "Maria", "Mariam", "Marie", "Marina", "Mario", "Marta", "Martha", "Martin", "Mary", "Mateo", "Matt", "Matteo", "Matthew", "Megan", "Mehmet", "Mei", "Melanie", "Melissa", "Mia", "Michael", "Michelle", "Miguel", "Mike", "Mila", "Ming", "Miriam", "Misaki", "Mohammad", "Mohammed", "Monica", "Muhammad", "Nadia", "Nancy", "Naomi", "Natalie", "Natasha", "Nathan", "Neha", "Nicholas", "Nick", "Nicole", "Nikhil", "Nikita", "Nina", "Nisha", "Noah", "Nora", "Olga", "Oliver", "Olivia", "Omar", "Oscar", "Owen", "Pablo", "Pamela", "Paolo", "Patricia", "Patrick", "Paul", "Paula", "Pedro", "Peter", "Philip", "Phillip", "Pierre", "Pooja", "Prakash", "Pranav", "Preeti", "Priya", "Priyanka", "Rachel", "Rafael", "Rahul", "Raj", "Rajesh", "Ramesh", "Raphael", "Ravi", "Rebecca", "Ricardo", "Richard", "Riley", "Riya", "Rob", "Robert", "Roberto", "Rohan", "Rohit", "Roman", "Ron", "Ronald", "Rosa", "Ruth", "Ryan", "Ryota", "Sabrina", "Sachin", "Sakura", "Sam", "Samantha", "Samir", "Samuel", "Sandeep", "Sandra", "Sanjay", "Santiago", "Sara", "Sarah", "Satoshi", "Scott", "Sean", "Sebastian", "Sergei", "Seth", "Sharon", "Sheila", "Shirley", "Shreya", "Shu", "Siddharth", "Simon", "Simone", "Sneha", "Sofia", "Sophia", "Sophie", "Sota", "Stefan", "Stella", "Stephanie", "Stephen", "Steve", "Steven", "Sunil", "Suresh", "Susan", "Suzanne", "Takeshi", "Takumi", "Tamara", "Tanvi", "Tanya", "Tara", "Taro", "Teresa", "Theo", "Theresa", "Thomas", "Tiffany", "Tim", "Timothy", "Tina", "Tom", "Tommy", "Tony", "Tracy", "Tyler", "Valentina", "Valeria", "Vanessa", "Varun", "Vera", "Veronica", "Vicky", "Vijay", "Vikram", "Vincent", "Vinod", "Vivek", "Wei", "Wendy", "William", "Xavier", "Xin", "Yan", "Yara", "Yasmin", "Yogesh", "Yuki", "Yuna", "Yuri", "Yusuf", "Yuto", "Zach", "Zachary", "Zara", "Zoe", "Zoey"];
+var FINANCIAL_PHRASES = ["behind on payments", "debt", "debts", "financial problems", "financial strain", "financial stress", "financial trouble", "money issues", "money problems", "money troubles", "money worries", "prize money", "\u503A\u52A1", "\u50B5\u52D9", "\u623F\u8CB8", "\u623F\u8D37", "\u6B20\u6B3E", "\u8ECA\u8CB8", "\u8F66\u8D37", "\u8FD8\u6B20", "\u9084\u6B20"];
+var KINSHIP = ["aunt", "auntie", "aunts", "brother", "brothers", "child", "children", "cousin", "cousins", "dad", "daughter", "daughters", "families", "family", "father", "fiance", "fiancee", "fianc\xE9", "fianc\xE9e", "grandchildren", "granddaughter", "granddaughters", "grandfather", "grandma", "grandmother", "grandpa", "grandparents", "grandson", "grandsons", "husband", "mom", "mother", "mum", "nephew", "nephews", "niece", "nieces", "parents", "partner", "sibling", "siblings", "sister", "sisters", "son", "sons", "spouse", "stepdaughter", "stepfather", "stepmother", "stepson", "uncle", "uncles", "wife"];
+var PERSON_RULES = {
+  first: ["i", "my", "mine", "me", "myself", "we", "our", "ours", "us", "ourselves", "\u6211"],
+  pronoun: ["he", "she", "him", "her", "his", "hers", "himself", "herself", "you", "your", "yours", "they", "them", "their", "theirs", "\u4ED6", "\u5979", "\u4F60", "\u4ED6\u4EEC", "\u5979\u4EEC", "\u4ED6\u5011", "\u5979\u5011", "\u81EA\u5DF1", "someone", "somebody"],
+  relation: ["friend", "landlord", "accountant", "boss", "\u5BB6\u4EBA", "\u5BB6\u91CC", "\u5BB6\u88E1", "\u8001\u5A46", "\u8001\u516C", "\u59BB\u5B50", "\u4E08\u592B", "\u7231\u4EBA", "\u611B\u4EBA", "\u513F\u5B50", "\u5152\u5B50", "\u5973\u513F", "\u5973\u5152", "\u7238\u7238", "\u5988\u5988", "\u5ABD\u5ABD", "\u7236\u6BCD", "\u7238\u5988", "\u7238\u5ABD", "\u623F\u4E1C", "\u623F\u6771", "\u8001\u677F", "\u8001\u95C6", "\u670B\u53CB", "\u59D0\u59D0", "\u54E5\u54E5", "\u59B9\u59B9", "\u5F1F\u5F1F", "\u7237\u7237", "\u723A\u723A", "\u5976\u5976", "\u5916\u5A46", "\u5916\u516C", "\u59E5\u59E5", "\u59E5\u7237", "\u6BCD\u4EB2", "\u6BCD\u89AA", "\u7236\u4EB2", "\u7236\u89AA", "\u59BB", "\u5B50\u4F9B"],
+  objects: ["job", "jobs", "page", "pages", "screen", "screens", "object", "objects", "record type", "option", "options", "setting", "setting up", "policy", "policies", "pilot", "pilots", "feature", "features", "portal launch", "process", "processor", "system", "systems", "bands", "range", "ranges", "quotes", "quote", "calculator", "officers", "formulas", "listings", "marketplace", "permissions", "rules", "reminders", "requests", "status", "listing", "application form", "model", "client", "reporting", "scheduler", "portal page", "filter", "type", "rates", "rate change", "roll", "scheduling", "origination fees", "role", "roles", "due dates", "parser", "loader", "module", "\u5B57\u6BB5", "\u9875\u9762", "\u9801\u9762", "\u653F\u7B56", "\u5236\u5EA6", "\u8BD5\u70B9", "\u8A66\u9EDE", "\u529F\u80FD", "\u63D0\u9192", "\u6302\u53F7\u63A5\u53E3", "\u639B\u865F\u4ECB\u9762", "\u7BA1\u7406", "\u4E1A\u52A1", "\u6A21\u5757", "\u6A21\u7D44", "\u72B6\u6001", "\u72C0\u614B", "\u5229\u7387\u8BA1\u7B97", "\u914D\u7F6E", "\u8303\u56F4", "\u7BC4\u570D", "\u62A5\u4EF7", "\u5831\u50F9", "\u533A\u95F4", "\u5340\u9593", "\u89C4\u5219", "\u898F\u5247", "portal rollout", "service", "services", "endpoints", "endpoint", "widget", "tracker", "ui", "template", "workflow", "\u5E94\u7528", "\u7CFB\u7EDF", "\u6D41\u7A0B", "\u4EFB\u52A1", "\u4EFB\u52A1\u8C03\u5EA6", "\u5C55\u793A", "\u6302\u53F7\u7CFB\u7EDF", "\u5B50\u7CFB\u7EDF", "\u6309\u94AE"],
+  generic: ["users", "a user", "each user", "any user", "user can", "user may", "user should", "user must", "as a user", "customers", "applicants", "candidates", "clients", "employers", "user uploads", "user downloads", "user adds", "user requests", "user submits", "user is able", "user is required", "employees", "every employee", "each employee", "any employee", "each patient", "every patient", "each applicant", "\u7528\u6237\u6709\u6743", "\u6240\u6709\u4EBA", "\u6BCF\u4F4D", "\u6BCF\u540D", "\u5458\u5DE5\u53EF", "\u5458\u5DE5\u80FD", "\u60A3\u8005\u53EF", "\u7BA1\u7406\u5458\u53EF", "\u6240\u6709\u5458\u5DE5", "\u5458\u5DE5\u5FC5\u987B", "is displayed", "are displayed", "is required", "are required", "user sees", "user selects", "user enters", "user views", "user clicks", "\u7528\u6237\u53EF\u4EE5", "\u7528\u6236\u53EF\u4EE5", "\u7528\u6237\u53EF", "\u7528\u6236\u53EF", "\u7528\u6237\u80FD", "\u7528\u6236\u80FD", "\u7528\u6237\u5E94", "\u7528\u6237\u5FC5\u987B", "\u7528\u6237\u4E0A\u4F20", "\u7528\u6237\u4E0B\u8F7D", "\u6BCF\u4E2A\u7528\u6237", "\u6240\u6709\u7528\u6237", "each customer", "end user", "user shall", "users may", "users must", "any patient", "all patients", "any applicant", "all staff", "all accounts", "every account", "a customer", "any customer", "\u6240\u6709\u5BA2\u6237", "\u4EFB\u610F\u7528\u6237", "\u6BCF\u4E2A\u5BA2\u6237"],
+  work: ["band", "policy", "policies", "process", "workflow", "feature", "features", "page", "pages", "requirement", "required", "reminders", "template", "templates", "platform", "system", "support for", "allow", "allows", "enable", "enables", "implement", "implemented", "renamed", "rename", "migrate", "computed", "stored", "grouped", "checkout", "on submit", "\u6309\u5929", "\u5BA2\u6237", "\u8981\u6C42", "\u5E94\u8BE5", "\u652F\u6301", "\u5141\u8BB8", "\u529F\u80FD", "\u4EA7\u54C1", "\u4FEE\u4E86", "\u6539\u6210", "\u5B58\u50A8", "\u7B97\u91CD", "\u5B58\u5165", "\u5BF9\u63A5", "\u751F\u6210", "double-counted", "normalized", "paged", "refactor", "config loader", "we store", "we support", "we offer", "we provide", "we allow", "we require", "we collect", "we use", "we track", "we display", "we calculate", "we send", "we generate", "we create", "we added", "we built", "serves", "our product", "store the", "hospital app", "clinic app", "\u7CFB\u7EDF\u4F1A", "\u7CFB\u7EDF\u5C06", "\u53EF\u4EE5\u67E5\u770B", "\u53EF\u4EE5\u4E0B\u8F7D", "\u958B\u767C\u4E86", "\u5F00\u53D1\u4E86", "\u4E0A\u4F20\u5165\u53E3", "servers", "patients", "scheduled job", "postgres", "spreadsheet", "payroll code", "emailed after", "automatically generated", "recurring job", "reminder", "button", "package", "settings", "columns", "must be", "should be", "not supported", "integration", "tracking", "requirements", "\u53EF\u9009", "\u5B9A\u65F6", "\u63D0\u9192", "\u7BA1\u7406\u7CFB\u7EDF", "\u6388\u6743", "\u547D\u4EE4", "\u7528\u6237\u7AEF", "\u5B58\u5230", "\u4E0B\u8F7D", "\u81EA\u52A8\u751F\u6210", "\u5BF9\u5E94", "\u6C47\u603B", "can view", "can see", "can access", "can download", "can upload", "user wants", "user has to", "must submit", "must provide", "must include", "admins", "administrators", "\u7BA1\u7406\u5458", "\u7528\u6237\u9700\u8981", "we moved", "we deployed", "we shipped", "we updated", "we changed", "we maintain", "we process", "we handle", "we validate", "we accept", "we build", "we developed", "we rolled out", "we log", "we save", "we removed", "we need to support", "we need to add", "we implemented", "i implemented", "i deployed", "i refactored", "i added", "i shipped", "i migrated", "i configured", "i changed the default", "\u7528\u6237\u80FD", "\u6211\u4EEC\u63D0\u4F9B", "\u6211\u4EEC\u652F\u6301", "\u6211\u4EEC\u5F00\u53D1", "\u6211\u4EEC\u51B3\u5B9A", "\u6211\u4EEC\u65B0\u589E", "\u6211\u4EEC\u9700\u8981\u652F\u6301", "\u6211\u4EEC\u8981\u652F\u6301", "\u6211\u4EEC\u5B9E\u73B0", "\u6211\u5B9E\u73B0", "\u6211\u6DFB\u52A0", "\u6211\u65B0\u589E", "\u6211\u4FEE\u590D", "\u6211\u4FEE\u597D\u4E86", "\u6211\u90E8\u7F72", "\u6211\u4FEE\u6539\u4E86", "\u6211\u4EEC\u4E0A\u7EBF", "\u6211\u4EEC\u628A", "\u9875\u9762", "\u8BBE\u8BA1", "\u89C4\u8303", "\u793A\u4F8B"],
+  health: ["appointment", "dentist on", "doctor said", "seen a doctor", "doctor's office", "dialysis", "medication:", "visit", "visits", "visiting", "on-call", "check-up", "cleaning", "sessions", "rescheduled", "moved", "admitted", "hospitalized", "hospital stay", "in hospital", "in the hospital", "to the hospital", "from the hospital", "hospital bills", "for surgery", "had surgery", "after surgery", "after the surgery", "went to", "recovery", "recovering", "treatment", "undergoing", "diagnosed", "prescribed", "takes", "taking", "on medication", "ran out", "refill ready", "prescription is ready", "sent the invoice", "ready at the pharmacy", "lab results", "lab result", "blood work", "showed", "diagnosis", "injury", "injured", "health scare", "blood pressure", "twice a week", "medical leave", "mental health leave", "mental health day", "complications", "medication changed", "\u5C31\u8BCA", "\u68C0\u67E5", "\u6AA2\u67E5", "\u53BB\u533B\u9662", "\u53BB\u91AB\u9662", "\u5728\u533B\u9662", "\u5728\u91AB\u9662", "\u53BB\u8BCA\u6240", "\u53BB\u8A3A\u6240", "\u505A\u5B8C", "\u505A\u624B\u672F", "\u505A\u624B\u8853", "\u4F4F\u9662", "\u51FA\u9662", "\u786E\u8BCA", "\u78BA\u8A3A", "\u6CBB\u7597", "\u6CBB\u7642", "\u590D\u67E5", "\u5FA9\u67E5", "\u590D\u8BCA", "\u8907\u8A3A", "\u56DE\u8BCA", "\u770B\u75C5", "\u53BB\u770B", "\u533B\u751F\u8BF4", "\u91AB\u751F\u8AAA", "\u533B\u751F\u5EFA\u8BAE", "\u91AB\u751F\u5EFA\u8B70", "\u4F53\u68C0\u62A5\u544A", "\u9AD4\u6AA2\u5831\u544A", "\u67E5\u51FA", "\u6302\u53F7", "\u53D1\u70E7", "\u767C\u71D2", "\u8840\u538B", "\u8840\u58D3", "\u7ED3\u679C", "\u7D50\u679C", "\u770B\u5FC3\u7406", "\u5904\u65B9\u836F", "\u6025\u8BCA", "\u6025\u8A3A", "\u5F97\u4E86", "\u504F\u9AD8", "\u7EA6\u5728", "\u7D04\u5728", "\u8BF7\u5047", "\u8ACB\u5047", "\u590D\u53D1", "\u5FA9\u767C", "\u75C5\u5386", "\u75C5\u6B77", "\u75C5\u9662\u3067", "\u75C5\u9662\u306B", "\u5165\u9662", "\u53D7\u8A3A", "hospital portal login", "physio says", "dentist appointment", "doctor appointment", "surgery scheduled", "\u4E0B\u5348 dentist", "like therapy", "follow-up", "went in for", "got back from", "came back", "discharged", "\u624B\u672F\u540E", "\u521A\u505A", "\u5316\u9A8C\u5355", "\u6D3B\u68C0", "\u624B\u672F\u5B89\u6392", "\u53BB\u590D\u67E5", "\u4F4F\u4E86\u9662", "\u53BB\u770B\u4E86", "\u505A\u4E86"],
+  money: ["loan payment", "loan got approved", "loan approved", "mortgage closing", "w-2 form", "brokerage acct", "credit card number", "cvv", "pin", "password", "paying off", "payment bounced", "paid", "overdraft", "refinance", "refinancing", "statement", "statements", "landlord", "stolen", "compromised", "suspicious charge", "declined", "fraud alert", "filed", "refund", "paperwork", "wrong tax code", "tax documents", "bank called", "bank sent", "sent the invoice", "send the invoice", "prefers invoices", "salary deposit", "credit card limit", "rate locked", "is due", "rent was late", "rent is late", "insurance", "to rent", "invoice number", "invoices go out", "behind on", "wire transfer to", "pay stubs", "debt", "debts", "worries", "prize money", "earned", "won", "\u8FD8\u6B3E", "\u9084\u6B3E", "\u8D37\u6B3E\u4E70", "\u529E\u8D37\u6B3E", "\u8FD8\u8D37\u6B3E", "\u623F\u79DF", "\u623F\u8D37", "\u623F\u8CB8", "\u8F66\u8D37", "\u8ECA\u8CB8", "\u8FD8\u6B20", "\u6B20\u6B3E", "\u9000\u7A0E", "\u9000\u7A05", "\u8FD8\u6CA1\u8FD8", "\u5F02\u5E38\u6D88\u8D39", "\u94F6\u884C\u5BF9\u8D26\u5355", "\u529E\u4FE1\u7528\u5361", "\u5230\u671F", "\u5230\u8D26", "\u5230\u5E33", "\u6BCF\u6708", "\u6DA8\u4E86", "\u6F32\u4E86"],
+  salary: ["\u5DE5\u8D44\u6761", "\u5DE5\u8CC7\u689D", "salary deposit", "salary review", "got paid", "\u53D1\u5DE5\u8D44", "\u9886\u5DE5\u8D44", "\u62FF\u5230\u5DE5\u8D44", "\u85AA\u6C34\u5230\u8D26", "salary bump", "salary negotiation", "comp review", "negotiating comp", "offer letter", "compensation adjustment", "bonus came in", "annual bonus", "signing bonus", "bonus payout lands", "pay stubs", "pay stub", "pay slip", "vest", "vests", "overtime", "\u85AA\u8D44\u8C03\u6574", "\u8C08\u85AA", "\u8AC7\u85AA", "\u63A8\u8FDF\u53D1\u653E", "\u665A\u53D1", "\u5C11\u53D1", "\u53D1\u4E86", "\u5230\u8D26", "\u5230\u5E33", "\u6DA8\u4E86", "\u6F32\u4E86", "\u6BCF\u6708", "\u6BCF\u4E2A\u6708", "\u6BCF\u5C0F\u6642", "\u6BCF\u5C0F\u65F6", "\u5F52\u5C5E", "\u6B78\u5C6C", "\u5E74\u6536\u5165", "\u6708\u6536\u5165", "\u62D6\u6B20", "salary expectation"],
+  legal: ["custody", "will signing", "court date", "court hearing", "in court", "probation ends", "arrest", "filed for", "filing for", "immigration", "settlement", "separation terms", "non-compete", "landlord", "previous employer", "former employer", "lawyer is", "lawyer says", "lawyer emailed", "meeting the lawyer", "pleaded guilty", "charged with", "appealing", "\u5408\u540C\u7684\u4E8B", "\u6211\u7B7E\u7684", "\u5F00\u5EAD", "\u958B\u5EAD", "\u88AB\u544A", "\u8BC9\u8BBC\u6750\u6599", "\u8A34\u8A1F\u6750\u6599", "\u7F13\u5211", "\u7DE9\u5211", "\u4F20\u7968", "\u50B3\u7968", "\u51FA\u5EAD", "\u5F8B\u5E08\u8BF4", "\u5F8B\u5E2B\u8AAA", "\u6253\u7535\u8BDD", "\u8DDF\u5F8B\u5E08", "\u79DF\u623F", "\u52B3\u52A8\u4EF2\u88C1", "\u5BA1\u7406", "\u627E\u4E86\u5F8B\u5E08"],
+  family: ["the kids", "as a kid", "kids are", "kid is", "kids alternate", "kids loved", "kids have", "kids today", "kids on", "kids at", "kids to", "two kids", "three kids", "kids' school", "pick up", "picks up", "picking up", "pickup", "daycare closed", "daycare closes", "daycare posts", "parent-teacher", "nanny quit", "nanny starts", "nanny is", "babysitter", "adoption", "married", "marriage", "wedding", "honeymoon", "family gathering", "family dinner", "family photos", "\u5BB6\u957F\u4F1A", "\u5BB6\u9577\u6703", "\u63A5\u5B69\u5B50", "\u5E26\u5A03", "\u5E36\u5A03", "\u5E7C\u513F\u56ED", "\u5E7C\u5152\u5712", "\u53D1\u70E7", "\u767C\u71D2", "\u751F\u75C5", "\u5B66\u6821", "\u5B78\u6821", "\u5E74\u7EA7", "\u5E74\u7D1A", "\u966A\u5B69\u5B50", "\u7ED3\u5A5A", "\u7D50\u5A5A", "\u5A5A\u793C", "\u5A5A\u79AE", "\u653E\u5047", "\u53BB\u533B\u9662", "\u8D39\u7528", "\u8BF7\u5047", "\u8ACB\u5047", "school trip"],
+  personal: ["resigning", "resignation", "quit my job", "i'm quitting", "two weeks notice", "two weeks' notice", "leaving the company", "leaving the team", "job offer", "out sick", "called in sick", "sick leave", "divorce", "broke up", "breakup", "burned out", "burnt out", "laid off", "gave notice", "job loss", "got fired", "\u88AB\u8F9E\u9000", "\u88AB\u89E3\u96C7", "\u88AB\u5F00\u9664", "\u8F9E\u804C", "\u8FAD\u8077", "\u8F9E\u5448", "\u8FAD\u5448", "\u79BB\u804C", "\u96E2\u8077", "\u79BB\u5A5A", "\u96E2\u5A5A", "\u5206\u624B", "\u5931\u4E1A", "\u5931\u696D", "\u88AB\u88C1", "\u8DF3\u69FD", "\u5BB6\u91CC\u6709\u4E8B", "\u8BF7\u75C5\u5047", "\u751F\u75C5", "\u522B\u8DDF\u522B\u4EBA\u8BF4", "burnout", "illness", "quitting", "family emergency", "off the record", "personal reasons", "personal matter", "tendered", "thinking about leaving"]
+};
+var PURCHASE_CUES = ["bill", "bills", "bought", "card", "cash", "cost", "dinner", "donation", "expense", "expenses", "fare", "flight", "gas", "groceries", "grocery", "he", "her", "him", "his", "hotel", "i", "insurance", "invoice", "lost", "lunch", "me", "meal", "meals", "merchant", "mileage", "misplaced", "my", "our", "paid", "payment", "pharmacy", "purchase", "purchases", "refund", "reimburse", "reimbursed", "reimbursement", "rent", "restaurant", "sale", "she", "shop", "shopping", "tax", "taxes", "taxi", "tip", "total", "transaction", "travel", "trip", "tuition", "warranty", "we"];
 
 // ../kite/hooks/values.ts
 function trimEnd(value, marks) {
@@ -5513,8 +6060,8 @@ function hasRun(s, len) {
   }
   return false;
 }
-function looksRandom(body, full = body) {
-  if (body.length < 12) return false;
+function looksRandom(body, full = body, minimum = 12) {
+  if (body.length < minimum) return false;
   if (PLACEHOLDER.test(full)) return false;
   if (hasRun(body, 5)) return false;
   const distinct = new Set(body).size;
@@ -6079,6 +6626,7 @@ function sharedMemoryOp(tool) {
     case "mcp__kite_memory__history":
     case "mcp__kite_memory__overview":
       return "read";
+    case "mcp__kite_memory__remember_conversation":
     case "mcp__kite_memory__remember":
       return "store";
     case "mcp__kite_memory__forget":
@@ -6991,6 +7539,15 @@ function* regexHits(text2, name, ascii, limit = Infinity) {
 }
 var QUOTED_CODE = /```[\s\S]*?```|`[^`\n\r\u2028\u2029]*`/g;
 var ASCII_RUN = /[!-~]+/g;
+var CJK_PATH = /(?<![A-Za-z0-9_])(?:[a-zA-Z]:)?[\/\\](?:[A-Za-z0-9_.-]{1,64}[\/\\]){1,8}[\u3400-\u9fff][\u3400-\u9fffA-Za-z0-9_.\/\\-]*/g;
+var CJK_NICKNAME = /(?:[阿小老][\u3400-\u9fff]{1,2}|[A-Z][a-z]{1,29})的$/;
+var OWNED_WORD = /[ \t*_]{1,8}([A-Za-z]{3,30})(?![A-Za-z0-9_-])/y;
+var RELATION_LEAD = /(?<![A-Za-z0-9_'-])(?:[Mm]y|[Yy]our|[Oo]ur|[Hh]is|[Hh]er|[Tt]heir|[A-Z][a-z]{0,29}'s|[A-Z][a-z]{0,28}s')[ \t]{1,8}(?:(?:little|big|older|younger|eldest|oldest|youngest|first|second|late|only|small|whole|extended|deceased|beloved|new|ex|twin|adopted|foster)[ \t]{1,8}){0,2}$/;
+var INJURY = /(?<![a-z0-9_-])(?:broke|hurt|injured|sprained|twisted|fractured|dislocated)[ \t]+(?:my|your|our|his|her|their|the|a)[ \t]+(?:left[ \t]+|right[ \t]+)?(?:arm|leg|wrist|shoulder|ankle|foot|hand|back|neck|hip|knee|finger|toe|elbow|rib)(?![a-z0-9_-])/gi;
+var DEBT = /(?<![a-z0-9_-])owe[sd]?(?:[ \t]+[a-z]{1,24}){0,3}(?=[ \t]+[$£€¥0-9])|(?<![a-z0-9_-])(?:earned|won|received|saved|made)[ \t]+(?:(?:some|a lot of|so much|the|prize)[ \t]+)?money(?![a-z0-9_-])/gi;
+var PAY = /(?<![a-z0-9_-])pay(?:s|ing)?[ \t]+[a-z]{1,30}[ \t]+(?:[$£€¥]?[0-9]{1,7}[kK]?|[a-z]{3,12}[ \t]+(?:bucks|dollars))[ \t]+(?:a|an|per)[ \t]+(?:hour|day|week|month|year)(?![a-z0-9_-])/gi;
+var MEMBER = /^(?:(?:this|self|obj|data|user|record|row|request|response|payload|model|params)\.)/i;
+var PERSONAL_EVENTS = { health: INJURY, money: DEBT, salary: PAY };
 var CODE_MARK = /[.\\/@(]/;
 var ASCII_RUN_ONLY = /^[!-~]+$/;
 var CODE_SHAPE = /:\/\/|\\|(?<![A-Za-z0-9_])\/[A-Za-z0-9_.~-]|(?<![0-9])\/[^/]*\/|\/[0-9]*[^0-9/][^/]*\/|\/[0-9]+\/(?![0-9])|[A-Za-z0-9_]\.[A-Za-z_][A-Za-z0-9_]/;
@@ -7052,6 +7609,8 @@ var TIMES = /(?<![A-Za-z0-9])[0-9]{1,2}(?::[0-9]{2})?[ \t]?(?:am|pm)(?![A-Za-z0-
 var SPACE = /\s/;
 var EMPHASIS = "*_";
 var compareSpans = (a, b) => a[0] - b[0] || a[1] - b[1];
+var RELATIONS = [...PERSON_RULES.relation, ...KINSHIP];
+var STANDALONE = new Map(Object.entries(DEFAULT_POLICY.classes).map(([name, cls]) => [name, new Set(cls.words?.filter((term) => !cls.context?.includes(term)))]));
 var splits = /* @__PURE__ */ new WeakMap();
 function splitOf(cls) {
   const held = splits.get(cls);
@@ -7096,7 +7655,7 @@ function documentOf(run2, call) {
   const folders = home === null ? core : core.slice(home[0].length);
   if (!personal && (call || CODE_FOLDER.test(folders) || DATA_FILE.test(path))) return null;
   if (found !== null) return { extension: extension(found), cue: personal || PATH.test(path) || !PROJECT_FILE.test(path) };
-  if (personal || PATH.test(core) || WEB_HOST.test(core)) return { extension: [end, end], cue: personal };
+  if (personal || home || core.includes("://") || WEB_HOST.test(core) && !MEMBER.test(core)) return { extension: [end, end], cue: personal };
   return null;
 }
 function holdsCall(view, start, text2) {
@@ -7126,7 +7685,11 @@ function blankCode(read) {
   const code = [];
   const documents = [];
   let cue = false;
-  const view = maskQuotes(read, code);
+  const view = maskQuotes(read, code).replace(CJK_PATH, (path, start) => {
+    if (PERSONAL_FOLDER.test(path) || HOME_FOLDER.test(path)) return path;
+    code.push([start, start + path.length]);
+    return " ".repeat(path.length);
+  });
   if (!CODE_MARK.test(view)) return { view, code, documents, cue };
   const blanks = [];
   const classify = (text2, begin) => {
@@ -7379,17 +7942,18 @@ function surroundingsOf(view, code, documents, cue, cues) {
   let named;
   const nameView = () => named ??= withoutExceptions(view, cues.except, false);
   let personal;
+  let purchases;
   let possessiveEnds;
   let software;
   let clauses;
   let sentences;
   let people;
-  const personalRange = () => {
+  const personalEdges = () => {
     if (personal === void 0) {
       const found = spansOf(nameView(), matcherOf(cues.personal ?? EMPTY, false));
       for (const hit2 of view.matchAll(TIMES)) found.push([hit2.index, hit2.index + hit2[0].length]);
       for (const hit2 of nameView().matchAll(NAME_POSSESSIVE)) found.push([hit2.index, hit2.index + hit2[0].length]);
-      personal = found.length === 0 ? null : [found.reduce((low, [, stop]) => Math.min(low, stop), Infinity), found.reduce((high, [begin]) => Math.max(high, begin), -1)];
+      personal = [ascending(found.map(([start]) => start)), ascending(found.map(([, end]) => end))];
     }
     return personal;
   };
@@ -7401,6 +7965,18 @@ function surroundingsOf(view, code, documents, cue, cues) {
     }
     return possessiveEnds;
   };
+  let owned;
+  const ownedWords = () => {
+    if (owned === void 0) {
+      owned = /* @__PURE__ */ new Set();
+      for (const end of possessives()) {
+        OWNED_WORD.lastIndex = end;
+        const word2 = OWNED_WORD.exec(nameView());
+        if (word2) owned.add(word2[1].toLowerCase());
+      }
+    }
+    return owned;
+  };
   const peopleOf2 = () => {
     if (people === void 0) {
       const names3 = givenNames();
@@ -7410,13 +7986,13 @@ function surroundingsOf(view, code, documents, cue, cues) {
     }
     return people;
   };
+  const documentStarts = documents.map(([start]) => start);
+  const inside = ([begin, stop]) => {
+    const at = lowerBound(documentStarts, begin + 1) - 1;
+    return at >= 0 && documents[at][1] >= stop;
+  };
   const softwareEdges = () => {
     if (software === void 0) {
-      const starts = documents.map(([start]) => start);
-      const inside = ([begin, stop]) => {
-        const at = lowerBound(starts, begin + 1) - 1;
-        return at >= 0 && documents[at][1] >= stop;
-      };
       const words2 = spansOf(view, matcherOf(cues.software ?? EMPTY, false));
       const found = [...documents.length > 0 ? words2.filter((span) => !inside(span)) : words2, ...code];
       found.sort(compareSpans);
@@ -7424,33 +8000,78 @@ function surroundingsOf(view, code, documents, cue, cues) {
     }
     return software;
   };
+  const signals = /* @__PURE__ */ new Map();
+  const points = (key) => {
+    const cached = signals.get(key);
+    if (cached !== void 0) return cached;
+    const terms = key === "relation" ? RELATIONS : PERSON_RULES[key];
+    const text2 = key === "pronoun" ? nameView() : view;
+    const spans = spansOf(text2, matcherOf(terms, false));
+    const starts = ascending(spans.filter((span) => !inside(span)).map(([start]) => start));
+    signals.set(key, starts);
+    return starts;
+  };
+  const compound = (starts, end, high) => {
+    const next = starts[lowerBound(starts, end)];
+    return next !== void 0 && next < high && next - end <= 64 && compoundGap(view.slice(end, next), 2);
+  };
   return {
+    product(end) {
+      const ends = clauses ??= endsOf(view, CLAUSE_END);
+      return compound(points("objects"), end, ends[lowerBound(ends, end)] ?? view.length);
+    },
+    person(name, start, end, strong = false) {
+      const [low, high] = around(clauses ??= endsOf(view, CLAUSE_END), start, end, view.length);
+      const has = (key) => anyBetween(points(key), low, high - 1);
+      if (compound(points("objects"), end, high)) return false;
+      if (cue && inside([start, end])) return true;
+      if (has("generic")) return false;
+      let before = start;
+      while (before > 0 && (SPACE.test(view[before - 1]) || EMPHASIS.includes(view[before - 1]))) before--;
+      const prefix = nameView().slice(Math.max(0, before - 31), before);
+      const owner = anyBetween(possessives(), before, start) || CJK_NICKNAME.test(prefix);
+      if (compound(softwareEdges()[0], end, high) && !(owner && name === "family")) return false;
+      if (owner) return true;
+      if (has("work")) return false;
+      if (anyBetween(peopleOf2(), low, high - 1) || CJK_NAME_BEFORE.test(prefix)) return true;
+      if (has("relation") || strong || has(name) || has("first") || has("pronoun")) return true;
+      if (before > low && view[before - 1] !== ",") return false;
+      while (end < high && SPACE.test(view[end])) end++;
+      return end === high;
+    },
     admits(text2, start, end) {
       let before = start;
       while (before > 0 && (SPACE.test(text2[before - 1]) || EMPHASIS.includes(text2[before - 1]))) before--;
-      if (anyBetween(possessives(), before, start) || cue) return true;
-      const range = personalRange();
-      if (range !== null && (range[0] <= start || range[1] >= end)) return true;
-      const [begins, stops] = softwareEdges();
-      if (begins.length === 0) return true;
-      let hasName = false;
-      if (peopleOf2().length > 0) {
-        const [first2, stop] = around(sentences ??= endsOf(view, SENTENCE_END), start, end, text2.length);
-        hasName = anyBetween(peopleOf2(), first2, stop - 1);
-      }
-      hasName ||= CJK_NAME_BEFORE.test(nameView().slice(Math.max(0, start - 3), start));
-      if (hasName) {
-        const after = lowerBound(begins, end);
-        let compound = after < begins.length && compoundGap(view.slice(end, begins[after]), 2);
-        const wordIndex = lowerBound(begins, start);
-        for (let at = wordIndex - 1; !compound && at >= Math.max(0, wordIndex - 3); at--) compound = stops[at] <= start && compoundGap(view.slice(stops[at], start), 1);
-        if (!compound) return true;
-      }
+      if (anyBetween(possessives(), before, start) || CJK_NICKNAME.test(text2.slice(Math.max(0, before - 31), before))) return true;
       const [low, high] = around(clauses ??= endsOf(view, CLAUSE_END), start, end, text2.length);
+      if (/^receipts?$/i.test(text2.slice(start, end))) {
+        purchases ??= ascending(spansOf(view, matcherOf(PURCHASE_CUES, false)).map(([begin]) => begin));
+        if (!anyBetween(purchases, low, high - 1)) return false;
+      }
+      if (cue) return true;
+      const [begins, stops] = softwareEdges();
       const first = lowerBound(begins, low);
       const last = lowerBound(begins, high);
+      let outside = false;
       for (let at = first; at < last; at++) {
-        if (begins[at] < start || begins[at] >= end || stops[at] > end) return false;
+        if (begins[at] < start || begins[at] >= end || stops[at] > end) {
+          outside = true;
+          break;
+        }
+      }
+      if (!outside) return true;
+      const after = lowerBound(begins, end);
+      if (after < last && begins[after] - end <= 64 && compoundGap(text2.slice(end, begins[after]), 2)) {
+        const words2 = text2.slice(start, begins[after]).match(/[A-Za-z0-9]+/g) ?? [];
+        return words2.some((word2) => ownedWords().has(word2.toLowerCase()));
+      }
+      const [starts, ends] = personalEdges();
+      if (anyBetween(ends, low + 1, start) || anyBetween(starts, end, high - 1)) return true;
+      const [left, right] = around(sentences ??= endsOf(view, SENTENCE_END), start, end, text2.length);
+      if (!anyBetween(peopleOf2(), left, right - 1) && !CJK_NAME_BEFORE.test(nameView().slice(Math.max(0, start - 3), start))) return false;
+      const wordIndex = lowerBound(begins, start);
+      for (let at = wordIndex - 1; at >= Math.max(0, wordIndex - 3); at--) {
+        if (stops[at] <= start && start - stops[at] <= 32 && compoundGap(view.slice(stops[at], start), 1)) return false;
       }
       return true;
     }
@@ -7461,13 +8082,19 @@ function noteWordsFound(read, policy, talk, plain) {
   const { view: blanked, code, documents, cue } = blankCode(read);
   const around2 = surroundingsOf(blanked, code, documents, cue, policy.cues ?? {});
   const values = DIGIT.test(read) || read.includes("@") ? valuesOf(plain) : void 0;
-  const labels = values?.labels;
   for (const name of classesOf(policy).words) {
     const cls = policy.classes[name];
     if (cls.talkOnly && !talk) continue;
     const raw = withoutExceptions(read, cls.except, false);
     const own = blanked !== read ? withoutExceptions(blanked, cls.except, false) : raw;
-    const admits = (start, end) => around2.admits(own, start, end);
+    const personal = STANDALONE.has(name) && Object.hasOwn(PERSON_RULES, name) && cls.tier !== "never";
+    const labels = values && (!personal || name === "money" || name === "salary") ? (start, end) => values.labels(start, end) && !(personal && around2.product(end)) : void 0;
+    const admits = (start, end) => around2.admits(own, start, end) && (!personal || around2.person(name, start, end));
+    const standalone = (start, end) => {
+      const hit2 = raw.slice(start, end);
+      if (!personal || hit2 !== own.slice(start, end)) return true;
+      return !STANDALONE.get(name)?.has(hit2.toLowerCase().replace(/\s+/g, " ")) || around2.person(name, start, end, true);
+    };
     const { alone, cued } = splitOf(cls);
     const seen = /* @__PURE__ */ new Set();
     const labeling = /* @__PURE__ */ new Set();
@@ -7475,8 +8102,8 @@ function noteWordsFound(read, policy, talk, plain) {
     const builtins = values !== void 0 && NOTE_LABELS[name] !== void 0 ? NOTE_LABELS[name] : [];
     const wide = builtins.length > 0 ? valueView(raw) : raw;
     const scans = [
-      [name === "health" ? NOTE_DOCTOR : void 0, void 0, raw],
-      [alone.ascii, void 0, raw],
+      [name === "health" ? NOTE_DOCTOR : void 0, void 0, cls.tier === "never" ? raw : own],
+      [alone.ascii, standalone, raw],
       [labels ? cued.ascii : void 0, labels, raw],
       ...builtins.map(([pattern, kind]) => [pattern, values.follows(kind), wide]),
       [cued.ascii, admits, own]
@@ -7486,14 +8113,29 @@ function noteWordsFound(read, policy, talk, plain) {
       for (const hit2 of text2.matchAll(pattern)) {
         if (counts === admits && labeling.has(hit2.index)) continue;
         if (counts !== void 0 && !counts(hit2.index, hit2.index + hit2[0].length)) continue;
-        if (counts !== void 0 && counts !== admits) labeling.add(hit2.index);
+        if (counts !== void 0 && counts !== admits && counts !== standalone) labeling.add(hit2.index);
         seen.add(hit2[0].toLowerCase().replace(/\s+/g, " "));
         if (++count > 50) break;
       }
     }
-    for (const term of alone.other) if (raw.includes(term)) seen.add(term);
+    for (const term of alone.other) if (firstCounting(raw, term, standalone)) seen.add(term);
     for (const term of cued.other) {
       if (labels !== void 0 && firstCounting(raw, term, labels) || firstCounting(own, term, admits)) seen.add(term);
+    }
+    const event = PERSONAL_EVENTS[name];
+    if (event) for (const hit2 of own.matchAll(event)) {
+      if (!around2.person(name, hit2.index, hit2.index + hit2[0].length, true)) continue;
+      seen.add(hit2[0].toLowerCase().replace(/\s+/g, " ").trim());
+    }
+    if (name === "money") {
+      for (const [start, end] of spansOf(own, matcherOf(FINANCIAL_PHRASES, false))) {
+        if (around2.person(name, start, end, true)) seen.add(own.slice(start, end).toLowerCase().replace(/\s+/g, " "));
+      }
+    }
+    if (name === "family") {
+      for (const [start, end] of spansOf(own, matcherOf(KINSHIP, false))) {
+        if (own[end] !== "(" && RELATION_LEAD.test(own.slice(Math.max(0, start - 96), start)) && around2.person(name, start, end, true)) seen.add(own.slice(start, end).toLowerCase());
+      }
     }
     for (const key of values?.families().get(name) ?? EMPTY) seen.add(key);
     if (seen.size > 0) found.set(name, seen);

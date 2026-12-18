@@ -119,10 +119,10 @@ def read_index(home: Path, key: str, *, limit: int = INDEX_LIMIT) -> list[dict]:
 
 
 @contextmanager
-def locked_index(home: Path, key: str) -> Iterator[None]:
+def locked_index(home: Path, key: str, *, reentrant: bool = False) -> Iterator[None]:
     try:
         private_directory(home)
-        with exclusive_lock(home / f"{key}.json.lock"):
+        with exclusive_lock(home / f"{key}.json.lock", reentrant=reentrant):
             yield
     except OSError as error:
         raise StorageError(f"cannot update {home / key}.json") from error

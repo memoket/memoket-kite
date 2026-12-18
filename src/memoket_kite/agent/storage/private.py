@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import json
+import secrets
 import sqlite3
-from collections.abc import Sequence
-from contextlib import closing
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import closing, contextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -15,11 +16,17 @@ from memoket_kite._durable import (
     place,
     private_directory,
     remove_file,
+    remove_staged,
     sidecar_folder,
     stage,
     writable_target,
 )
-from memoket_kite.agent.storage import database
+from memoket_kite.agent.storage import database, receipt_log
+from memoket_kite.agent.storage.erasure.fingerprint import Fingerprint, fingerprint
+from memoket_kite.agent.storage.notes.edit import Edit
+from memoket_kite.agent.storage.notes.records import Tombstone, repeated_field
+from memoket_kite.agent.storage.publication import Publication, recover_locked
+from memoket_kite.agent.storage.receipts import Receipt
 from memoket_kite.errors import StorageError
 
 
@@ -57,54 +64,130 @@ def _create(target: Path) -> None:
         remove_file(staged)
 
 
-def write_private(path: Path, rows: Sequence[PrivateSentence]) -> tuple[int, int] | None:
-    """Commit one batch before extraction and return its inclusive rowid range."""
-    if not rows:
-        return None
+@contextmanager
+def _writable(path: Path) -> Iterator[sqlite3.Connection]:
+    target = _store(path)
+    private_directory(target.parent)
+    with exclusive_lock(target.parent / "lock"):
+        recover_locked(writable_target(path.expanduser()))
+        remove_staged(target.parent)
+        remove_file(target.parent / "conversation.previous", reject_links=True)
+        if not _exists(target):
+            _create(target)
+        with closing(sqlite3.connect(target.as_uri() + "?mode=rw", uri=True)) as db:
+            if db.execute("PRAGMA journal_mode").fetchone() != ("delete",):
+                raise StorageError("Invalid private journal mode.")
+            db.execute("PRAGMA synchronous=FULL")
+            db.execute("PRAGMA secure_delete=ON")
+            db.execute("CREATE TABLE IF NOT EXISTS publication (run TEXT PRIMARY KEY)")
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS forgotten "
+                "(salt BLOB NOT NULL, digest TEXT PRIMARY KEY, prints TEXT NOT NULL)"
+            )
+            db.execute("BEGIN IMMEDIATE")
+            yield db
+
+
+@contextmanager
+def transaction(path: Path) -> Iterator[sqlite3.Connection]:
+    """Validate the private store before extraction. Only publication commits the batch."""
+    prepared = False
     try:
-        target = _store(path)
-        private_directory(target.parent)
-        with exclusive_lock(target.parent / "lock"):
-            if not _exists(target):
-                _create(target)
-            uri = target.as_uri() + "?mode=rw"
-            with closing(sqlite3.connect(uri, uri=True, isolation_level=None)) as db:
-                db.execute("PRAGMA synchronous=FULL")
-                db.execute("PRAGMA secure_delete=ON")
-                db.execute("BEGIN IMMEDIATE")
-                batch = db.executemany(
-                    "INSERT INTO sentences (session_id, line_id, classes, original, placeholder) "
-                    "VALUES (?, ?, ?, ?, ?)",
-                    (
-                        (r.session_id, r.line_id, json.dumps(r.classes), r.original, r.placeholder)
-                        for r in rows
-                    ),
-                )
-                if batch.rowcount != len(rows):
-                    raise StorageError("Incomplete private write.")
-                last = db.execute("SELECT last_insert_rowid()").fetchone()[0]
-                db.commit()
-                return last - len(rows) + 1, last
+        with _writable(path) as db:
+            fields = {row[1] for row in db.execute("PRAGMA table_info(sentences)")}
+            if fields != {"session_id", "line_id", "classes", "original", "placeholder"}:
+                raise StorageError("Invalid private store.")
+            prepared = True
+            yield db
     except (OSError, StorageError, sqlite3.Error, ValueError):
+        if prepared:
+            raise
         raise StorageError(
-            "Could not save private sentences. KITE did not call the model provider."
+            "Could not save private entries. KITE did not call the model provider."
         ) from None
 
 
-def rollback_private(path: Path, batch: tuple[int, int]) -> None:
-    """Remove just this write, even if another writer used the same session ID."""
+def forgotten(db: sqlite3.Connection) -> Callable[[str], bool]:
+    entries: dict[bytes, list[Tombstone]] = {}
+    for salt, digest, prints in db.execute("SELECT salt, digest, prints FROM forgotten"):
+        made = Fingerprint(digest, frozenset(prints.split()))
+        entries.setdefault(salt, []).append(Tombstone(digest, (made,)))
+
+    def matches(text: str) -> bool:
+        return any(repeated_field(text, None, rows, salt) for salt, rows in entries.items())
+
+    return matches
+
+
+def write_private(
+    path: Path, rows: Sequence[PrivateSentence], *, db: sqlite3.Connection | None = None
+) -> None:
+    if not rows:
+        return
     try:
-        target = _store(path)
-        check_managed_folder(target.parent)
-        with exclusive_lock(target.parent / "lock"):
-            if not _exists(target):
-                return
-            with closing(sqlite3.connect(target.as_uri() + "?mode=rw", uri=True)) as db:
-                db.execute("PRAGMA secure_delete=ON")
-                db.execute("DELETE FROM sentences WHERE rowid BETWEEN ? AND ?", batch)
-                db.commit()
+        with _writable(path) if db is None else nullcontext(db) as connection:
+            inserted = connection.executemany(
+                "INSERT INTO sentences (session_id, line_id, classes, original, placeholder) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (
+                    (r.session_id, r.line_id, json.dumps(r.classes), r.original, r.placeholder)
+                    for r in rows
+                ),
+            ).rowcount
+            if inserted != len(rows):
+                raise StorageError("Incomplete private write.")
+            if db is None:
+                connection.commit()
     except (OSError, StorageError, sqlite3.Error, ValueError):
-        raise StorageError("Could not remove private sentences after a failed write.") from None
+        raise StorageError("Could not save private entries.") from None
+
+
+def forget_private(
+    path: Path, sessions: Sequence[str], edit: Edit, receipt: Receipt, at: str, reason: str
+) -> None:
+    """The first note tombstone commits the private deletion and its receipt."""
+    try:
+        path = writable_target(path.expanduser())
+        log = edit.memory.sidecar.receipts
+        operation = Publication.new(edit.memory.path, forget=True)
+        with _writable(path) as db:
+            originals = [
+                row[0]
+                for key in dict.fromkeys(sessions)
+                for row in db.execute("SELECT original FROM sentences WHERE session_id=?", (key,))
+            ]
+            if not originals:
+                receipt_log.append(log, receipt, at)
+                return
+            receipt.private_sentences = len(originals)
+            receipt.run = operation.run
+            with operation.protect(path), receipt_log.pending(log, operation), closing(db):
+                stored = db.execute("SELECT salt FROM forgotten LIMIT 1").fetchone()
+                salt = stored[0] if stored else secrets.token_bytes(32)
+                for index, text in enumerate(originals):
+                    edit.forget_sentence(
+                        text,
+                        by=receipt.agent,
+                        at=at,
+                        reason=reason,
+                        run=operation.run if index == 0 else None,
+                    )
+                    made = fingerprint(text, salt)
+                    db.execute(
+                        "INSERT INTO forgotten(salt, digest, prints) VALUES (?, ?, ?) "
+                        "ON CONFLICT(digest) DO NOTHING",
+                        (salt, made.digest, " ".join(sorted(made.prints))),
+                    )
+                removed = db.executemany(
+                    "DELETE FROM sentences WHERE session_id=?", ((key,) for key in sessions)
+                ).rowcount
+                if removed != len(originals):
+                    raise StorageError("Incomplete private erase.")
+                receipt_log.append(log, receipt, at)
+                db.commit()
+                edit.commit()
+    except (OSError, sqlite3.Error, ValueError, TypeError):
+        raise StorageError("Could not forget private entries.") from None
 
 
 def read_private(path: Path) -> list[PrivateSentence]:
@@ -116,6 +199,7 @@ def read_private(path: Path) -> list[PrivateSentence]:
         except FileNotFoundError:
             return []
         with exclusive_lock(target.parent / "lock"):
+            recover_locked(writable_target(path.expanduser()))
             if not _exists(target):
                 return []
             with closing(sqlite3.connect(target.as_uri() + "?mode=ro", uri=True)) as db:
@@ -140,4 +224,4 @@ def read_private(path: Path) -> list[PrivateSentence]:
                     )
                 return result
     except (OSError, StorageError, sqlite3.Error, ValueError, TypeError, RecursionError):
-        raise StorageError("Could not read private sentences.") from None
+        raise StorageError("Could not read private entries.") from None

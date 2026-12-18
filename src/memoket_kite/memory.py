@@ -7,9 +7,10 @@ import threading
 import typing
 from datetime import date, datetime
 from pathlib import Path
-from typing import Iterable, Mapping, Sequence
+from typing import Callable, Iterable, Mapping, Sequence
 
 from memoket_kite.core.algebra import GovernedCodebookError
+from memoket_kite.core.vocab import Vocab
 from memoket_kite.defaults import DEFAULT_MEMORY_PROFILE
 from memoket_kite.errors import (
     ConfigurationError,
@@ -185,29 +186,7 @@ class Memory:
                 session_date=date,
                 title=title,
             )
-            # One snapshot of the cached book serves the duplicate check, the
-            # copy and the conflict check, because another thread sharing this
-            # Memory can replace the cache while extraction runs.
-            book = self._book
-            # Refuse a duplicate before the extraction call, not after: the
-            # storage layer's own check still holds, but discovering the
-            # conflict there means a full LLM call was already paid for.
-            if session["id"] in book._store.units:
-                raise StorageError(f"session_id already exists: {session['id']}")
-            self._require_provider(self._model)
-            # Extraction proposes topics into the vocabulary as it reads. Give
-            # it a copy, not the live one: if the write below fails, a live
-            # vocabulary keeps the phantom proposals in memory and the next
-            # successful remember() silently persists them. The write is
-            # checked against the vocabulary the copy was taken from.
-            loaded = book._vocab
-            staged_vocab = copy.deepcopy(loaded)
-            facts = extract_facts(
-                staged_vocab,
-                session,
-                model=self._model,
-                include_facets=include_facets,
-            )
+            loaded, staged_vocab, facts = self._extract_session(session, include_facets)
             append_session(self._paths[0], session, facts, staged_vocab, loaded=loaded)
         except VocabularyConflict:
             # Take in the other writer's vocabulary so that a retry extracts
@@ -236,6 +215,36 @@ class Memory:
                 f"session {session['id']!r} was persisted, but reloading the memory "
                 f"failed ({exc}); call Memory.load() again"
             ) from exc
+
+    def _extract_session(
+        self, session: dict, include_facets: bool, prepare: Callable[[Vocab], None] | None = None
+    ) -> tuple[Vocab, Vocab, list[dict]]:
+        # One snapshot of the cached book serves the duplicate check, the
+        # copy and the conflict check, because another thread sharing this
+        # Memory can replace the cache while extraction runs.
+        book = self._book
+        # Refuse a duplicate before the extraction call, not after: the
+        # storage layer's own check still holds, but discovering the
+        # conflict there means a full LLM call was already paid for.
+        if session["id"] in book._store.units:
+            raise StorageError(f"session_id already exists: {session['id']}")
+        self._require_provider(self._model)
+        # Extraction proposes topics into the vocabulary as it reads. Give
+        # it a copy, not the live one: if the write below fails, a live
+        # vocabulary keeps the phantom proposals in memory and the next
+        # successful remember() silently persists them. The write is
+        # checked against the vocabulary the copy was taken from.
+        loaded = book._vocab
+        staged_vocab = copy.deepcopy(loaded)
+        if prepare is not None:
+            prepare(staged_vocab)
+        facts = extract_facts(
+            staged_vocab,
+            session,
+            model=self._model,
+            include_facets=include_facets,
+        )
+        return loaded, staged_vocab, facts
 
     def _reload(self) -> Codebook:
         """Load the file again and cache it.

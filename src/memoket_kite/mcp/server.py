@@ -1,4 +1,4 @@
-"""Expose one KITE memory through MCP stdio, optionally read-only.
+"""Serve one XML memory over MCP stdio for engine evaluation.
 
 The SDK is imported only when constructing a server, so the base library and
 module imports remain usable without the optional ``mcp`` extra.
@@ -7,10 +7,12 @@ module imports remain usable without the optional ``mcp`` extra.
 import argparse
 import os
 import re
+import sys
 import xml.etree.ElementTree as ET
 from collections.abc import Callable
 from concurrent.futures import Future
-from contextlib import suppress
+from contextlib import nullcontext, suppress
+from datetime import datetime, timezone
 from importlib import metadata
 from importlib.util import find_spec
 from pathlib import Path
@@ -18,16 +20,20 @@ from threading import Lock, Thread
 from typing import TYPE_CHECKING, Annotated, Sequence, TypeVar
 
 from memoket_kite import ConfigurationError, Fact, KiteError, Memory, ProviderError, __version__
-from memoket_kite._durable import folds_case
-from memoket_kite.agent.attached import attached_name
+from memoket_kite._durable import folds_case, sidecar_folder
+from memoket_kite.agent.attached import attached_name, unattached
 from memoket_kite.agent.hosts.shell import command_line
+from memoket_kite.agent.memory import POLICY_BROKEN, PolicyFileError
+from memoket_kite.agent.storage import receipt_log
 from memoket_kite.agent.storage.database import is_sqlite
+from memoket_kite.agent.storage.dates import utc_stamp
 from memoket_kite.agent.storage.files import locate, memory_location
-from memoket_kite.agent.storage.private import rollback_private, write_private
-from memoket_kite.governance.policy import kite_home
-from memoket_kite.mcp.screening import DialogueScreen
+from memoket_kite.agent.storage.receipts import Receipt
+from memoket_kite.agent.storage.store import open_file
+from memoket_kite.governance.policy import kite_home, load_policy
+from memoket_kite.mcp.conversation import remember_dialogue
 from memoket_kite.providers.llm import ensure_configured
-from memoket_kite.storage import GovernedMemoryError, is_governed
+from memoket_kite.storage import GovernedMemoryError, book_lock, is_governed
 
 if TYPE_CHECKING:
     from mcp.server import MCPServer
@@ -74,7 +80,7 @@ def _check_attachment(path: Path, *, diagnostic: bool) -> None:
         ) from exc
     if name is None:
         return
-    guidance = "Agents read it through kite mcp --agent NAME"
+    guidance = "Agents use it through kite mcp --agent NAME"
     if not diagnostic:
         raise ConfigurationError(f"This file is attached to agent memory. {guidance}.")
     target = "NAME" if name == "<unknown>" else name
@@ -124,7 +130,6 @@ def _validate_memory_path(memory_path: str | Path, *, read_only: bool = False) -
         if not os.access(path, access_mode):
             required = "readable" if read_only else "readable and writable"
             raise ConfigurationError(f"memory file must be {required}: {path}")
-        # Memory.remember() atomically replaces the XML in its parent directory.
         if not read_only and not os.access(path.parent, os.W_OK | os.X_OK):
             raise ConfigurationError(f"memory directory must be writable: {path.parent}")
         if is_governed(path):
@@ -141,7 +146,9 @@ def _load_memory(
 ) -> tuple[Path, Memory]:
     try:
         path = _validate_memory_path(memory_path, read_only=read_only)
-        return path, Memory.load(path, **models)
+        lock = read_only or os.path.lexists(sidecar_folder(path) / "lock")
+        with book_lock(path, read_only=read_only) if lock else nullcontext():
+            return path, Memory.load(path, **models)
     except ConfigurationError:
         raise
     except GovernedMemoryError as exc:
@@ -191,8 +198,10 @@ def _check_configuration(
     print(f"Mode: {'read-only' if read_only else 'read-write'}")
     errors = []
     try:
-        _check_xml(memory_path, _validate_memory_path(memory_path, read_only=read_only))
-    except ConfigurationError as exc:
+        path = _validate_memory_path(memory_path, read_only=read_only)
+        with book_lock(path, read_only=True):
+            _check_xml(memory_path, path)
+    except (KiteError, OSError) as exc:
         print("Memory status: unusable")
         errors.append(str(exc))
     else:
@@ -308,7 +317,7 @@ def create_server(
     read_only: bool = False,
     timeout: float = _DEFAULT_TIMEOUT,
 ) -> "MCPServer":
-    """Load one artifact once and register the selected public Memory operations."""
+    """Load one artifact and register the selected public Memory operations."""
     if type(timeout) not in (float, int) or not 0 < timeout <= _MAX_TIMEOUT:
         raise ConfigurationError(f"timeout must be positive and at most {_MAX_TIMEOUT} seconds")
     try:
@@ -355,34 +364,43 @@ def create_server(
 
         Roles may be speaker names. Date is YYYY-MM-DD. Omitted dates use KITE's
         current date. Returns the session ID and counts of screened values and
-        private sentences.
+        private entries. The private_sentences count includes retained titles
+        and speaker names.
         """
 
         def write() -> dict[str, object]:
-            dialogue = [message.model_dump() for message in messages]
-            fields = [value for message in dialogue for value in message.values()]
-            if title is not None:
-                fields.append(title)
-            screen = DialogueScreen(session_id, fields)
-            for position, message in enumerate(dialogue, 1):
-                line_id = f"{screen.session_id}L{position}"
-                for key, value in message.items():
-                    message[key] = screen.field(value, line_id)
-            safe_title = screen.field(title, "title") if title is not None else None
-            batch = write_private(path, screen.private)
-            try:
-                memory.remember(dialogue, session_id=screen.session_id, date=date, title=safe_title)
-            except BaseException as exc:
-                if batch:
-                    rollback_private(path, batch)
-                if isinstance(exc, Exception) and (batch or screen.values or screen.removed):
-                    raise ToolError("Could not remember the screened dialogue.") from None
-                raise
-            return {
-                "status": "remembered",
-                "session_id": screen.session_id,
-                "screened": {"values": screen.values, "private_sentences": len(screen.private)},
-            }
+            nonlocal memory
+            sidecar = open_file().sidecar
+            home = kite_home()
+
+            def record(receipt: Receipt) -> None:
+                receipt_log.append(sidecar.receipts, receipt, utc_stamp(datetime.now(timezone.utc)))
+
+            def validate() -> None:
+                _check_attachment(path, diagnostic=False)
+                current, errors = load_policy()
+                if errors or policy != current:
+                    raise PolicyFileError("The policy changed during extraction.")
+
+            with unattached(path, home), book_lock(path):
+                policy, errors = load_policy()
+                if errors:
+                    raise PolicyFileError(POLICY_BROKEN)
+                sidecar.prepare()
+                memory = Memory.load(path, **models)
+                return remember_dialogue(
+                    memory,
+                    path,
+                    [message.model_dump() for message in messages],
+                    session_id=session_id,
+                    date=date,
+                    title=title,
+                    receipt=Receipt("remember_conversation", "kite-mcp", None),
+                    record=record,
+                    validate=validate,
+                    policy=policy,
+                    log=sidecar.receipts,
+                )
 
         return await calls.write(write)
 
@@ -443,7 +461,9 @@ def _model_name(value: str) -> str:
 
 def main(argv: Sequence[str] | None = None) -> None:
     """Check configuration or start the local stdio server."""
-    parser = argparse.ArgumentParser(description="Serve one local KITE XML memory over MCP stdio.")
+    parser = argparse.ArgumentParser(
+        description="Evaluate one local KITE XML memory over MCP stdio."
+    )
     parser.add_argument(
         "--memory", type=Path, required=True, help="Existing XML memory file (writable by default)"
     )
@@ -481,6 +501,12 @@ def main(argv: Sequence[str] | None = None) -> None:
         )
     except ConfigurationError as exc:
         parser.error(str(exc))
+    if sys.stdin is not None and not sys.stdin.isatty():
+        print(
+            "kite-mcp is for evaluation. Connect agents with kite mcp --agent NAME.",
+            file=sys.stderr,
+            flush=True,
+        )
     server.run(transport="stdio")
 
 

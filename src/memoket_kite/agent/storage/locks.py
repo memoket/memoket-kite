@@ -10,10 +10,12 @@ from memoket_kite import _durable
 from memoket_kite.agent.notes import read_deadline
 
 
-def exclusive_lock(path: Path) -> AbstractContextManager[None]:
+def exclusive_lock(
+    path: Path, *, reentrant: bool = False, read_only: bool = False
+) -> AbstractContextManager[None]:
     deadline = read_deadline.get()
     if deadline is None:
-        return _durable.exclusive_lock(path)
+        return _durable.exclusive_lock(path, reentrant=reentrant, read_only=read_only)
     end = time.monotonic() + deadline.remaining()
 
     def wait() -> None:
@@ -23,4 +25,4 @@ def exclusive_lock(path: Path) -> AbstractContextManager[None]:
         time.sleep(min(0.01, remaining))
         deadline.check()
 
-    return _durable.exclusive_lock(path, wait=wait)
+    return _durable.exclusive_lock(path, wait=wait, reentrant=reentrant, read_only=read_only)

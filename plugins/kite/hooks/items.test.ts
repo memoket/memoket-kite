@@ -1136,6 +1136,7 @@ for (const [name, action, ruleId, input] of [
   ['recall', 'connector', 'connector.other', { query: 'lantern' }],
   ['overview', 'connector', 'connector.other', {}],
   ['request_access', 'connector', 'connector.other', { ids: ['n2'], reason: 'Check availability' }],
+  ['remember_conversation', 'write', 'connector.write', { messages: [{ role: 'user', content: 'Ship today.' }] }],
   ['remember', 'write', 'connector.write', { notes: [wholeNote] }],
   ['forget', 'write', 'connector.write', { ids: ['n1'] }],
 ] as const) {
