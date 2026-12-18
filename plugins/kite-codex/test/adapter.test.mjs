@@ -124,6 +124,23 @@ for (const server of ['kite_memory', 'codex_apps__kite_memory']) {
   })
 }
 
+test('only the local server supplies KITE notes, including held and review rows', async () => {
+  const { agent } = await importSource('../../kite/hooks/fixtures/agent.ts')
+  const { sharedMemoryOp } = await importSource('../../kite/hooks/classify.ts')
+  const { memoryNotice } = await importSource('../src/notices.ts')
+  for (const [name, operation] of Object.entries(agent.tools)) {
+    assert.equal(sharedMemoryOp('mcp__kite_memory__' + name), operation)
+    assert.equal(sharedMemoryOp('mcp__codex_apps__kite_memory__' + name), undefined)
+  }
+  for (const alias of agent.aliases) assert.equal(sharedMemoryOp(alias), undefined)
+  const call = hookCall(hook('mcp__kite_memory__overview', {}, { structuredContent: agent.overview }))
+  const { items } = await assessCall(call, ctx, 1)
+  assert.deepEqual(items.map(item => [item.writer, item.title]), [
+    ['Codex', 'Sprint goals'], ['codex', 'Launch moved up'], ['Claude Code', ''],
+  ])
+  assert.equal(memoryNotice(items), 'KITE: 2 notes read (Sprint goals, Launch moved up). 1 held (1 Health).')
+})
+
 test('conversation writes belong only to the local shared server', async () => {
   const { sharedMemoryOp, judge } = await importSource('../../kite/hooks/classify.ts')
   const tool = 'mcp__kite_memory__remember_conversation'

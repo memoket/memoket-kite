@@ -16,8 +16,8 @@ from typing import NamedTuple, Protocol, TextIO
 
 from memoket_kite import __version__, _platform, _process
 from memoket_kite._durable import remove_own_file, replace_file, same_folder
-from memoket_kite.agent.hosts.shell import command_line, powershell_literal
-from memoket_kite.agent.mcp import SERVER_NAME
+from memoket_kite.agent.diagnostics import command_line, powershell_literal
+from memoket_kite.agent.hosts.registration import SERVER_NAME
 from memoket_kite.agent.storage.files import memory_location
 from memoket_kite.errors import KiteError
 from memoket_kite.governance.policy import kite_home

@@ -101,8 +101,8 @@ export type ItemSource =
   | 'chat'
   | 'docs' // Drive, Notion, Dropbox, notes apps
   | 'files' // the person's own files on this machine
-  | 'memory' // the agent's notes about the person
-  | 'shared' // notes agents keep together in the shared memory (`kite mcp`)
+  | 'memory' // host memory
+  | 'shared' // KITE notes, including attachments
   | 'keys'
   | 'screen'
   | 'contacts'

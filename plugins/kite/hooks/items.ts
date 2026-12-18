@@ -893,7 +893,7 @@ function contactDrafts(root: unknown): Adapted {
   return { drafts, isRecognized: true }
 }
 
-/** The MCP SDK can wrap shared memory's JSON text in a single result field. */
+/** The MCP SDK can wrap a KITE note response in a single result field. */
 function sharedResult(text: string | undefined): Obj | undefined {
   const root = parseLoose(text)
   if (!isObj(root)) return undefined
@@ -912,7 +912,7 @@ function heldClasses(note: Obj): string[] {
   return [...new Set(stringsOf(note.classes).filter(name => CLASS_NAME.test(name)))]
 }
 
-/** The note rows a shared memory answer returned, each with its pointer into the answer. */
+/** The KITE notes returned, each with its pointer into the answer. */
 function sharedRows(result: Obj | undefined): { note: Obj; pointer: string }[] {
   const rows: { note: Obj; pointer: string }[] = []
   const listed = new Set<string>()

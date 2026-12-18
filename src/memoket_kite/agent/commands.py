@@ -22,8 +22,8 @@ from memoket_kite._terminal import (
 from memoket_kite.agent import PERSON, AgentMemory, NoteInput, open_memory
 from memoket_kite.agent.access import grants, keychain, secret_names
 from memoket_kite.agent.attached import attachment_memory
+from memoket_kite.agent.diagnostics import command_line
 from memoket_kite.agent.hosts.project import find_project
-from memoket_kite.agent.hosts.shell import command_line
 from memoket_kite.agent.notes import (
     DEFAULT_LIMIT,
     FORGET_REASONS,
@@ -32,16 +32,16 @@ from memoket_kite.agent.notes import (
     NOTE_KINDS,
     NOTE_SPEAKERS,
 )
-from memoket_kite.agent.storage import receipt_log, receipts
-from memoket_kite.agent.storage.files import memory_location
-from memoket_kite.agent.storage.maintenance.health import check_memory
-from memoket_kite.agent.storage.maintenance.recovery import (
+from memoket_kite.agent.operations.health import check_memory
+from memoket_kite.agent.operations.recovery import (
     export_memory,
     export_notes,
     import_memory,
     prune_fingerprints,
     repair_memory,
 )
+from memoket_kite.agent.storage import receipt_log, receipts
+from memoket_kite.agent.storage.files import memory_location
 from memoket_kite.agent.storage.notes.codebook import printable
 from memoket_kite.agent.storage.store import MemoryFile, open_file
 from memoket_kite.errors import ConfigurationError

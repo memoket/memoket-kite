@@ -21,10 +21,10 @@ from memoket_kite import _durable as durable
 from memoket_kite import _platform as platform
 from memoket_kite.agent import PERSON, NoteInput
 from memoket_kite.agent.hosts.shell import repair_command
+from memoket_kite.agent.operations import health
 from memoket_kite.agent.storage import DamagedMemory, receipt_log
 from memoket_kite.agent.storage.erasure.salt import salt_problem
 from memoket_kite.agent.storage.files import KEEP_SNAPSHOTS, MemorySidecar
-from memoket_kite.agent.storage.maintenance import health
 from memoket_kite.agent.storage.maintenance.health import check_memory
 from memoket_kite.agent.storage.maintenance.recovery import NOT_BLOCKED, repair_memory
 from memoket_kite.agent.storage.notes.codebook import parse_memory

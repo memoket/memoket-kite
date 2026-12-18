@@ -10174,6 +10174,50 @@ async function assessCall(call, ctx, at, rules = RULES) {
   return take;
 }
 
+// src/notices.ts
+var NOTICE_LIMIT = 256;
+function memoryNotice(items) {
+  const notes = sharedNotes(items);
+  const read = notes.filter((note) => !isHeldNote(note));
+  const held = notes.filter(isHeldNote);
+  const classes2 = /* @__PURE__ */ new Map();
+  for (const note of held) {
+    for (const name of note.classes ?? []) classes2.set(name, (classes2.get(name) ?? 0) + 1);
+  }
+  read.sort((a, b) => Number(b.level === "high") - Number(a.level === "high"));
+  const titles = read.slice(0, 3).map((item) => {
+    const reason = item.level === "high" && reasonWord(item);
+    return oneLine((reason ? reason + ": " : "") + (item.title || item.kind), 28);
+  });
+  if (read.length > titles.length) titles.push("+" + (read.length - titles.length) + " more");
+  const list2 = (parts) => parts.length ? " (" + parts.join(", ") + ")" : "";
+  const totals = `KITE: ${read.length} note${read.length === 1 ? "" : "s"} read${list2(titles)}. ${held.length} held`;
+  const labels = [];
+  let notice = totals + ".";
+  for (const [name, count] of classes2) {
+    labels.push(count + " " + classWord(name));
+    const full = totals + list2(labels) + ".";
+    if (full.length > NOTICE_LIMIT) break;
+    const left = classes2.size - labels.length;
+    if (!left) return full;
+    const more = "+" + left + " more class" + (left === 1 ? "" : "es");
+    const shortened = totals + list2([...labels, more]) + ".";
+    if (shortened.length <= NOTICE_LIMIT) notice = shortened;
+  }
+  return notice;
+}
+function readNotice(item) {
+  const reason = reasonWord(item);
+  return oneLine(item.title || item.kind) + " read" + (reason ? " (" + reason + ")" : "");
+}
+function sendNotice(name, place) {
+  return oneLine(name) + " sent to " + oneLine(place);
+}
+function alertNotice(reads, sends) {
+  const alerts = sends.length ? sends : reads;
+  if (alerts.length) return "KITE: " + alerts[alerts.length - 1] + (alerts.length > 1 ? " +" + (alerts.length - 1) + " more" : "");
+}
+
 // src/policy.ts
 import { lstat, readFile, stat } from "node:fs/promises";
 import { dirname, join as join2 } from "node:path";
@@ -11092,37 +11136,6 @@ async function saltOf(dir) {
 function word(salt, text2, print = digest(salt, "title", text2)) {
   return { prefix: digest(salt, "prefix", text2.slice(0, 8)), length: text2.length, print };
 }
-var NOTICE_LIMIT = 256;
-function memoryNotice(items) {
-  const notes = sharedNotes(items);
-  const read = notes.filter((note) => !isHeldNote(note));
-  const held = notes.filter(isHeldNote);
-  const classes2 = /* @__PURE__ */ new Map();
-  for (const note of held) {
-    for (const name of note.classes ?? []) classes2.set(name, (classes2.get(name) ?? 0) + 1);
-  }
-  read.sort((a, b) => Number(b.level === "high") - Number(a.level === "high"));
-  const titles = read.slice(0, 3).map((item) => {
-    const reason = item.level === "high" && reasonWord(item);
-    return oneLine((reason ? reason + ": " : "") + (item.title || item.kind), 28);
-  });
-  if (read.length > titles.length) titles.push("+" + (read.length - titles.length) + " more");
-  const list2 = (parts) => parts.length ? " (" + parts.join(", ") + ")" : "";
-  const totals = `KITE: ${read.length} note${read.length === 1 ? "" : "s"} read${list2(titles)}. ${held.length} held`;
-  const labels = [];
-  let notice = totals + ".";
-  for (const [name, count] of classes2) {
-    labels.push(count + " " + classWord(name));
-    const full = totals + list2(labels) + ".";
-    if (full.length > NOTICE_LIMIT) break;
-    const left = classes2.size - labels.length;
-    if (!left) return full;
-    const more = "+" + left + " more class" + (left === 1 ? "" : "es");
-    const shortened = totals + list2([...labels, more]) + ".";
-    if (shortened.length <= NOTICE_LIMIT) notice = shortened;
-  }
-  return notice;
-}
 function evidenceRow(item, owner, salt, hashes, prints) {
   const title = carryTitle(item);
   const file = fileOfRef(item);
@@ -11320,8 +11333,7 @@ async function observeResult(dir, callId, call, ctx, at, start, env, rules) {
   const reads = [];
   for (const item of take.items) {
     if (item.level !== "high" || !await marker(dir, "read-" + digest(salt, "memory", memoryKey(item)))) continue;
-    const reason = reasonWord(item);
-    reads.push(oneLine(item.title || item.kind) + " read" + (reason ? " (" + reason + ")" : ""));
+    reads.push(readNotice(item));
   }
   const sends = [];
   if (take.payloads?.length) {
@@ -11331,12 +11343,11 @@ async function observeResult(dir, callId, call, ctx, at, start, env, rules) {
       const place = placeOf(payload);
       for (const [id, { name, level }] of await matches(earlier, payload, salt)) {
         if (!raisesSendAlert(level, payload, provider, rules.policy)) continue;
-        if (await marker(dir, "sent-" + digest(salt, "sent", id + "\n" + place))) sends.push(oneLine(name) + " sent to " + oneLine(place));
+        if (await marker(dir, "sent-" + digest(salt, "sent", id + "\n" + place))) sends.push(sendNotice(name, place));
       }
     }
   }
-  const alerts = sends.length ? sends : reads;
-  if (alerts.length) return "KITE: " + alerts[alerts.length - 1] + (alerts.length > 1 ? " +" + (alerts.length - 1) + " more" : "");
+  return alertNotice(reads, sends);
 }
 function runtimeEnv() {
   const home = homedir();

@@ -402,7 +402,7 @@ def test_grep_and_bm25_never_read_held_text(memory, monkeypatch):
         metadata.append(key)
 
     monkeypatch.setattr(plan, "compile_pattern", lambda text: Matcher())
-    monkeypatch.setattr(memory, "_bag", bag)
+    monkeypatch.setattr(memory._cache, "bag", bag)
     monkeypatch.setattr(memory._attached, "metadata", track_metadata)
     memory.query({"where": {"grep": "canary"}})
     memory.query({"where": {"words": "canary"}})

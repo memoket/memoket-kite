@@ -24,11 +24,15 @@ from memoket_kite.agent.hosts.catalog import (
     BY_NAME,
     HOST_LABELS,
     NAMES,
-    Agent,
     Entry,
+    HostDefinition,
     Machine,
     found_agents,
 )
+from memoket_kite.agent.hosts.catalog import (
+    Agent as Agent,
+)
+from memoket_kite.agent.hosts.registration import INSTALL_HINT
 from memoket_kite.agent.hosts.setup import (
     EditedSkill,
     Runner,
@@ -44,7 +48,7 @@ from memoket_kite.agent.hosts.setup import (
     skill_text,
     stage_copy,
 )
-from memoket_kite.agent.mcp import INSTALL_HINT
+from memoket_kite.agent.sdk import load_sdk
 from memoket_kite.governance.policy import kite_home
 
 MARKETPLACE = "memoket/memoket-kite"
@@ -205,14 +209,14 @@ class _Lines:
         pass
 
 
-def _layout(agent: Agent, text: str) -> tuple[str | tuple[str, ...], Entry]:
+def _layout(agent: HostDefinition, text: str) -> tuple[str | tuple[str, ...], Entry]:
     if agent.layout is None:
         return agent.container, agent.entry
     return agent.layout(configfile.load_jsonc(text) if text.strip() else {})
 
 
 def _connect_file_agent(
-    result: Result, agent: Agent, m: Machine, kite: Path, force: bool, location: list[str]
+    result: Result, agent: HostDefinition, m: Machine, kite: Path, force: bool, location: list[str]
 ) -> None:
     args = agent.args(location)
     for path in agent.files(m):
@@ -393,7 +397,7 @@ def _host_plan(host: str, m: Machine, kite: Path) -> list[str]:
     ]
 
 
-def _file_plan(agent: Agent, m: Machine, kite: Path, location: list[str]) -> list[str]:
+def _file_plan(agent: HostDefinition, m: Machine, kite: Path, location: list[str]) -> list[str]:
     lines = []
     edit = configfile.set_yaml_entry if agent.yaml else configfile.set_json_entry
     for path in agent.files(m):
@@ -457,33 +461,9 @@ def plan(names: Sequence[str], m: Machine, kite: Path) -> tuple[list[str], bool]
 
 
 def _mcp_missing() -> bool:
-    """Whether the MCP SDK every registered server needs fails to import here.
-
-    These are the imports of `create_server`; an older SDK has `mcp.server` without them.
-    """
+    """Reject missing and incompatible SDKs before publishing any registration."""
     try:
-        import anyio  # noqa: F401
-        from mcp import MCPError  # noqa: F401
-        from mcp.server import MCPServer  # noqa: F401
-        from mcp.server.elicitation import render_elicitation_schema  # noqa: F401
-        from mcp.server.mcpserver import Context  # noqa: F401
-        from mcp.server.mcpserver.exceptions import ToolError  # noqa: F401
-        from mcp.server.mcpserver.tools import Tool  # noqa: F401
-        from mcp.shared.exceptions import NoBackChannelError  # noqa: F401
-        from mcp.types import (  # noqa: F401
-            ElicitRequest,
-            ElicitRequestFormParams,
-            ElicitResult,
-            InputRequiredResult,
-            ToolAnnotations,
-        )
-        from pydantic import (  # noqa: F401
-            BaseModel,
-            ConfigDict,
-            Field,
-            ValidationError,
-            create_model,
-        )
+        load_sdk()
     except (ImportError, ValueError, RecursionError):
         return True
     return False

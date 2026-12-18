@@ -136,6 +136,20 @@ def test_the_json_result_carries_the_crossing_and_the_receipt_only_ids_and_count
     assert not any(text in written for text in ("Fictional", "Release", "dentist", KEY[:8]))
 
 
+def test_handoff_check_warns_and_uses_defaults_for_an_invalid_policy(
+    codex, kite_home, transcript, capsys
+):
+    codex.serve(sessions=found(transcript), target=THREAD)
+    kite_home.mkdir(exist_ok=True)
+    (kite_home / "policy.json").write_text("[]", encoding="utf-8")
+    code, out, err = run(
+        "to-codex", "--transcript", str(transcript), "--check", "--json", capsys=capsys
+    )
+    assert code == 0 and json.loads(out) == check_to_codex(transcript, policy=default_policy())
+    assert err == "kite: The handoff policy could not be loaded. Run kite policy check.\n"
+    assert not (kite_home / "handoffs.jsonl").exists()
+
+
 def test_check_counts_what_the_person_typed_without_importing_or_writing_a_receipt(
     codex, kite_home, transcript, capsys
 ):

@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING, Annotated, Sequence, TypeVar
 from memoket_kite import ConfigurationError, Fact, KiteError, Memory, ProviderError, __version__
 from memoket_kite._durable import folds_case, sidecar_folder
 from memoket_kite.agent.attached import attached_name, unattached
-from memoket_kite.agent.hosts.shell import command_line
+from memoket_kite.agent.diagnostics import command_line
 from memoket_kite.agent.memory import POLICY_BROKEN, PolicyFileError
 from memoket_kite.agent.storage import receipt_log
 from memoket_kite.agent.storage.database import is_sqlite

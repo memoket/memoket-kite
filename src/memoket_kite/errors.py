@@ -1,9 +1,7 @@
 """Errors raised by the public KITE Memory API.
 
-One root, `KiteError`, so a caller can catch everything this library
-raises with a single except clause — and so nothing this library raises is
-ever confused with Python's built-in ``MemoryError``, which reports the
-interpreter running out of memory, not a memory *system* misbehaving.
+Catch `KiteError` to handle all KITE library errors. Python's built-in
+``MemoryError`` reports that the interpreter ran out of memory.
 """
 
 from __future__ import annotations

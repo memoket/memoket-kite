@@ -4,12 +4,13 @@
 // fixtures are generated at run time from a seeded generator and split
 // prefixes, so this file holds no string a secret scanner would match.
 
+import { agent } from './fixtures/agent'
 import { fixtureUuid } from './fixtures/ids'
 import type { Raised } from './alert'
 import { expect, test } from 'claude-code/testing'
 
 import type { Call, Ctx, Judgement, MemoryItem } from './model'
-import { judge } from './classify'
+import { judge, sharedMemoryOp } from './classify'
 import { carryTitle } from './carry'
 import { extractItems, ownPart, keyMaterialIn, keyNamesIn,  listedNames, listingPlan, sourceOfTool, workspaceOf } from './items'
 import type { ItemCtx } from './items'
@@ -1113,7 +1114,7 @@ test('a shell grep of several files shows each file its own lines; a key command
 
 
 // ---------------------------------------------------------------------------
-// Shared memory
+// KITE notes
 
 const SHARED = 'mcp__kite_memory__'
 const wholeNote = {
@@ -1140,16 +1141,28 @@ for (const [name, action, ruleId, input] of [
   ['remember', 'write', 'connector.write', { notes: [wholeNote] }],
   ['forget', 'write', 'connector.write', { ids: ['n1'] }],
 ] as const) {
-  test(`${name} is a local shared memory operation`, async () => {
+  test(`${name} is a local KITE note operation`, async () => {
     const call = { tool: SHARED + name, input }
     const judgement = await judge(call, CTX)
     expect(judgement).toMatchObject({ action, ruleId, category: 'connector_other', flags: { isOutbound: false } })
   })
 }
 
+test('only the local server supplies KITE notes, including held and review rows', async () => {
+  for (const [name, operation] of Object.entries(agent.tools)) {
+    expect(sharedMemoryOp(SHARED + name)).toBe(operation)
+    expect(sharedMemoryOp('mcp__codex_apps__kite_memory__' + name)).toBeUndefined()
+  }
+  const items = await itemsOf(SHARED + 'overview', {}, agent.overview)
+  expect(items.map(item => [item.writer, item.title])).toEqual([
+    ['Codex', 'Sprint goals'], ['codex', 'Launch moved up'], ['Claude Code', ''],
+  ])
+})
+
 test('lookalike names and hosted connectors do not read or carry shared memory', async () => {
   const hosted = 'mcp__codex_apps__kite_memory__'
-  for (const tool of [hosted + 'recall', 'mcp__kite__recall', 'mcp__kite_memory_v2__recall', SHARED + 'kite_recall']) {
+  for (const tool of agent.aliases) {
+    expect(sharedMemoryOp(tool)).toBeUndefined()
     const call = { tool, input: { query: 'lantern' } }
     expect((await itemsOf(tool, call.input, { notes: [wholeNote] })).some(item => item.source === 'shared')).toBe(false)
   }

@@ -19,11 +19,13 @@ import pytest
 
 from memoket_kite import StorageError, __version__, _platform
 from memoket_kite.agent import AgentMemory, Caller, NoteInput
+from memoket_kite.agent.diagnostics import policy_refusal
 from memoket_kite.agent.hosts import shell
+from memoket_kite.agent.operations import recovery
 from memoket_kite.agent.storage import database, receipt_log, receipts
 from memoket_kite.agent.storage import store as store_module
 from memoket_kite.agent.storage.files import MemorySidecar
-from memoket_kite.agent.storage.maintenance import archive, backups, recovery
+from memoket_kite.agent.storage.maintenance import archive, backups
 from memoket_kite.agent.storage.maintenance.archive import read_export
 from memoket_kite.agent.storage.maintenance.health import check_memory
 from memoket_kite.agent.storage.maintenance.recovery import (
@@ -556,8 +558,8 @@ def test_an_export_made_under_other_policy_rules_is_imported_only_when_accepted(
 
 def test_the_policy_refusal_prints_an_extract_command_that_runs_as_shown(tmp_path):
     origin = tmp_path / "My Exports" / "kite backup.tar.gz"
-    message = recovery._policy_refusal(
-        origin, "its policy.json sets other read rules", True, tmp_path
+    message = policy_refusal(
+        origin, "its policy.json sets other read rules", True, tmp_path, archive.POLICY_FILE
     )
     command = shell.command_line(["tar", "-xzf", str(origin), "policy.json"])
     assert f"with {command}, check them" in message

@@ -576,9 +576,8 @@ class SourceLine:
 class Evidence:
     """Immutable retrieved item with its supporting sources and metadata.
 
-    A Fact is KITE's structured memory primitive. ``Evidence`` is the research
-    result view used to expose a retrieved Fact—or a line, unit, or instance—
-    without leaking mutable storage records.
+    ``Evidence`` exposes a retrieved Fact, line, unit or instance without
+    exposing mutable storage records.
     """
 
     id: str

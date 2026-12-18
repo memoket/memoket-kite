@@ -31,7 +31,7 @@ from memoket_kite._durable import (
     remove_managed,
     stage,
 )
-from memoket_kite.agent.notes import QueryTimeout
+from memoket_kite.agent.deadline import QueryTimeout
 from memoket_kite.agent.storage.locks import exclusive_lock
 from memoket_kite.agent.storage.publication import Publication
 from memoket_kite.agent.storage.receipts import (
