@@ -20,6 +20,22 @@ from .helpers import receipt_lines, receipt_record
 LINKS = pytest.mark.skipif(sys.platform == "win32", reason="symlinks need extra rights on Windows")
 
 
+def test_equal_times_keep_local_receipts_first_and_damaged_rows_are_counted(kite, open_as):
+    path = open_as().receipts_path
+    durable.private_directory(path.parent)
+    local = receipt_record(1, withheld=3)
+    incoming = [receipt_record(1, withheld=count) for count in (2, 1)]
+    receipt_log.append_record(path, local)
+    receipt_log.merge(path, [receipt_lines(*incoming)])
+    receipt_log.append_record(path, {"op": "recall"})
+    receipt_log.append_record(path, {"at": local["at"]})
+    assert kite("receipts", "--json") == (
+        0,
+        receipt_lines(local, *incoming).decode(),
+        "kite: skipped 2 damaged receipts; kite memory check lists them\n",
+    )
+
+
 def test_merging_the_same_receipts_twice_changes_nothing(tmp_path, monkeypatch):
     path = tmp_path / "receipts.jsonl"
     for minute in (1, 3):

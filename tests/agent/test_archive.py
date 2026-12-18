@@ -36,6 +36,45 @@ from .helpers import (
 pytestmark = pytest.mark.usefixtures("home")
 
 
+def test_export_reads_policy_bytes_before_resolving_rules(
+    home, owner, write_policy, monkeypatch, tmp_path
+):
+    remember_id(owner, "Use the blue banner.")
+    write_policy({})
+    digest, rules = archive.current_policy(home)
+    current = archive.current_policy
+
+    def edit(folder):
+        write_policy({"alerts": {"send": "any" if rules.send_alert != "any" else "high"}})
+        return current(folder)
+
+    monkeypatch.setattr(archive, "current_policy", edit)
+    target = tmp_path / "backup.tar.gz"
+    export_memory(target, owner.path, home)
+    manifest, files = read_export(target)
+    assert files["policy.json"] == b"{}"
+    assert manifest["policy"] == current(home)[0] and manifest["policy"] not in (None, digest)
+    message, can_copy = archive.policy_difference(manifest, files, digest, rules)
+    assert "gives different rules" in message and not can_copy
+
+
+@pytest.mark.parametrize(
+    "number", ["NaN", "Infinity", "-Infinity", pytest.param("9" * 5000, id="long")]
+)
+def test_unusable_policy_numbers_in_a_restore_archive(home, owner, write_policy, number, tmp_path):
+    remember_id(owner, "Use the blue banner.")
+    digest, rules = archive.current_policy(home)
+    data = '{"$schema": ' + number + "}"
+    write_policy(data)
+    target = tmp_path / "backup.tar.gz"
+    with pytest.raises(StorageError, match="The policy file has errors"):
+        export_memory(target, owner.path, home)
+    assert not target.exists()
+    assert archive.policy_difference(
+        {"policy": "0" * 64}, {"policy.json": data.encode()}, digest, rules
+    ) == ("its policy.json has errors here", False)
+
+
 def _rewritten(bundle: Path, out: Path, change) -> Path:
     with tarfile.open(bundle, "r:gz") as tar:
         members = {m.name: tar.extractfile(m).read() for m in tar.getmembers()}

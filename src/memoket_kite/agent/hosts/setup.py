@@ -526,6 +526,46 @@ def _refresh(skill: Path, recorded: Path, kite: str, before: str | None, force: 
         _discard(staged)
 
 
+def setup_folder(home: Path, environ: Mapping[str, str]) -> Path:
+    """Where setup records the executable and leaves the skill ZIP."""
+    if environ.get("KITE_HOME"):
+        return kite_home(environ=environ)
+    return home / ".local" / "share" / "kite"
+
+
+def _register_and_verify(
+    runner: Runner,
+    entry: _Registration | None,
+    scope: str | None,
+    server: tuple[str, ...],
+    register: tuple[str, ...],
+    retry: str,
+    finish: str,
+) -> None:
+    host_name = register[0]
+    recovery = ""
+    removed = set()
+    while entry:
+        if entry.scope in removed:
+            raise entry.conflict(host_name)
+        remove = _change_command(host_name, "remove", entry.scope)
+        _run_host(runner, remove, f"; to try again, run: {retry}")
+        removed.add(entry.scope)
+        recovery = f"; the old {SERVER_NAME} was removed, so to finish, run: {retry}"
+        if entry.scope == scope:
+            break
+        entry = _lookup(runner, host_name, server, recovery)
+
+    _run_host(runner, register, recovery)
+    entry = _lookup(runner, host_name, server, finish)
+    if entry and entry.scope != scope:
+        raise entry.conflict(host_name)
+    if not entry or not entry.matches:
+        raise SetupError(f"{host_name} did not confirm the {SERVER_NAME} command and args{finish}")
+    if entry.failure:
+        raise entry.cannot_start(host_name, server, finish)
+
+
 def setup(
     host_name: str,
     *,
@@ -553,12 +593,6 @@ def setup(
         )
     else:
         legacy = None
-    # The same folder as kite_home, with `home` standing in for the user's home folder.
-    recorded = (
-        kite_home(environ=environ)
-        if environ.get("KITE_HOME")
-        else (home or Path.home()) / ".local" / "share" / "kite"
-    ) / "kite.json"
     if print_only:
         if preview_host is None and _platform.windows():
             preview_host = _process.which(host_name, environ)
@@ -567,6 +601,7 @@ def setup(
         return
 
     # Read before any host command, so a kite.json saved while one runs is not overwritten.
+    recorded = setup_folder(home or Path.home(), environ) / "kite.json"
     recorded_before = _recorded_text(recorded)
     entry = _lookup(runner, host_name, server, "; nothing was changed")
     retry = f"kite setup {host_name} --force"
@@ -588,30 +623,8 @@ def setup(
         raise entry.conflict(host_name)
     staged = _stage_skill(skill, force)
     finish = f"; to finish, run: {retry}"
-    recovery = ""
     try:
-        removed = set()
-        while entry:
-            if entry.scope in removed:
-                raise entry.conflict(host_name)
-            remove = _change_command(host_name, "remove", entry.scope)
-            _run_host(runner, remove, f"; to try again, run: {retry}")
-            removed.add(entry.scope)
-            recovery = f"; the old {SERVER_NAME} was removed, so to finish, run: {retry}"
-            if entry.scope == scope:
-                break
-            entry = _lookup(runner, host_name, server, recovery)
-
-        _run_host(runner, register, recovery)
-        entry = _lookup(runner, host_name, server, finish)
-        if entry and entry.scope != scope:
-            raise entry.conflict(host_name)
-        if not entry or not entry.matches:
-            raise SetupError(
-                f"{host_name} did not confirm the {SERVER_NAME} command and args{finish}"
-            )
-        if entry.failure:
-            raise entry.cannot_start(host_name, server, finish)
+        _register_and_verify(runner, entry, scope, server, register, retry, finish)
         try:
             _put(staged, skill)
         except OSError as error:

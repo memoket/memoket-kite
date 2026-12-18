@@ -21,11 +21,17 @@ from memoket_kite._durable import (
     stage,
     writable_target,
 )
+from memoket_kite.agent.diagnostics import PRIVATE_STORE_UNAVAILABLE
 from memoket_kite.agent.storage import database, receipt_log
 from memoket_kite.agent.storage.erasure.fingerprint import Fingerprint, fingerprint
 from memoket_kite.agent.storage.notes.edit import Edit
 from memoket_kite.agent.storage.notes.records import Tombstone, repeated_field
-from memoket_kite.agent.storage.publication import Publication, recover_locked
+from memoket_kite.agent.storage.publication import (
+    PREVIOUS_CONVERSATION,
+    PRIVATE_DATABASE,
+    Publication,
+    recover_locked,
+)
 from memoket_kite.agent.storage.receipts import Receipt
 from memoket_kite.errors import StorageError
 
@@ -40,7 +46,7 @@ class PrivateSentence:
 
 
 def _store(path: Path) -> Path:
-    return sidecar_folder(writable_target(path.expanduser())) / "private.sqlite3"
+    return sidecar_folder(writable_target(path.expanduser())) / PRIVATE_DATABASE
 
 
 def _exists(path: Path) -> bool:
@@ -71,7 +77,7 @@ def _writable(path: Path) -> Iterator[sqlite3.Connection]:
     with exclusive_lock(target.parent / "lock"):
         recover_locked(writable_target(path.expanduser()))
         remove_staged(target.parent)
-        remove_file(target.parent / "conversation.previous", reject_links=True)
+        remove_file(target.parent / PREVIOUS_CONVERSATION, reject_links=True)
         if not _exists(target):
             _create(target)
         with closing(sqlite3.connect(target.as_uri() + "?mode=rw", uri=True)) as db:
@@ -102,9 +108,7 @@ def transaction(path: Path) -> Iterator[sqlite3.Connection]:
     except (OSError, StorageError, sqlite3.Error, ValueError):
         if prepared:
             raise
-        raise StorageError(
-            "Could not save private entries. KITE did not call the model provider."
-        ) from None
+        raise StorageError(PRIVATE_STORE_UNAVAILABLE) from None
 
 
 def forgotten(db: sqlite3.Connection) -> Callable[[str], bool]:

@@ -24,7 +24,6 @@ from memoket_kite.agent.hosts.catalog import (
     BY_NAME,
     HOST_LABELS,
     NAMES,
-    Entry,
     HostDefinition,
     Machine,
     found_agents,
@@ -45,11 +44,11 @@ from memoket_kite.agent.hosts.setup import (
     publish_copy,
     run_command,
     setup,
+    setup_folder,
     skill_text,
     stage_copy,
 )
 from memoket_kite.agent.sdk import load_sdk
-from memoket_kite.governance.policy import kite_home
 
 MARKETPLACE = "memoket/memoket-kite"
 PLUGIN = "kite@memoket"
@@ -170,7 +169,7 @@ def _connect_host(result: Result, m: Machine, kite: Path, force: bool, runner: R
         return
     # Codex adds a trusted project's servers to what it reports; from home it reports the user's.
     run = partial(runner, cwd=m.home) if host == "codex" else runner
-    out = _Lines()
+    out = io.StringIO()
 
     def through(arguments: Sequence[str]) -> subprocess.CompletedProcess[str]:
         return run([exe, *arguments[1:]])
@@ -186,7 +185,9 @@ def _connect_host(result: Result, m: Machine, kite: Path, force: bool, runner: R
             out=out,
         )
     finally:
-        result.notes += [line for line in out.lines if line.startswith("Warning: ")]
+        result.notes += [
+            line for line in out.getvalue().splitlines() if line.startswith("Warning: ")
+        ]
     result.done.append("memory server")
     install_plugin(run, exe, host)
     result.done.append(f"plugin {PLUGIN}")
@@ -197,22 +198,15 @@ def _connect_host(result: Result, m: Machine, kite: Path, force: bool, runner: R
         )
 
 
-class _Lines:
-    def __init__(self) -> None:
-        self.lines: list[str] = []
-
-    def write(self, text: str) -> int:
-        self.lines += [line for line in text.splitlines() if line]
-        return len(text)
-
-    def flush(self) -> None:
-        pass
-
-
-def _layout(agent: HostDefinition, text: str) -> tuple[str | tuple[str, ...], Entry]:
-    if agent.layout is None:
-        return agent.container, agent.entry
-    return agent.layout(configfile.load_jsonc(text) if text.strip() else {})
+def _file_edit(
+    agent: HostDefinition, text: str, kite: Path, args: list[str], *, force: bool
+) -> tuple[str | tuple[str, ...], dict[str, object], str | configfile.Outcome]:
+    container, entry = agent.container, agent.entry
+    if agent.layout is not None:
+        container, entry = agent.layout(configfile.load_jsonc(text) if text.strip() else {})
+    value = entry(str(kite), args)
+    edit = configfile.set_yaml_entry if agent.yaml else configfile.set_json_entry
+    return container, value, edit(text, container, agent.server, value, force=force)
 
 
 def _connect_file_agent(
@@ -223,9 +217,7 @@ def _connect_file_agent(
         shown = _tilde(path, m)
         try:
             text = configfile.read_text(path)
-            container, entry = _layout(agent, text)
-            edit = configfile.set_yaml_entry if agent.yaml else configfile.set_json_entry
-            new = edit(text, container, agent.server, entry(str(kite), args), force=force)
+            _, _, new = _file_edit(agent, text, kite, args, force=force)
         except (OSError, ValueError, RecursionError) as error:
             result.problem = f"could not read {shown} ({error}); nothing was changed there"
             return
@@ -351,25 +343,13 @@ def _tilde(path: Path, m: Machine) -> str:
         return str(path)
 
 
-def _kite_folder(m: Machine) -> Path:
-    """The folder setup keeps its own files in, with the machine's home standing in for ~."""
-    if m.environ.get("KITE_HOME"):
-        return kite_home(environ=m.environ)
-    return m.home / ".local" / "share" / "kite"
-
-
-def _recorded(m: Machine) -> Path:
-    """Where setup records the kite command."""
-    return _kite_folder(m) / "kite.json"
-
-
 def _skill_zip(m: Machine) -> Path:
     """Where setup leaves the skill for Claude Desktop, which takes it only as an upload."""
-    return _kite_folder(m) / "kite-memory.zip"
+    return setup_folder(m.home, m.environ) / "kite-memory.zip"
 
 
 def _host_plan(host: str, m: Machine, kite: Path) -> list[str]:
-    out = _Lines()
+    out = io.StringIO()
     exe = catalog.host_command(m, host)
     if m.platform == "win32" and exe:
         # PowerShell can choose a different shim when given only the program name.
@@ -386,9 +366,10 @@ def _host_plan(host: str, m: Machine, kite: Path) -> list[str]:
         out=out,
     )
     install = "install" if host == "claude" else "add"
+    recorded = setup_folder(m.home, m.environ) / "kite.json"
     return [
-        *out.lines,
-        f"# then write {json.dumps({'kite': str(kite)})} to {_recorded(m)}",
+        *(line for line in out.getvalue().splitlines() if line),
+        f"# then write {json.dumps({'kite': str(kite)})} to {recorded}",
         # A memoket marketplace from another source would serve another publisher's plugin.
         host_command_line([shown, "plugin", "marketplace", "add", MARKETPLACE])
         + f"  # unless the listed memoket marketplace comes from {MARKETPLACE}",
@@ -399,16 +380,11 @@ def _host_plan(host: str, m: Machine, kite: Path) -> list[str]:
 
 def _file_plan(agent: HostDefinition, m: Machine, kite: Path, location: list[str]) -> list[str]:
     lines = []
-    edit = configfile.set_yaml_entry if agent.yaml else configfile.set_json_entry
     for path in agent.files(m):
         shown = _tilde(path, m)
         try:
             text = configfile.read_text(path)
-            container, entry = _layout(agent, text)
-            value = entry(str(kite), agent.args(location))
-            # Setup refuses a file it cannot edit, and where the entry goes may depend on what
-            # the file holds, so the plan says so instead of guessing.
-            edit(text, container, agent.server, value, force=False)
+            container, value, _ = _file_edit(agent, text, kite, agent.args(location), force=False)
         except (OSError, ValueError, RecursionError) as error:
             raise SetupError(
                 f"could not read {shown} ({error}); fix it, then run kite setup {agent.name}"

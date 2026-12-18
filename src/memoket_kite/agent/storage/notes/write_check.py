@@ -17,6 +17,7 @@ from memoket_kite.agent.storage.notes.records import NAME, SCOPES, Snapshot
 from memoket_kite.agent.storage.notes.rows import (
     CODEBOOK_TEXT,
     ROW_FIELDS,
+    ROW_INDEX,
     decode_notes,
     note_rows,
     read_snapshot,
@@ -42,9 +43,9 @@ def read_edit(db: sqlite3.Connection, root: ET.Element) -> tuple[Snapshot, Write
         return read_snapshot(db, root), WriteCheck(False)
     snapshot = decode_notes(db, root, rows)
     # A shared legacy session takes its project from the first row when rendered.
-    if any(note.superseded_at for note in snapshot.notes) and len({r[14] for r in rows}) != len(
-        rows
-    ):
+    if any(note.superseded_at for note in snapshot.notes) and len(
+        {r[ROW_INDEX["session_id"]] for r in rows}
+    ) != len(rows):
         return snapshot, WriteCheck(False)
     return snapshot, WriteCheck(True, *found)
 
@@ -74,8 +75,14 @@ def _loadable(rows: Sequence[tuple]) -> tuple[frozenset[str], frozenset[str]] | 
             else "\n".join([value for value in column if value is not None])
             for index, column in enumerate(columns)
         )
-        ids, sessions, days = columns[0], columns[14], columns[15]
-        cited = [line for source, line in zip(columns[4], columns[16]) if source is not None]
+        ids = columns[ROW_INDEX["id"]]
+        sessions = columns[ROW_INDEX["session_id"]]
+        days = columns[ROW_INDEX["session_date"]]
+        cited = [
+            line
+            for source, line in zip(columns[ROW_INDEX["source"]], columns[ROW_INDEX["source_id"]])
+            if source is not None
+        ]
         # The loader splits line ids on whitespace.
         shaped = " ".join(cited).split() == cited
     except TypeError:
@@ -86,9 +93,13 @@ def _loadable(rows: Sequence[tuple]) -> tuple[frozenset[str], frozenset[str]] | 
         and all(map(str.strip, ids))
         and "" not in sessions
         and tuple(map(str.strip, sessions)) == sessions
-        and set(columns[5]).issubset(SCOPES)
-        and all(NAME.fullmatch(project) for project in set(columns[6]) if project is not None)
-        and all(map(valid_stamp, set(columns[9])))
+        and set(columns[ROW_INDEX["scope"]]).issubset(SCOPES)
+        and all(
+            NAME.fullmatch(project)
+            for project in set(columns[ROW_INDEX["project"]])
+            if project is not None
+        )
+        and all(map(valid_stamp, set(columns[ROW_INDEX["at"]])))
         and all(map(valid_day, set(days)))
     ):
         return None

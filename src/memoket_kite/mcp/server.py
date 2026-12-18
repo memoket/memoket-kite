@@ -309,6 +309,14 @@ class _MemoryCalls:
         return result.result()
 
 
+def _model_options(model: str | None, answer_model: str | None) -> dict[str, str]:
+    return {
+        key: value
+        for key, value in (("model", model), ("answer_model", answer_model))
+        if value is not None
+    }
+
+
 def create_server(
     memory_path: str | Path,
     *,
@@ -332,11 +340,7 @@ def create_server(
     from mcp.types import ToolAnnotations
     from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 
-    models = {
-        key: value
-        for key, value in (("model", model), ("answer_model", answer_model))
-        if value is not None
-    }
+    models = _model_options(model, answer_model)
     path, memory = _load_memory(memory_path, read_only=read_only, **models)
     calls = _MemoryCalls(path, timeout)
 
@@ -487,11 +491,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     args = parser.parse_args(argv)
     if not 1 <= args.timeout <= _MAX_TIMEOUT:
         parser.error(f"--timeout must be between 1 and {_MAX_TIMEOUT} seconds")
-    models = {
-        key: value
-        for key, value in vars(args).items()
-        if key in ("model", "answer_model") and value is not None
-    }
+    models = _model_options(args.model, args.answer_model)
     try:
         if args.check:
             _check_configuration(args.memory, read_only=args.read_only, **models)

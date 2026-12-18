@@ -8,7 +8,7 @@ import os
 import re
 import xml.etree.ElementTree as ET
 from collections import Counter
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from itertools import chain
 from pathlib import Path
 
@@ -79,14 +79,7 @@ def to_bytes(root: ET.Element) -> bytes:
 
 def validated(data: bytes, label: object) -> ET.Element:
     """Validate memory structure and note limits before indexing."""
-
-    def within_limits(root: ET.Element) -> None:
-        for note in xml_notes(root):
-            problem = note_problem(note)
-            if problem is not None:
-                raise DamagedMemory(f"{label} holds the note {note.id!r} with {problem}")
-
-    return loads(data, label, check=within_limits)
+    return loads(data, label, strict=True)
 
 
 def _load_store(data: bytes, label: object) -> None:
@@ -96,13 +89,13 @@ def _load_store(data: bytes, label: object) -> None:
         raise DamagedMemory(f"{label} fails validation: {printable(error)}") from error
 
 
-def loads(
-    data: bytes, label: object, check: Callable[[ET.Element], object] | None = None
-) -> ET.Element:
+def loads(data: bytes, label: object, *, strict: bool = False) -> ET.Element:
     """Validate a governed memory with the engine loader."""
     root = parse_memory(data, Path(str(label)))
-    if check is not None:
-        check(root)
+    if strict:
+        for note in xml_notes(root):
+            if (problem := note_problem(note)) is not None:
+                raise DamagedMemory(f"{label} holds the note {note.id!r} with {problem}")
     _load_store(data, label)
     return root
 
@@ -110,10 +103,7 @@ def loads(
 def check_tree(root: ET.Element, label: object) -> None:
     """Check the generated tree and load its serialized form with the engine."""
     path = Path(str(label))
-    check_root(root, path)
-    problem = _structure_problem(root)
-    if problem is not None:
-        raise DamagedMemory(f"the shared memory file {path} {problem}")
+    _check_structure(root, path)
     root.set("format", str(FORMAT))
     data = ET.tostring(root, encoding="utf-8", xml_declaration=True)
     problem = encoding_problem(data)
@@ -147,10 +137,7 @@ def parse_memory(data: bytes, path: Path) -> ET.Element:
         raise DamagedMemory(
             f"the memory file {path} is not valid XML: {printable(error)}"
         ) from error
-    check_root(root, path)
-    problem = _structure_problem(root)
-    if problem is not None:
-        raise DamagedMemory(f"the shared memory file {path} {problem}")
+    _check_structure(root, path)
     items = [*root.iter("fact"), *root.iterfind("forgotten/gone")]
     renamed = migrated_ids(item.get("id", "") for item in items)
     if renamed:
@@ -159,6 +146,13 @@ def parse_memory(data: bytes, path: Path) -> ET.Element:
                 if (old := item.get(field)) in renamed:
                     item.set(field, renamed[old])
     return root
+
+
+def _check_structure(root: ET.Element, path: Path) -> None:
+    check_root(root, path)
+    problem = _structure_problem(root)
+    if problem is not None:
+        raise DamagedMemory(f"the shared memory file {path} {problem}")
 
 
 def check_root(root: ET.Element, path: Path) -> None:

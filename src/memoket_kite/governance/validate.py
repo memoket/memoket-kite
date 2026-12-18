@@ -9,7 +9,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from memoket_kite.governance._jstext import SPACE_CHARS
+from memoket_kite.governance._jstext import SPACE_CHARS, utf16_length
 
 if TYPE_CHECKING:
     from memoket_kite.governance.policy import PolicyClass
@@ -101,7 +101,7 @@ class _Checker:
         if isinstance(data, dict) and isinstance(data.get("classes"), dict):
             self.known_classes.update(data["classes"])
         fields = {
-            "$schema": self.string,
+            "$schema": self.text(lambda _: True, "must be a string"),
             "classes": self.classes,
             "rules": self.rule_lists,
             "places": self.members({"trusted": self.hosts}),
@@ -173,12 +173,6 @@ class _Checker:
 
         return check
 
-    def string(self, value: Any, path: str) -> None:
-        if not isinstance(value, str):
-            self.fail(path, "must be a string")
-        elif _SURROGATE.search(value):
-            self.fail(path, "must not hold an unpaired surrogate")
-
     def boolean(self, value: Any, path: str) -> None:
         if not isinstance(value, bool):
             self.fail(path, "must be true or false")
@@ -210,10 +204,7 @@ class _Checker:
         word = self.text(regex.match, message)
 
         def item(value: Any, path: str) -> None:
-            if (
-                isinstance(value, str)
-                and len(value.encode("utf-16-le", "surrogatepass")) > 2 * TERM_LIMIT
-            ):
+            if isinstance(value, str) and utf16_length(value) > TERM_LIMIT:
                 self.fail(path, f"must be at most {TERM_LIMIT} UTF-16 code units")
             else:
                 word(value, path)

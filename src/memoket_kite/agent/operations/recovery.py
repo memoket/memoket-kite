@@ -40,6 +40,7 @@ from memoket_kite.agent.storage.notes.codebook import (
     validated,
     xml_snapshot,
 )
+from memoket_kite.agent.storage.notes.records import Snapshot
 from memoket_kite.agent.storage.store import MemoryFile, open_file
 from memoket_kite.errors import StorageError
 from memoket_kite.governance.policy import current_policy, kite_home
@@ -102,11 +103,11 @@ def repair_memory(
         if data is None and not file.sidecar.versions():
             report["state"] = "empty"
         elif problem is not None:
-            chosen = backups.usable(file, None if drop_fingerprints else [own])
+            chosen = backups.usable(file, own, drop_fingerprints=drop_fingerprints)
             if chosen is None:
                 report |= {"state": "unrepaired", "problem": problem}
                 return report
-            version, restored, _, restored_root = chosen
+            version, restored, restored_root = chosen
             if data is not None:
                 kept = backups.keep_damaged(
                     file, data, clock, ".xml" if file.sidecar.has_legacy() else ".sqlite3"
@@ -165,8 +166,7 @@ def prune_fingerprints(
         raise StorageError("the pruning interval must be a positive number of days")
     file = open_file(memory, home)
     with file.locked():
-        if (pending := file.sidecar.pending_import()) is not None:
-            raise StorageError(file.sidecar.pending_message(pending))
+        file.sidecar.check_pending_import()
         file.sidecar.remove_staged()
         data, root, problem = backups.inspect(file)
         if problem and (data is not None or file.sidecar.versions()):
@@ -194,9 +194,7 @@ def export_memory(
     file = open_file(memory, home)
     out = archive.new_file(target)
     with file.locked():
-        pending = file.sidecar.pending_import()
-        if pending is not None:
-            raise StorageError(file.sidecar.pending_message(pending))
+        file.sidecar.check_pending_import()
         file.migrate()
         try:
             data = file.sidecar.xml_bytes()
@@ -237,9 +235,7 @@ def export_notes(
     file = open_file(memory, home)
     out = archive.new_file(target)
     with file.locked():
-        pending = file.sidecar.pending_import()
-        if pending is not None:
-            raise StorageError(file.sidecar.pending_message(pending))
+        file.sidecar.check_pending_import()
         file.migrate()
         notes = file.snapshot().notes
     lines = [json.dumps(dataclasses.asdict(note), ensure_ascii=False) + "\n" for note in notes]
@@ -247,20 +243,10 @@ def export_notes(
     return {"path": str(out), "notes": len(notes)}
 
 
-def import_memory(
-    source: str | os.PathLike[str],
-    memory: str | os.PathLike[str] | None = None,
-    home: str | os.PathLike[str] | None = None,
-    *,
-    replace: bool = False,
-    accept_policy: bool = False,
-    warn: Callable[[str], object] | None = None,
-    clock: Clock = _utc_now,
-) -> dict[str, object]:
-    """Verify the archive and policy before installing or resuming an import."""
-    origin = Path(source).expanduser().absolute()
-    manifest, files, digest = archive.read_with_digest(origin)
-    data, salt = files[NOTES_FILE], files.get(SALT_FILE)
+def _preflight(
+    origin: Path, manifest: dict, data: bytes, salt: bytes | None
+) -> tuple[ET.Element, Snapshot]:
+    """Verify the restore archive before opening the destination."""
     try:
         root = validated(data, f"{origin}:{NOTES_FILE}")
     except DamagedMemory as error:
@@ -277,6 +263,24 @@ def import_memory(
             f"the salt in the export {origin} does not match its forgotten notes ({problem}). "
             "Run kite memory repair --drop-fingerprints where it was exported, then export again"
         )
+    return root, snapshot
+
+
+def import_memory(
+    source: str | os.PathLike[str],
+    memory: str | os.PathLike[str] | None = None,
+    home: str | os.PathLike[str] | None = None,
+    *,
+    replace: bool = False,
+    accept_policy: bool = False,
+    warn: Callable[[str], object] | None = None,
+    clock: Clock = _utc_now,
+) -> dict[str, object]:
+    """Verify the archive and policy before installing or resuming an import."""
+    origin = Path(source).expanduser().absolute()
+    manifest, files, digest = archive.read_with_digest(origin)
+    data, salt = files[NOTES_FILE], files.get(SALT_FILE)
+    root, snapshot = _preflight(origin, manifest, data, salt)
     file = open_file(memory, home)
     report: dict[str, object] = {
         "path": str(file.path),
@@ -295,7 +299,8 @@ def import_memory(
     with file.locked():
         sql.check_folder(file.path)
         pending = file.sidecar.pending_import()
-        report["resumed"] = pending is not None
+        resumed = pending is not None
+        report["resumed"] = resumed
         logs = [files.get(log.name, b"") for log in receipt_log.archives(file.sidecar.receipts)]
         if "receipts.rotating.jsonl" in files:
             logs.append(files["receipts.rotating.jsonl"])
@@ -370,16 +375,7 @@ def import_memory(
             report["went_back"] = True
         how = file.sidecar.pending_message(pending)
         try:
-            # Record the coverage boundary before readers can see imported notes.
-            since = receipts.logs_coverage(logs)
-            key = "rollback_receipt_at" if back else "receipt_at"
-            retry = report["resumed"] and key in pending
-            if key not in pending:
-                # A resumed undo needs its own stable receipt timestamp.
-                pending[key] = utc_stamp(clock())
-                file.sidecar.begin_import(pending)
-            receipt = _import_receipt(str(pending[key]), since)
-            receipt_log.append_record(file.sidecar.receipts, receipt, once=bool(retry))
+            _record_import(file, logs, pending, back=back, resumed=resumed, clock=clock)
         except StorageError as error:
             raise StorageError(
                 f"nothing was imported, since {error}. {how[0].upper()}{how[1:]}"
@@ -397,6 +393,26 @@ def import_memory(
             raise StorageError(f"the memory was imported, but {unerased}")
         report |= {"receipts": merged.kept, "receipts_skipped": merged.skipped}
     return report
+
+
+def _record_import(
+    file: MemoryFile,
+    logs: list[bytes],
+    pending: dict[str, object],
+    *,
+    back: bool,
+    resumed: bool,
+    clock: Clock,
+) -> None:
+    """Record coverage before publication. A resumed undo has its own stable timestamp."""
+    since = receipts.logs_coverage(logs)
+    key = "rollback_receipt_at" if back else "receipt_at"
+    retry = resumed and key in pending
+    if key not in pending:
+        pending[key] = utc_stamp(clock())
+        file.sidecar.begin_import(pending)
+    receipt = _import_receipt(str(pending[key]), since)
+    receipt_log.append_record(file.sidecar.receipts, receipt, once=retry)
 
 
 def _install_salt(

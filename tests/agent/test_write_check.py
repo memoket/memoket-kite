@@ -80,6 +80,18 @@ KINDS = {
 }
 
 
+def test_write_check_columns_match_the_selected_row():
+    fields = [*COLUMNS, "valid_until", "superseded_by", "sources"]
+    assert note_rows.ROW_FIELDS.split(", ") == fields
+    assert note_rows.ROW_INDEX == {name: i for i, name in enumerate(fields)}
+    assert [fields[i] for i in note_rows.CODEBOOK_TEXT] == [
+        name for name in COLUMNS if name not in OPTIONAL
+    ]
+    assert [fields[i] for i in note_rows.NOTE_TEXT] == [
+        name for name in COLUMNS[:13] if name not in OPTIONAL
+    ]
+
+
 def _text(rng: random.Random) -> str:
     return rng.choice(rng.choice(list(KINDS.values())))
 

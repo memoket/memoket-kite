@@ -484,6 +484,11 @@ class _Matcher:
     others: tuple[str, ...]
     anchors: frozenset[str] | None = None
 
+    def ascii_for(self, words: frozenset[str]) -> re.Pattern[str] | None:
+        if self.anchors is not None and self.anchors.isdisjoint(words):
+            return None
+        return self.ascii
+
 
 @functools.lru_cache(maxsize=256)
 def _matcher(terms: tuple[str, ...], label: bool) -> _Matcher:
@@ -558,10 +563,7 @@ def _hits(
     """
     count = 0
     keys: dict[str, None] = {}
-    ascii = matcher.ascii
-    if ascii is not None and matcher.anchors is not None and not matcher.anchors & words:
-        ascii = None
-    for pattern in (title, ascii):
+    for pattern in (title, matcher.ascii_for(words)):
         if pattern is None:
             continue
         for hit in pattern.finditer(text):
@@ -601,9 +603,7 @@ def _occurrences(text: str, term: str) -> Iterator[Span]:
 
 
 def _spans(text: str, matcher: _Matcher, words: frozenset[str]) -> list[Span]:
-    ascii = matcher.ascii
-    if ascii is not None and matcher.anchors is not None and not matcher.anchors & words:
-        ascii = None
+    ascii = matcher.ascii_for(words)
     found = [hit.span() for hit in ascii.finditer(text)] if ascii else []
     for term in matcher.others:
         found.extend(_occurrences(text, term))
@@ -1012,22 +1012,20 @@ def _note_hits(
 
     builtins = ()
     if values is not None and builtin:
-        wide = (raw[0].translate(_VALUE_CHARS), raw[1])
-        builtins = tuple((pattern, None, wide, values.follows(kind)) for pattern, kind in builtin)
+        wide = raw[0].translate(_VALUE_CHARS)
+        builtins = tuple((pattern, wide, values.follows(kind)) for pattern, kind in builtin)
     scans = (
-        (title, None, raw if policy_class.tier == "never" else own, None),
-        (alone.ascii, alone, raw, standalone),
-        (cued.ascii if labels else None, cued, raw, labels),
+        (title, raw[0] if policy_class.tier == "never" else own[0], None),
+        (alone.ascii_for(raw[1]), raw[0], standalone),
+        (cued.ascii_for(raw[1]) if labels else None, raw[0], labels),
         *builtins,
-        (cued.ascii, cued, own, admits),
+        (cued.ascii_for(own[1]), own[0], admits),
     )
     keys: dict[str, None] = {}
     count = 0
     labeling: set[int] = set()
-    for pattern, matcher, (text, words), counts in scans:
-        if pattern is None or (
-            matcher and matcher.anchors is not None and not matcher.anchors & words
-        ):
+    for pattern, text, counts in scans:
+        if pattern is None:
             continue
         for hit in pattern.finditer(text):
             start = hit.start()

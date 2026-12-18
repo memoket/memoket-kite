@@ -636,6 +636,31 @@ def test_reasoner_answer_normalizes_all_return_shapes(
     assert not hasattr(result, "answer_prompt")
 
 
+def test_answer_preserves_mixed_evidence_order_and_source_citations(monkeypatch):
+    def answer(store, *args, **kwargs):
+        store.instances["race"] = {"mentions": ["s1F1"]}
+        return {
+            "plan": {"queries": [{"select": "facts", "where": {}}]},
+            "pack_rows": [
+                {"id": "s1", "type": "unit"},
+                {"id": "s1L1", "type": "line"},
+                {"type": "count", "n": 1},
+                {"id": "race", "type": "instance"},
+                {"id": "s1F1", "type": "fact"},
+            ],
+            "cited": ["s1L1", "s1F1"],
+        }
+
+    monkeypatch.setattr("memoket_kite.pipeline.answer.answer", answer)
+    result = Reasoner(Codebook.load(DEMO), profile=Profile, model="test:model").answer("Race?")
+    assert [(row.id, row.cited) for row in result.evidence] == [
+        ("s1", False),
+        ("s1L1", True),
+        ("race", True),
+        ("s1F1", True),
+    ]
+
+
 def test_reasoner_requires_profile_and_model():
     class MissingProfile:
         pass

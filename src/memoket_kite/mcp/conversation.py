@@ -13,7 +13,7 @@ from memoket_kite.agent.notes import Caller
 from memoket_kite.agent.storage import private, receipt_log
 from memoket_kite.agent.storage.notes.records import Tombstone, xml_text
 from memoket_kite.agent.storage.private import write_private
-from memoket_kite.agent.storage.publication import Publication
+from memoket_kite.agent.storage.publication import PRIVATE_DATABASE, Publication
 from memoket_kite.agent.storage.receipts import Receipt
 from memoket_kite.core.vocab import Vocab
 from memoket_kite.errors import KiteError, StorageError
@@ -192,7 +192,7 @@ def remember_dialogue(
                 raise StorageError("too many attached notes")
             validate()
             folder = sidecar_folder(path)
-            operation = Publication.new(folder / "private.sqlite3")
+            operation = Publication.new(folder / PRIVATE_DATABASE)
             receipt.run = operation.run
             with operation.protect(path):
                 append_locked(path, folder, session, kept, staged, loaded)
