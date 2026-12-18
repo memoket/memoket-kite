@@ -10,10 +10,11 @@ from pathlib import Path
 
 import pytest
 
-from memoket_kite import ConfigurationError
+from memoket_kite import ConfigurationError, _platform
+from memoket_kite._durable import sidecar_folder
 from memoket_kite.agent.hosts.shell import command_line
 from memoket_kite.mcp import server
-from memoket_kite.storage import is_governed
+from memoket_kite.storage import PENDING_CONVERSATION, is_governed
 
 SEED = Path(__file__).resolve().parents[2] / "examples" / "data" / "mcp_memory.xml"
 
@@ -134,3 +135,49 @@ def test_check_says_the_sdk_was_judged_by_version_while_startup_refuses_one_that
         "Configuration looks valid. The MCP SDK was checked by version only, without importing it."
     )
     assert started.returncode == 2 and 'pip install "memoket-kite[mcp]"' in started.stderr
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX permissions")
+@pytest.mark.parametrize("attachment_lock", [False, True])
+def test_read_only_snapshot_leaves_locks_and_staging_untouched(
+    memory_path, attachment_lock, monkeypatch
+):
+    monkeypatch.setattr(server.metadata, "version", installed("2.3.0"))
+    memory_path.chmod(0o444)
+    folder = sidecar_folder(memory_path)
+    folder.mkdir(mode=0o700)
+    lock = folder / "lock"
+    lock.touch(mode=0o400)
+    if attachment_lock:
+        (folder / "attachment.lock").touch(mode=0o400)
+    staged = folder / "staging-12345678.xml"
+    staged.write_bytes(b"unfinished")
+    locked = []
+    acquire = _platform.lock
+
+    def observe(fd, **kwargs):
+        locked.append(os.fstat(fd).st_ino)
+        acquire(fd, **kwargs)
+
+    monkeypatch.setattr(_platform, "lock", observe)
+    server._check_configuration(memory_path, read_only=True)
+    server._load_memory(memory_path, read_only=True)
+    assert locked.count(lock.stat().st_ino) == 2
+    assert all(path.stat().st_mode & 0o777 == 0o400 for path in folder.glob("*lock"))
+    assert staged.read_bytes() == b"unfinished"
+
+
+@pytest.mark.parametrize("with_lock", [False, True])
+def test_read_only_check_and_load_require_recovery(memory_path, with_lock, monkeypatch):
+    monkeypatch.setattr(server.metadata, "version", installed("2.3.0"))
+    folder = sidecar_folder(memory_path)
+    folder.mkdir(mode=0o700)
+    if with_lock:
+        (folder / "lock").touch()
+    pending = folder / PENDING_CONVERSATION
+    pending.write_bytes(b"interrupted")
+    for operation in (server._check_configuration, server._load_memory):
+        with pytest.raises(ConfigurationError, match="recover"):
+            operation(memory_path, read_only=True)
+    assert pending.read_bytes() == b"interrupted"
+    assert (folder / "lock").exists() == with_lock

@@ -25,6 +25,7 @@ from .helpers import (
     assert_absent_from_files,
     read_receipts,
     secret_refusal,
+    write_book,
 )
 from .helpers import anyio_backend as anyio_backend
 
@@ -52,9 +53,14 @@ def _json(result) -> dict:
 async def test_read_only_servers_offer_access_requests_but_no_writes(open_as, client):
     tools = {tool.name: tool for tool in (await client.list_tools()).tools}
     reads = {"overview", "recall", "query", "history", "request_access"}
-    assert set(tools) == reads | {"remember", "forget"}
+    assert set(tools) == reads | {"remember", "remember_conversation", "forget"}
     assert tools["recall"].annotations.read_only_hint is True
     assert tools["history"].annotations.read_only_hint is True
+    conversation = tools["remember_conversation"]
+    assert conversation.annotations.read_only_hint is False
+    assert conversation.annotations.open_world_hint is True
+    assert conversation.input_schema["required"] == ["messages"]
+    assert set(conversation.input_schema["properties"]) == {"messages", "title", "memory"}
     assert tools["forget"].annotations.destructive_hint is True
     read_only = create_server(open_as(), read_only=True)
     assert read_only.name == SERVER_NAME == "kite_memory"
@@ -342,7 +348,10 @@ async def test_server_queue_counts_against_read_deadline(open_as, monkeypatch):
         assert not (await connection.call_tool("query", args)).is_error
 
 
-async def test_every_tool_refuses_a_damaged_file_and_names_the_repair(client, memory_file):
+async def test_every_tool_refuses_a_damaged_file_and_names_the_repair(
+    client, memory_file, owner, tmp_path, extraction_provider
+):
+    owner.attach(write_book(tmp_path / "team.xml", ""), "team", lambda _: None)
     stored = _json(await client.call_tool("remember", {"notes": [{"text": "Beacon uses 7070."}]}))
     memory_file.write_bytes(b"damaged database")
     calls = {
@@ -351,6 +360,7 @@ async def test_every_tool_refuses_a_damaged_file_and_names_the_repair(client, me
         "query": {"plan": {}},
         "history": {"note_id": stored["stored"][0]["id"]},
         "remember": {"notes": [{"text": "Beacon caches for a minute."}]},
+        "remember_conversation": {"messages": [{"role": "user", "content": "Check Beacon."}]},
         "forget": {"ids": [stored["stored"][0]["id"]]},
         "request_access": {"ids": [stored["stored"][0]["id"]], "reason": "Check the port."},
     }

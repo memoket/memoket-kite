@@ -19,6 +19,7 @@ import socket
 import sys
 import time
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -69,6 +70,14 @@ class _Reached(BaseException):
 #: the guarantees these tests exist to prove would go unchecked in every clean
 #: clone. This corpus has the same shape and three questions.
 FIXTURE_CORPUS = Path(__file__).parent / "fixtures" / "corpus"
+
+
+@pytest.fixture
+def extraction_provider(monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "test-value")
+    provider = Mock(return_value={"facts": [], "proposals": []})
+    monkeypatch.setattr("memoket_kite.pipeline.extract.llm_json", provider)
+    return provider
 
 
 @pytest.fixture

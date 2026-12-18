@@ -49,7 +49,7 @@ from memoket_kite.agent.operations.screening import (
     required_ids,
     screen_batch,
 )
-from memoket_kite.agent.storage import receipt_log, receipts
+from memoket_kite.agent.storage import DamagedMemory, private, receipt_log, receipts
 from memoket_kite.agent.storage.accounts import index as access_index
 from memoket_kite.agent.storage.dates import utc_stamp, valid_day
 from memoket_kite.agent.storage.erasure.fingerprint import Fingerprint
@@ -68,6 +68,8 @@ from memoket_kite.errors import ConfigurationError, KiteError, StorageError
 from memoket_kite.governance import Decision, Policy
 from memoket_kite.governance._jstext import utf16_length
 from memoket_kite.governance.policy import PolicySource, kite_home
+from memoket_kite.memory import Memory
+from memoket_kite.providers.llm import ensure_configured
 
 _classify = classify
 
@@ -106,7 +108,7 @@ class AgentMemory:
         own = same_folder(located.parent, self.home / "memory")
         self._file = MemoryFile(located, own_folder=own, home=self.home)
         self._policies = PolicySource(self.home)
-        self._attached = AttachedSources(self.home, self.receipts_path)
+        self._attached = AttachedSources(self.home, self.receipts_path, memory=self.path)
         self._clock = clock
         # Caches are keyed by the whole note, so a note edited by hand is judged afresh.
         self._recognized: dict[Note, ReadGroups] = {}
@@ -184,6 +186,103 @@ class AgentMemory:
         with self._evict_changed_attachments_on_exit():
             self._attached.remove(name, self._record)
 
+    def private_sentences(self, path: Path) -> list[private.PrivateSentence]:
+        self._require_person()
+        rows = private.read_private(path)
+        self._record(
+            Receipt("private", self.caller.name, self._project_id, private_sentences=len(rows))
+        )
+        return rows
+
+    def forget_private(self, path: Path, sessions: Sequence[str], *, reason: str) -> int:
+        self._require_person()
+        if reason not in FORGET_REASONS:
+            raise NoteError("invalid forget reason")
+        receipt = Receipt("forget", self.caller.name, self._project_id)
+        at = self._now()
+        with self._file.edit() as edit:
+            private.forget_private(path, sessions, edit, receipt, at, reason)
+        return receipt.private_sentences
+
+    def remember_conversation(
+        self, messages: Sequence[dict[str, str]], *, title: str | None, memory: str | None
+    ) -> dict[str, object]:
+        """Append one screened session to a codebook chosen from this project."""
+        from memoket_kite.mcp.conversation import remember_dialogue
+
+        ensure_configured()
+        op = "remember_conversation"
+        try:
+            policy = self._policy()
+            if self.project is None:
+                raise NoteError("conversation writes require a project")
+            row = self._attached.target(self.project, memory)
+            path = Path(row["path"])
+            with (
+                self._evict_changed_attachments_on_exit(),
+                self._file.edit(policy=policy) as edit,
+                self._attached.writing(row) as (notes, available),
+            ):
+
+                def validate() -> None:
+                    self._attached.validate_target(row)
+                    if policy != self._policy():
+                        raise NoteError("the memory rules changed during extraction")
+
+                validate()
+                hidden = set()
+                for note, decision, classes in self._attachment_decisions(
+                    notes, policy, self.caller, self._recognition_cache(policy)
+                ):
+                    if (
+                        decision.action != "share"
+                        or policy.tier_of(classes, "same-project") == "ask"
+                    ):
+                        hidden.update(note.topics)
+                        hidden.update(note.entity_labels)
+                receipt = Receipt(op, self.caller.name, self.project.id, attached=row["name"])
+                return remember_dialogue(
+                    Memory.load(path),
+                    path,
+                    messages,
+                    title=title,
+                    receipt=receipt,
+                    log=self.receipts_path,
+                    record=self._record,
+                    attachment=row,
+                    hidden=hidden,
+                    validate=validate,
+                    available=available,
+                    policy=policy,
+                    tombstones=edit.snapshot.tombstones,
+                    salt=edit.salt,
+                )
+        except Exception as error:
+            self.record_refusal(op)
+            if isinstance(error, (NoteError, PolicyFileError, DamagedMemory)):
+                raise
+            raise KiteError("Could not remember the screened dialogue.") from None
+
+    def _attachment_decisions(
+        self,
+        notes: tuple[AttachedNote, ...],
+        policy: Policy,
+        caller: Caller,
+        recognized: dict[Note, ReadGroups],
+        crossing: bool = False,
+    ):
+        """Evaluate attachment visibility without grants or session approvals."""
+        return Reader(
+            caller,
+            self.project,
+            False,
+            self._clock,
+            lambda _: (),
+            recognized,
+            policy,
+            Receipt("attach", caller.name, self._project_id, crossing=crossing),
+        ).decisions(notes)
+
     def _attachment_preview(self, name: str, notes: tuple[AttachedNote, ...]) -> dict:
         """Count holds before grants and identify grants that can release them."""
         assert self.project is not None
@@ -191,19 +290,7 @@ class AgentMemory:
         live = grants.list_grants(self._file, self._clock(), strict=True)
         recognized: dict[Note, ReadGroups] = {}
 
-        def decisions(caller: Caller, crossing: bool = False):
-            return Reader(
-                caller,
-                self.project,
-                False,
-                self._clock,
-                lambda _: (),
-                recognized,
-                policy,
-                Receipt("attach", caller.name, self._project_id, crossing=crossing),
-            ).decisions(notes)
-
-        rows = decisions(PERSON)
+        rows = self._attachment_decisions(notes, policy, PERSON, recognized)
         held = Counter(
             label
             for _, decision, labels in rows
@@ -215,7 +302,9 @@ class AgentMemory:
             if grant.project in self.project.ids and any(
                 d.asked and d.decided_by and d.decided_by.issubset(grant.classes)
                 for crossing in (False, True)
-                for _, d, _ in decisions(Caller.agent(grant.agent), crossing)
+                for _, d, _ in self._attachment_decisions(
+                    notes, policy, Caller.agent(grant.agent), recognized, crossing
+                )
             ):
                 covered.append(grant)
         return {
@@ -753,6 +842,13 @@ class AgentMemory:
             raise PolicyFileError(POLICY_BROKEN)
         return policy
 
+    def _recognition_cache(self, policy: Policy) -> dict[Note, ReadGroups]:
+        if policy is not self._recognized_by:
+            self._recognized.clear()
+            self._partial.clear()
+            self._recognized_by = policy
+        return self._recognized
+
     def _reader(
         self,
         policy: Policy,
@@ -760,17 +856,13 @@ class AgentMemory:
         once: SessionScopes | None = None,
         deadline: Deadline = NO_DEADLINE,
     ) -> Reader:
-        if policy is not self._recognized_by:
-            self._recognized.clear()
-            self._partial.clear()
-            self._recognized_by = policy
         return Reader(
             caller=self.caller,
             project=self.project,
             interactive=self.interactive,
             clock=self._clock,
             load_grants=lambda at: grants.list_grants(self._file, at),
-            recognized=self._recognized,
+            recognized=self._recognition_cache(policy),
             partial=self._partial,
             policy=policy,
             receipt=receipt,

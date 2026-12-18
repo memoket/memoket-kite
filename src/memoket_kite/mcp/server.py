@@ -10,7 +10,8 @@ import re
 import xml.etree.ElementTree as ET
 from collections.abc import Callable
 from concurrent.futures import Future
-from contextlib import suppress
+from contextlib import nullcontext, suppress
+from datetime import datetime, timezone
 from importlib import metadata
 from importlib.util import find_spec
 from pathlib import Path
@@ -18,16 +19,20 @@ from threading import Lock, Thread
 from typing import TYPE_CHECKING, Annotated, Sequence, TypeVar
 
 from memoket_kite import ConfigurationError, Fact, KiteError, Memory, ProviderError, __version__
-from memoket_kite._durable import folds_case
-from memoket_kite.agent.attached import attached_name
+from memoket_kite._durable import folds_case, sidecar_folder
+from memoket_kite.agent.attached import attached_name, unattached
 from memoket_kite.agent.hosts.shell import command_line
+from memoket_kite.agent.memory import POLICY_BROKEN, PolicyFileError
+from memoket_kite.agent.storage import receipt_log
 from memoket_kite.agent.storage.database import is_sqlite
+from memoket_kite.agent.storage.dates import utc_stamp
 from memoket_kite.agent.storage.files import locate, memory_location
-from memoket_kite.agent.storage.private import rollback_private, write_private
-from memoket_kite.governance.policy import kite_home
-from memoket_kite.mcp.screening import DialogueScreen
+from memoket_kite.agent.storage.receipts import Receipt
+from memoket_kite.agent.storage.store import open_file
+from memoket_kite.governance.policy import kite_home, load_policy
+from memoket_kite.mcp.conversation import remember_dialogue
 from memoket_kite.providers.llm import ensure_configured
-from memoket_kite.storage import GovernedMemoryError, is_governed
+from memoket_kite.storage import GovernedMemoryError, book_lock, is_governed
 
 if TYPE_CHECKING:
     from mcp.server import MCPServer
@@ -141,7 +146,9 @@ def _load_memory(
 ) -> tuple[Path, Memory]:
     try:
         path = _validate_memory_path(memory_path, read_only=read_only)
-        return path, Memory.load(path, **models)
+        lock = read_only or os.path.lexists(sidecar_folder(path) / "lock")
+        with book_lock(path, read_only=read_only) if lock else nullcontext():
+            return path, Memory.load(path, **models)
     except ConfigurationError:
         raise
     except GovernedMemoryError as exc:
@@ -191,8 +198,10 @@ def _check_configuration(
     print(f"Mode: {'read-only' if read_only else 'read-write'}")
     errors = []
     try:
-        _check_xml(memory_path, _validate_memory_path(memory_path, read_only=read_only))
-    except ConfigurationError as exc:
+        path = _validate_memory_path(memory_path, read_only=read_only)
+        with book_lock(path, read_only=True):
+            _check_xml(memory_path, path)
+    except (KiteError, OSError) as exc:
         print("Memory status: unusable")
         errors.append(str(exc))
     else:
@@ -308,7 +317,7 @@ def create_server(
     read_only: bool = False,
     timeout: float = _DEFAULT_TIMEOUT,
 ) -> "MCPServer":
-    """Load one artifact once and register the selected public Memory operations."""
+    """Load one artifact and register the selected public Memory operations."""
     if type(timeout) not in (float, int) or not 0 < timeout <= _MAX_TIMEOUT:
         raise ConfigurationError(f"timeout must be positive and at most {_MAX_TIMEOUT} seconds")
     try:
@@ -359,30 +368,38 @@ def create_server(
         """
 
         def write() -> dict[str, object]:
-            dialogue = [message.model_dump() for message in messages]
-            fields = [value for message in dialogue for value in message.values()]
-            if title is not None:
-                fields.append(title)
-            screen = DialogueScreen(session_id, fields)
-            for position, message in enumerate(dialogue, 1):
-                line_id = f"{screen.session_id}L{position}"
-                for key, value in message.items():
-                    message[key] = screen.field(value, line_id)
-            safe_title = screen.field(title, "title") if title is not None else None
-            batch = write_private(path, screen.private)
-            try:
-                memory.remember(dialogue, session_id=screen.session_id, date=date, title=safe_title)
-            except BaseException as exc:
-                if batch:
-                    rollback_private(path, batch)
-                if isinstance(exc, Exception) and (batch or screen.values or screen.removed):
-                    raise ToolError("Could not remember the screened dialogue.") from None
-                raise
-            return {
-                "status": "remembered",
-                "session_id": screen.session_id,
-                "screened": {"values": screen.values, "private_sentences": len(screen.private)},
-            }
+            nonlocal memory
+            sidecar = open_file().sidecar
+            home = kite_home()
+
+            def record(receipt: Receipt) -> None:
+                receipt_log.append(sidecar.receipts, receipt, utc_stamp(datetime.now(timezone.utc)))
+
+            def validate() -> None:
+                _check_attachment(path, diagnostic=False)
+                current, errors = load_policy()
+                if errors or policy != current:
+                    raise PolicyFileError("The policy changed during extraction.")
+
+            with unattached(path, home), book_lock(path):
+                policy, errors = load_policy()
+                if errors:
+                    raise PolicyFileError(POLICY_BROKEN)
+                sidecar.prepare()
+                memory = Memory.load(path, **models)
+                return remember_dialogue(
+                    memory,
+                    path,
+                    [message.model_dump() for message in messages],
+                    session_id=session_id,
+                    date=date,
+                    title=title,
+                    receipt=Receipt("remember_conversation", "kite-mcp", None),
+                    record=record,
+                    validate=validate,
+                    policy=policy,
+                    log=sidecar.receipts,
+                )
 
         return await calls.write(write)
 

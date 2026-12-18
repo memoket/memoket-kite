@@ -3,8 +3,9 @@
 Coding agents on one computer can share notes across sessions through KITE.
 An agent can save a project decision in Claude Code and recall it later in
 Codex, Cursor or any other connected agent. KITE screens the note before
-storing it and applies your policy each time someone reads it. Storage and
-search run locally without a model or network connection.
+storing it and applies your policy each time someone reads it. Agents use
+`kite mcp` for both notes and conversations. Note writes and searches run
+locally. Only conversation extraction needs a model provider.
 
 ## Quick start
 
@@ -133,8 +134,8 @@ registers, except Claude Code, which setup registers as `claude-code`.
 Run `claude mcp get kite_memory` or `codex mcp get kite_memory`, then open
 `/mcp` in that host. Other agents list MCP servers in their settings or with
 their own `mcp list` command. Look for `kite_memory` (`kite-memory` in Gemini
-CLI) with `overview`, `recall`, `query`, `history`, `request_access`, `remember` and
-`forget`. The host may prefix names, as in `mcp__kite_memory__recall`.
+CLI) with `overview`, `recall`, `query`, `history`, `request_access`, `remember`,
+`remember_conversation` and `forget`. The host may prefix names, as in `mcp__kite_memory__recall`.
 Add `--read-only` to the server command to offer only `overview`, `recall`, `query`,
 `history` and `request_access`. This limits approvals to the current session.
 
@@ -204,14 +205,14 @@ keeping `everywhere` preferences, add this read rule to `$KITE_HOME/policy.json`
 | `history` | One `note_id` and optional `all_projects`. | Visible revisions of the note, with each decision before its successor. |
 | `request_access` | 1 to 100 `ids` and a nonblank `reason` up to 300 characters. | Approved notes or `"granted": false`. |
 | `remember` | `notes`, a batch of 1 to 20. | Per-note results, similar earlier notes and the ids of any superseded or removed notes. |
+| `remember_conversation` | A nonempty `messages` array. Each message has a nonblank `role` and `content` and an optional `time`, all strings. Optional `title` and `memory` strings. | A session id and counts of masked values and private sentences. |
 | `forget` | 1 to 100 `ids`, optional `chain` (default false) and `reason` (`wrong`, `outdated`, `private`, or the default `unspecified`). | `forgot`, `not_found` and `guidance`. Source withdrawals add `withdrawn`. Dotted ids add a `read_only` list and instructions for the person to detach the memory. |
 
 ### Attach existing memory
 
-Attach an existing KITE memory to a project to let agents read its notes
-under the same policy as agent notes. The KITE engine builds this memory,
-an XML codebook, from text such as chats or meeting transcripts. Its notes
-are read-only because the engine wrote them.
+Attach a KITE XML codebook to let project agents read its facts and append
+conversations through `kite mcp`. Each fact appears as a read-only note.
+Agents cannot change or forget existing facts through the server.
 
 From the project folder, run `kite memory attach PATH`. Use `--name NAME`
 to choose a name and `--project DIR` to choose a different project.
@@ -261,34 +262,77 @@ notes from attached memory in a rule, match both `"origin": "user"` and
 `"trust": "external"`. A rule that holds quotes by `"speaker": "other"`
 also applies to these notes.
 
+### Write a conversation
+
+Use `remember_conversation` to append a chat or transcript. With one
+attachment, omit `memory` to use it. With several, pass a name from
+`overview`. Only attachments in the bound project are eligible.
+
+```json
+{
+  "memory": "team",
+  "title": "Release planning",
+  "messages": [
+    {"role": "Alex", "content": "Ship on Thursday.", "time": "09:30"},
+    {"role": "Sam", "content": "I'll update the checklist."}
+  ]
+}
+```
+
+Set `OPENAI_API_KEY` in the server environment for extraction. Set
+`OPENAI_BASE_URL` for another OpenAI-compatible provider. Without a key
+the call stops before opening memory. Other tools work without a key.
+
+KITE checks each complete message locally with the context cues and
+policy used for notes. It replaces speaker names with session aliases and
+keeps titles private. Standard role labels such as `user` can stay. In a
+titled transcript, KITE keeps speaker names with the private metadata.
+It masks recognized values such as passwords, drops refused content
+and replaces each held sentence with `[held]`. A prefix such as `[KITE: held]`
+distinguishes generated markers from literal text. This screening
+reduces what reaches the model provider, but can miss sensitive text.
+The provider receives the screened dialogue and vocabulary for extraction.
+The same write rules check each extracted fact before KITE appends
+the session. KITE drops refused facts, including those in the `never` tier.
+It stores `ask` facts and checks access on each read.
+
 ### Private sentences outside the codebook
 
-When you build a codebook with [`kite-mcp`](mcp.md#privacy-before-extraction),
-`kite_remember` screens the dialogue before extraction. This heuristic
-reduces what reaches the model provider, but can miss sensitive text.
-KITE replaces recognized values with placeholders such as `[card number]`
-or `[secret]` and discards `never` content. Sentences at the `ask` tier
-under your policy become placeholders such as `[held: health]`. If the
-dialogue contains a placeholder of its own, KITE marks generated ones
-with a prefix such as `[KITE: held: health]`.
+KITE keeps the original sentences with recognized values masked, their
+classes and their session and line ids in `<file>.kite/private.sqlite3`.
+Only the person can list them with `kite memory private PATH` at an
+interactive terminal. Both input and output must be terminals. An empty
+or missing store prints `no private sentences`. MCP reads and grants never
+return these sentences. Like keychain values, they stay out of exports.
 
-KITE keeps the held sentences, with recognized values removed, in the
-owner-only file `<file>.kite/private.sqlite3`. Run `kite memory private PATH`
-with the XML path to list them by session and line. This command is for
-people only and requires terminal input and output. It prints
-`no private sentences` when the store is missing or empty. No MCP tool
-or attached memory view reads these sentences, even with a class grant.
+To erase the held sentences from a session, use the session id from the
+listing and the same XML path.
 
-KITE saves the private rows before calling the provider. If extraction
-or the XML write fails, KITE removes only that call's rows. An interruption
-during the write or a cleanup failure can leave rows in the local store.
+```bash
+kite forget --private PATH SESSION_ID
+```
 
-The separate `kite-mcp` server refuses attached files. It checks both the
+This leaves the screened conversation and facts in the XML file. KITE keeps
+salted fingerprints in the notes database and beside the codebook. The
+codebook check applies even when a writer selects a different notes database
+or uses the evaluation server after detachment.
+Conversation writes, private reads and private deletions leave receipts with
+counts, without the private text or its classes. For a custom notes database,
+pass `--memory FILE` to both private commands. Unless you select another
+database, these commands use the one recorded at attachment time.
+
+The codebook lock covers screening, extraction, private storage, append
+and receipt publication. A pending operation and a rollback copy in the
+codebook's sidecar folder let KITE restore the previous generation after
+an interruption. The database commit determines whether the new data and
+receipt are visible. If append or reload fails, KITE restores the previous
+XML and removes only that call's rows.
+
+The evaluation server `kite-mcp` refuses attached files. It checks both the
 registry and `<file>.kite/attached`. An `attachment-<id>` marker protects the
 file while a change is pending. A separate `attachment.lock` in the same folder
-serializes marker changes and checks across homes. On Windows, the agent
-reader also takes the codebook writer's lock while copying the bytes and
-closes the file before releasing the lock. Use the same `KITE_HOME` for both servers.
+serializes marker changes and checks across homes. The agent reader takes the
+codebook writer's lock while copying the bytes. Use the same `KITE_HOME` for both servers.
 
 In your own Python code, `Memory.remember` sends the dialogue to the model
 provider as given, without screening. The library reads the underlying
@@ -614,8 +658,8 @@ read another agent's note from another project: summary (kite.read.sensitive)
 `kite policy explain` shows how the rules apply when the agent reads its own
 note or another agent's note. It ignores grants. Both `kite policy explain -`
 and `kite remember -` accept standard input.
-An unreadable or invalid policy stops `recall`, `query`, `history`, `request_access` and
-`remember`. Run `kite policy check`, fix the file and retry. The server checks
+An unreadable or invalid policy stops `recall`, `query`, `history`, `request_access`,
+`remember` and `remember_conversation`. Run `kite policy check`, fix the file and retry. The server checks
 the policy on every operation.
 Overview still reports the error count and forget still works. Rule order,
 recognition and overrides are described in the [policy specification](../governance/README.md).
@@ -894,7 +938,8 @@ TIME                  AGENT        CALL                   PROJECT       RESULT
 Receipts record ids, actions, rules and counts, including requests that
 release no text. A `remember` receipt lists the ids it superseded or merged.
 A `forget` receipt distinguishes source withdrawals from full erasures.
-Attach and detach receipts identify the memory by name in `attached`.
+Attach, detach and successful conversation write receipts identify the
+memory by name in `attached`.
 Each individual disclosure under `kite.read.granted` identifies the grant.
 Receipts for count and vocabulary queries list rule totals without grant ids.
 Grant and revocation receipts include the agent, classes, project id,
@@ -933,7 +978,7 @@ starting with `~/`. The memory commands and `kite mcp` accept `--home DIR`,
 | --- | --- |
 | `policy.json` | Optional policy changes. |
 | `rules.json` | Optional plugin word lists and recognition settings. |
-| `attached.json` | Attachment names, paths, projects and keys for note ids. |
+| `attached.json` | Attachment names, paths, projects, notes database paths and keys for note ids. |
 | `attached.json.lock` | Readers and writers need write access to the KITE home to lock an existing registry or pending change. |
 | `attached.pending.json` | Local operation id, attachment details and receipt log path needed to finish an interrupted change. |
 | `grants.json.lock` and `secrets.json.lock` | Locks for updates to local grants and keychain entries. |
@@ -1380,9 +1425,13 @@ for each listed name. Detaching removes the `<file>.kite/attached` marker
 and leaves the original codebook intact. Once the list is empty, remove
 `attached.json` and `attached.json.lock` if present.
 
-Detaching also leaves the codebook's private sentences in place. To erase
-them, stop `kite-mcp` and remove `<file>.kite/private.sqlite3` and any
-SQLite journal files for it. Repeat for each codebook you want to clear.
+Detaching leaves private sentences in place. Use `kite memory private PATH`
+and `kite forget --private PATH SESSION_ID` to erase individual sessions.
+For a full erase, stop all servers using the codebook and remove
+`<file>.kite/private.sqlite3` and its `-journal`, `-wal` and `-shm` files if
+present. Remove `conversation.pending` and `conversation.previous` in that
+folder along with any interrupted staging files. Remove the XML file
+separately to discard the screened text and facts. Repeat for each codebook you want to clear.
 
 Remove the database, its `-wal` and `-shm` files if present, any legacy XML or JSON
 files and migration backups, and the matching `.kite` folder with its

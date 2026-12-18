@@ -14,7 +14,7 @@ from memoket_kite.mcp.screening import DialogueScreen
 def test_screen_preserves_public_clauses_and_spacing(stop):
     text = f"Ship today{stop}\tMy doctor called{stop}  OK"
     screen = DialogueScreen("team", [text])
-    assert screen.field(text, "teamL1") == f"Ship today{stop}\t[held: health]{stop}  OK"
+    assert screen.field(text, "teamL1") == f"Ship today{stop}\t[held]{stop}  OK"
     assert screen.private[0].original == f"My doctor called{stop}".strip()
 
 
@@ -40,7 +40,7 @@ def test_screen_handles_overlaps_and_multiline_values_before_splitting():
     )
     screen = DialogueScreen("team", [text])
     assert screen.field(text, "teamL1") == (
-        "token=[secret]. [held: health].\n"
+        "token=[secret]. [held].\n"
         "-----BEGIN PRIVATE KEY-----\n[private key]\n-----END PRIVATE KEY-----\n"
         "[seed phrase]"
     )
@@ -57,9 +57,7 @@ def test_screen_uses_talk_classes_and_never_takes_priority(kite_home):
     (kite_home / "policy.json").write_text(json.dumps({"classes": classes}), encoding="utf-8")
     text = "I want to resign. Launch violetsun; My doctor knows bluebird. Carry on."
     screen = DialogueScreen("team", [text])
-    assert screen.field(text, "teamL1") == (
-        "[held: personal]. [held: launch]; [removed]. Carry on."
-    )
+    assert screen.field(text, "teamL1") == ("[held]. [held]; [removed]. Carry on.")
     assert [row.original for row in screen.private] == ["I want to resign.", "Launch violetsun;"]
 
 
@@ -67,7 +65,7 @@ def test_screen_checks_past_word_limits_and_scales_linearly(assert_linear):
     def read(text):
         return DialogueScreen("team", [text]).field(text, "teamL1")
 
-    assert read("x" * 40_000 + " My doctor called.") == "[held: health]."
+    assert read("x" * 40_000 + " My doctor called.") == "[held]."
     prefix = "Clear. " * 500
     assert read(prefix + generated_key("github", "tail")) == prefix + "[secret]"
     for line in ("Hi; Use 4539 1488 0343 6467. ", "x" * 250, "!" * 250):
@@ -78,7 +76,7 @@ def test_screen_keeps_clause_boundaries_when_a_value_spans_a_stop():
     text = "Ship.021000021;password=BlueCanary123.My sister visits GreenCanary."
     screen = DialogueScreen("team", [text])
     visible = screen.field(text, "teamL1")
-    assert "[routing number]" in visible and "[held: family]" in visible
+    assert "[routing number]" in visible and "[held]" in visible
     assert "GreenCanary" not in visible and "BlueCanary" not in visible
     assert "BlueCanary" not in screen.private[0].original
 
@@ -92,7 +90,7 @@ def test_screen_masks_a_credential_repeated_without_its_label():
     screen = DialogueScreen("team", fields)
     assert [screen.field(text, "teamL1") for text in fields] == [
         "Use [password].",
-        "[held: health].",
+        "[held].",
         "The password is [password].",
     ]
     assert screen.values == 3
@@ -118,10 +116,18 @@ def test_screen_copies_linear_text_for_overlapping_seed_phrases(separator):
     assert text.copied < 10 * len(text)
 
 
+def test_screen_recognizes_known_values_in_normalized_codes():
+    text = "My password is BlueCanary58."
+    screen = DialogueScreen("team", [text])
+    assert screen.contains_value("launch_bluecanary58_brief")
+    assert screen.contains_value("launch_Blue\nCanary58_brief")
+    assert not screen.contains_value("bluebird")
+
+
 def test_screen_masks_quoted_copies_of_a_credential():
     text = 'My password is BlueCanary123. Use "BlueCanary123". My doctor uses (BlueCanary123).'
     screen = DialogueScreen("team", [text])
     visible = screen.field(text, "teamL1")
-    assert visible == 'My password is [password]. Use "[password]". [held: health].'
+    assert visible == 'My password is [password]. Use "[password]". [held].'
     assert screen.private[0].original == "My doctor uses ([password])."
     assert screen.values == 3

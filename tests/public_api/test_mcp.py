@@ -8,7 +8,7 @@ import subprocess
 import sys
 from contextlib import contextmanager
 from pathlib import Path
-from threading import Barrier, Event, current_thread
+from threading import Event, current_thread
 from unittest.mock import Mock
 
 import pytest
@@ -75,8 +75,9 @@ def fact():
 
 @pytest.fixture
 def configured(monkeypatch, memory_path, fact, request):
-    memory = Mock(spec=Memory, governed=False)
-    memory.remember.return_value = [fact]
+    book = Memory.load(memory_path)._book
+    memory = Mock(spec=Memory, governed=False, _book=book)
+    memory._extract_session.return_value = (book._vocab, book._vocab, [])
     memory.recall.return_value = [fact]
     memory.answer_with_evidence.return_value = Answer(
         question=QUESTION,
@@ -278,7 +279,7 @@ async def test_read_only_tools_and_unknown_write_tool(configured, memory_path):
         "unknown_tool", "kite_remember"
     )
     assert "Unknown tool: kite_remember" in rejected.content[0].text
-    memory.remember.assert_not_called()
+    memory._extract_session.assert_not_called()
 
 
 async def test_remember_passes_public_text_unchanged_and_returns_counts(configured):
@@ -297,13 +298,16 @@ async def test_remember_passes_public_text_unchanged_and_returns_counts(configur
     async with Client(server, raise_exceptions=True) as client:
         result = await client.call_tool("kite_remember", arguments)
     assert not result.is_error
-    memory.remember.assert_called_once_with(
-        arguments["messages"], session_id="move-2", date="2026-10-20", title="A move"
-    )
+    memory._extract_session.assert_called_once()
+    session = memory._extract_session.call_args.args[0]
+    assert (session["id"], session["date"], session["title"]) == ("move-2", "2026-10-20", "[held]")
+    assert session["utterances"] == [
+        ("move-2L1", "user", "", arguments["messages"][0]["content"].strip())
+    ]
     data = result.structured_content
     assert data["status"] == "remembered"
     assert data["session_id"] == "move-2"
-    assert data["screened"] == {"values": 0, "private_sentences": 0}
+    assert data["screened"] == {"values": 0, "private_sentences": 1}
     assert "facts" not in data
     assert json.loads(result.content[0].text) == data
 
@@ -426,15 +430,7 @@ async def test_invalid_remember_arguments_never_reach_memory(configured, argumen
         result = await client.call_tool("kite_remember", arguments)
     assert result.is_error
     assert result.content[0].text
-    memory.remember.assert_not_called()
-
-
-@pytest.fixture
-def extraction_provider(monkeypatch):
-    monkeypatch.setenv("OPENAI_API_KEY", "test-value")
-    provider = Mock(return_value={"facts": [], "proposals": []})
-    monkeypatch.setattr("memoket_kite.pipeline.extract.llm_json", provider)
-    return provider
+    memory._extract_session.assert_not_called()
 
 
 async def test_remember_screens_before_extraction_and_persistence(
@@ -463,16 +459,16 @@ async def test_remember_screens_before_extraction_and_persistence(
     prompt = extraction_provider.call_args.args[0]
     xml = memory_path.read_text(encoding="utf-8")
     for line, text in [
-        ("blueL1|Alice||", "Rotate [secret]. [held: health]. Ship today."),
-        ("blueL2|Bob||", "Use [card number]; [held: family]! All set."),
+        ("blueL1|speaker_1||", "Rotate [secret]. [held]. Ship today."),
+        ("blueL2|speaker_2||", "Use [card number]; [held]! All set."),
     ]:
         assert line + text in prompt
         assert text in xml
     for canary in (secret, card, "CanaryFern", "CanaryLily"):
         assert canary not in prompt + xml + result.model_dump_json() + caplog.text
     assert read_private(memory_path) == [
-        PrivateSentence("blue", "blueL1", ("health",), health, "[held: health]"),
-        PrivateSentence("blue", "blueL2", ("family",), family, "[held: family]"),
+        PrivateSentence("blue", "blueL1", ("health",), health, "[held]"),
+        PrivateSentence("blue", "blueL2", ("family",), family, "[held]"),
     ]
     for path in sidecar_folder(memory_path).iterdir():
         if path.is_file():
@@ -496,7 +492,7 @@ async def test_remember_screens_metadata_and_secrets_inside_held_text(
     assert session.startswith("session-")
     assert result.structured_content["screened"] == {"values": 4, "private_sentences": 2}
     prompt = extraction_provider.call_args.args[0]
-    assert f"{session}L1|[secret]||[held: family, health]." in prompt
+    assert f"{session}L1|speaker_1||[held]." in prompt
     visible = prompt + memory_path.read_text(encoding="utf-8") + result.model_dump_json()
     assert key.lower() not in visible.lower() and "PeachCanary" not in visible
     assert read_private(memory_path) == [
@@ -505,16 +501,20 @@ async def test_remember_screens_metadata_and_secrets_inside_held_text(
             f"{session}L1",
             ("family", "health"),
             "My son's doctor sent [secret].",
-            "[held: family, health]",
+            "[held]",
         ),
         PrivateSentence(
-            session, "title", ("health",), "My dentist knows PeachCanary.", "[held: health]"
+            session,
+            "title",
+            ("health",),
+            "Rotate [secret]. My dentist knows PeachCanary.",
+            "[held]",
         ),
     ]
     assert key.encode() not in (sidecar_folder(memory_path) / "private.sqlite3").read_bytes()
 
 
-@pytest.mark.parametrize("failure", ["provider", "codebook", "duplicate", "date"])
+@pytest.mark.parametrize("failure", ["provider", "codebook", "reload", "duplicate", "date"])
 async def test_failed_remember_discards_only_its_private_rows(
     memory_path, extraction_provider, monkeypatch, failure
 ):
@@ -533,6 +533,8 @@ async def test_failed_remember_discards_only_its_private_rows(
             monkeypatch.setattr(
                 "memoket_kite.storage.replace_durably", Mock(side_effect=OSError("disk full"))
             )
+        elif failure == "reload":
+            monkeypatch.setattr(Memory, "_reload", Mock(side_effect=OSError("unavailable")))
         elif failure == "date":
             args["date"] = "2026-02-31"
         for _ in range(3):
@@ -540,19 +542,14 @@ async def test_failed_remember_discards_only_its_private_rows(
             assert retry.is_error
             assert memory_path.read_bytes() == before
             assert read_private(memory_path) == kept
-    assert extraction_provider.call_count == (4 if failure in {"provider", "codebook"} else 1)
+    assert extraction_provider.call_count == (
+        4 if failure in {"provider", "codebook", "reload"} else 1
+    )
 
 
 async def test_concurrent_remember_preserves_the_winning_batch(memory_path, extraction_provider):
     first = {"session_id": "race", "messages": [{"role": "Alice", "content": "My son called."}]}
     second = {**first, "messages": [{"role": "Bob", "content": "My dentist called."}]}
-    barrier = Barrier(2, timeout=5)
-
-    def extract(*args, **kwargs):
-        barrier.wait()
-        return extraction_provider.return_value
-
-    extraction_provider.side_effect = extract
     async with (
         Client(create_server(memory_path), raise_exceptions=True) as a,
         Client(create_server(memory_path), raise_exceptions=True) as b,
@@ -590,7 +587,7 @@ async def test_remember_distinguishes_literal_markers_in_recalled_sources(
     from memoket_kite.pipeline import answer as reader
     from memoket_kite.pipeline import compile_plan as compiler
 
-    literal = "Use [held: health], [secret] and [KITE: secret] in Berlin."
+    literal = "Use [held], [secret] and [KITE: secret] in Berlin."
     key = generated_key("github", "collision")
     text = f"{literal} Rotate {key}. My doctor knows CanaryIris."
     args = {"session_id": "visit", "messages": [{"role": "Alice", "content": text}]}
@@ -620,7 +617,7 @@ async def test_remember_distinguishes_literal_markers_in_recalled_sources(
         visible += response.model_dump_json()
     assert key not in visible and "CanaryIris" not in visible
     (row,) = read_private(memory_path)
-    assert row.placeholder == "[KITE 2: held: health]"
+    assert row.placeholder == "[KITE 2: held]"
     assert source == f"{literal} Rotate [KITE 2: secret]. {row.placeholder}."
 
 
@@ -682,7 +679,7 @@ async def test_remember_masks_each_secret_and_value_kind(memory_path, extraction
         memory_path, extraction_provider, messages, [v for _, v, _ in values]
     )
     for line, (prefix, _, kind) in enumerate(values, 1):
-        assert f"sampleL{line}|Alice||{prefix}[{kind}]" in prompt
+        assert f"sampleL{line}|speaker_1||{prefix}[{kind}]" in prompt
     assert not read_private(memory_path)
 
 
@@ -704,9 +701,11 @@ async def test_remember_holds_each_ask_class_and_screens_metadata(memory_path, e
         memory_path, extraction_provider, messages, ["Canary"], title="My doctor ElmCanary"
     )
     for line, (classes, _) in enumerate(held, 1):
-        assert f"sampleL{line}|Alice||[held: {classes}]" in prompt
-    assert "|[held: family]||Ship today." in prompt
+        assert read_private(memory_path)[line].classes == tuple(classes.split(", "))
+        assert f"sampleL{line}|speaker_1||[held]" in prompt
+    assert "|speaker_2||Ship today." in prompt
     assert [row.original for row in read_private(memory_path)] == [
+        "Alice",
         *(text for _, text in held),
         "My sister AshCanary",
         "My doctor ElmCanary",
@@ -750,7 +749,7 @@ async def test_remember_holds_long_and_repeated_clauses(memory_path, extraction_
     repeated = "My sister visits RedCanary."
     messages = [{"role": "Alice", "content": f"{long} {repeated} {repeated} Ship today."}]
     prompt = await _screened_prompt(memory_path, extraction_provider, messages, ["Canary"])
-    assert "[held: health]. [held: family]. [held: family]. Ship today." in prompt
+    assert "[held]. [held]. [held]. Ship today." in prompt
     assert [row.original for row in read_private(memory_path)] == [long, repeated, repeated]
 
 
@@ -777,13 +776,14 @@ async def test_remember_reloads_personal_policy_before_each_write(
     args = {"messages": [{"role": "Alice", "content": text}]}
     async with Client(create_server(memory_path), raise_exceptions=True) as client:
         first = await client.call_tool("kite_remember", args)
-        assert not first.is_error and "CanaryReed" not in str(extraction_provider.call_args)
+        assert first.is_error and "policy" in first.content[0].text
+        extraction_provider.assert_not_called()
         path.write_text('{"classes":{"health":{"tier":"open"}}}', encoding="utf-8")
         shared = await client.call_tool("kite_remember", args)
     assert not shared.is_error
     assert text in extraction_provider.call_args.args[0]
     assert shared.structured_content["screened"] == {"values": 0, "private_sentences": 0}
-    assert len(read_private(memory_path)) == 1
+    assert not read_private(memory_path)
 
 
 async def test_invalid_remember_arguments_do_not_echo_input(configured, caplog):
@@ -794,7 +794,7 @@ async def test_invalid_remember_arguments_do_not_echo_input(configured, caplog):
         )
     assert result.is_error
     assert "CanaryRose" not in result.model_dump_json() + caplog.text
-    memory.remember.assert_not_called()
+    memory._extract_session.assert_not_called()
 
 
 @pytest.mark.parametrize("tool,field", [("kite_recall", "query"), ("kite_answer", "question")])
@@ -825,7 +825,7 @@ async def test_invalid_limits(configured, tool, field, limit):
 @pytest.mark.parametrize(
     "tool,method,arguments",
     [
-        ("kite_remember", "remember", {"messages": [{"role": "user", "content": "hello"}]}),
+        ("kite_remember", "_extract_session", {"messages": [{"role": "user", "content": "hello"}]}),
         ("kite_recall", "recall", {"query": QUESTION}),
         ("kite_answer", "answer_with_evidence", {"question": QUESTION}),
     ],
@@ -884,11 +884,11 @@ async def test_timed_out_worker_rejects_reads_and_queues_writes_until_it_finishe
             write = asyncio.create_task(client.call_tool("kite_remember", args))
             done, _ = await asyncio.wait([write], timeout=0.3)
             assert not done
-            memory.remember.assert_not_called()
+            memory._extract_session.assert_not_called()
         await asyncio.to_thread(worker.join, 2)
         assert not worker.is_alive()
         assert not (await write).is_error
-        memory.remember.assert_called_once()
+        memory._extract_session.assert_called_once()
         assert "recall and answer" in stopped.content[0].text
         assert "writes wait" in stopped.content[0].text
         recovered = await client.call_tool(tool, {field: QUESTION})
@@ -912,7 +912,7 @@ async def test_recall_starts_and_times_out_even_when_worker_pool_is_full(configu
 
 
 @pytest.mark.parametrize("configured", [{"timeout": 0.2}], indirect=True)
-@pytest.mark.parametrize("blocked", ["recall", "remember"])
+@pytest.mark.parametrize("blocked", ["recall", "_extract_session"])
 async def test_queued_writes_leave_reads_responsive(configured, blocked, monkeypatch):
     server, memory = configured
     pool = anyio.to_thread.current_default_thread_limiter()
@@ -930,12 +930,12 @@ async def test_queued_writes_leave_reads_responsive(configured, blocked, monkeyp
             await asyncio.wait_for(started, timeout=2)
             retry = asyncio.create_task(client.call_tool("kite_answer", {"question": QUESTION}))
             done, _ = await asyncio.wait([retry], timeout=1)
-            assert memory.remember.call_count == int(blocked == "remember")
+            assert memory._extract_session.call_count == int(blocked == "_extract_session")
         assert all(not result.is_error for result in await asyncio.gather(*writes))
         result = await retry
         expected = "still running" if blocked == "recall" else "stopped waiting"
         assert done and result.is_error and expected in result.content[0].text
-        assert memory.remember.call_count == len(writes)
+        assert memory._extract_session.call_count == len(writes)
         if blocked == "recall":
             memory.answer_with_evidence.assert_not_called()
             assert not (await client.call_tool("kite_recall", {"query": QUESTION})).is_error

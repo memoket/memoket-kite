@@ -1117,13 +1117,13 @@ def recognize(text: str, policy: Policy, mode: Mode = "content", talk: bool = Fa
     return found
 
 
-def conversation_words(text: str, policy: Policy) -> Recognition:
-    """Match all handoff terms without truncation or context checks."""
-    return _words(text, policy, "note", True, whole=True)
+def conversation_words(text: str, policy: Policy, *, handoff: bool = False) -> Recognition:
+    """Check a complete sentence with note cues, or collect all terms for a handoff."""
+    return _words(text, policy, "note", True, whole=True, handoff=handoff)
 
 
 def _words(
-    text: str, policy: Policy, mode: Mode, talk: bool, *, whole: bool = False
+    text: str, policy: Policy, mode: Mode, talk: bool, *, whole: bool = False, handoff: bool = False
 ) -> Recognition:
     """Match policy words without running secret detection."""
     caps = {"label": LABEL_CAP, "content": CONTENT_CAP, "note": NOTE_FIELD_LIMIT}
@@ -1138,7 +1138,7 @@ def _words(
     if label:
         view = view.replace("_", " ")
     needs_more = mode == "content" and len(view) > SHORT_CONTENT
-    if mode == "note" and not whole:
+    if mode == "note" and not handoff:
         return _note_words(view, policy, talk, plain)
 
     matched: dict[str, tuple[str, ...]] = {}

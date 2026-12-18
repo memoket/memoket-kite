@@ -5,12 +5,16 @@ from __future__ import annotations
 import copy
 import os
 import xml.etree.ElementTree as ET
+from collections.abc import Iterator
+from contextlib import contextmanager, nullcontext
 from dataclasses import replace
 from pathlib import Path
 from typing import Iterable
 
+from memoket_kite import _platform
 from memoket_kite._durable import (
     FolderNotFlushed,
+    check_managed_folder,
     exclusive_lock,
     managed_directory,
     remove_staged,
@@ -32,6 +36,7 @@ from memoket_kite.errors import StorageError
 from memoket_kite.pipeline.extract import append_session_to_xml
 
 PathInput = str | os.PathLike[str]
+PENDING_CONVERSATION = "conversation.pending"
 
 
 class GovernedMemoryError(StorageError):
@@ -232,6 +237,49 @@ def _sidecar_modes(mode: int) -> tuple[int, int]:
     return folder, lock
 
 
+@contextmanager
+def book_lock(path: Path, *, read_only: bool = False) -> Iterator[Path]:
+    """Serialize readers and writers of a conversation and its sidecar."""
+    path = writable_target(path)
+    if is_governed(path):
+        raise governed_write_error(path)
+    sidecar = sidecar_folder(path)
+    mode, group, owner = _access(path)
+    folder_mode, lock_mode = _sidecar_modes(mode)
+    trusted = _Writers(mode, group, {owner, _access(path.parent)[2]})
+    lock = sidecar / "lock"
+    if read_only:
+        if _platform.file_status(sidecar) is not None:
+            check_managed_folder(sidecar)
+    else:
+        managed_directory(sidecar, folder_mode, repair=False, group=group, owners=trusted)
+    unlocked = read_only and _platform.file_status(lock) is None
+    with (
+        nullcontext()
+        if unlocked
+        else exclusive_lock(
+            lock,
+            lock_mode,
+            repair=False,
+            group=group,
+            owners=trusted,
+            reentrant=True,
+            read_only=read_only,
+        )
+    ):
+        if _platform.file_status(sidecar / PENDING_CONVERSATION) is not None:
+            if read_only:
+                raise StorageError("A pending conversation requires recovery with write access.")
+            from memoket_kite.agent.storage.publication import recover_locked
+
+            recover_locked(path)
+        if not read_only:
+            remove_staged(sidecar)
+        yield path
+        if unlocked and _platform.file_status(lock) is not None:
+            raise StorageError("A writer opened the memory during loading. Try again.")
+
+
 def append_session(
     path: Path,
     session: dict,
@@ -277,17 +325,9 @@ def append_session(
     """
     path = Path(path)
     try:
-        path = writable_target(path)
-        if is_governed(path):
-            raise governed_write_error(path)
-        sidecar = sidecar_folder(path)
-        mode, group, owner = _access(path)
-        folder_mode, lock_mode = _sidecar_modes(mode)
-        trusted = _Writers(mode, group, {owner, _access(path.parent)[2]})
-        managed_directory(sidecar, folder_mode, repair=False, group=group, owners=trusted)
-        with exclusive_lock(sidecar / "lock", lock_mode, repair=False, group=group, owners=trusted):
-            remove_staged(sidecar)
-            _append_locked(path, sidecar, session, facts, vocabulary, loaded)
+        with book_lock(path) as path:
+            sidecar = sidecar_folder(path)
+            append_locked(path, sidecar, session, facts, vocabulary, loaded)
     except StorageError:
         raise
     except FolderNotFlushed as exc:
@@ -299,7 +339,7 @@ def append_session(
         raise StorageError(f"could not update memory file: {exc}") from exc
 
 
-def _append_locked(
+def append_locked(
     path: Path,
     sidecar: Path,
     session: dict,

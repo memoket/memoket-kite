@@ -19,7 +19,7 @@ from memoket_kite.agent.notes import (
 from memoket_kite.agent.operations import recall
 from memoket_kite.agent.operations.screening import FieldClasses, ScreenedNote, screen_batch
 from memoket_kite.agent.storage.accounts import index as access_index
-from memoket_kite.agent.storage.erasure.fingerprint import Fingerprint, canonical, note_fingerprints
+from memoket_kite.agent.storage.erasure.fingerprint import Fingerprint, canonical
 from memoket_kite.agent.storage.notes.edit import Edit
 from memoket_kite.agent.storage.notes.records import (
     Draft,
@@ -28,6 +28,7 @@ from memoket_kite.agent.storage.notes.records import (
     Writer,
     expired,
     is_attached_id,
+    repeated_field,
 )
 from memoket_kite.agent.storage.notes.revisions import linked_notes
 from memoket_kite.agent.storage.receipts import Receipt
@@ -493,13 +494,7 @@ def remove(
 def decide_write(
     caller: Caller, project_id: str | None, note: ScreenedNote, edit: Edit, policy: Policy
 ) -> tuple[Decision, str | None]:
-    repeated = None
-    if edit.snapshot.tombstones:
-        prints = note_fingerprints(note.text, note.source, edit.salt)
-        for tombstone in edit.snapshot.tombstones:
-            repeated = tombstone.repeated_in(prints)
-            if repeated:
-                break
+    repeated = repeated_field(note.text, note.source, edit.snapshot.tombstones, edit.salt)
     facts = _draft_facts(caller, project_id, note, forgotten=repeated is not None)
     return policy.decide_write(facts, Request(caller.name)), repeated
 

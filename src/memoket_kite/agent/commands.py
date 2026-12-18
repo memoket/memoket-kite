@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import getpass
 import json
+import os
 import sys
 import warnings
 from collections import Counter
@@ -20,6 +21,7 @@ from memoket_kite._terminal import (
 )
 from memoket_kite.agent import PERSON, AgentMemory, NoteInput, open_memory
 from memoket_kite.agent.access import grants, keychain, secret_names
+from memoket_kite.agent.attached import attachment_memory
 from memoket_kite.agent.hosts.project import find_project
 from memoket_kite.agent.hosts.shell import command_line
 from memoket_kite.agent.notes import (
@@ -41,7 +43,6 @@ from memoket_kite.agent.storage.maintenance.recovery import (
     repair_memory,
 )
 from memoket_kite.agent.storage.notes.codebook import printable
-from memoket_kite.agent.storage.private import read_private
 from memoket_kite.agent.storage.store import MemoryFile, open_file
 from memoket_kite.errors import ConfigurationError
 from memoket_kite.governance.policy import kite_home
@@ -131,6 +132,12 @@ def configure_memory(commands: argparse._SubParsersAction, files: argparse.Argum
     forget.add_argument("ids", nargs="+", metavar="ID")
     forget.add_argument("--reason", choices=FORGET_REASONS, default="unspecified")
     forget.add_argument("--chain", action="store_true", help="forget each note's entire history")
+    forget.add_argument(
+        "--private",
+        type=Path,
+        metavar="PATH",
+        help="forget private sentences by session id for this codebook",
+    )
     forget.set_defaults(run=_forget)
 
     overview = commands.add_parser(
@@ -281,9 +288,11 @@ def configure_memory(commands: argparse._SubParsersAction, files: argparse.Argum
     detach.set_defaults(run=_memory_detach)
     attached = upkeep.add_parser("attached", parents=[files], help="list attached memory")
     attached.set_defaults(run=_memory_attached)
-    private = upkeep.add_parser("private", help="show sentences held locally for a codebook")
+    private = upkeep.add_parser(
+        "private", parents=[location], help="show sentences held locally for a codebook"
+    )
     private.add_argument("path", type=Path, metavar="PATH")
-    private.set_defaults(run=_memory_private, home=None, memory=None)
+    private.set_defaults(run=_memory_private)
     due = upkeep.add_parser(
         "review", parents=[location], help="list old todos, near-duplicates and unused notes"
     )
@@ -309,13 +318,17 @@ def _limit(value: str) -> int:
     return number
 
 
-def _memory(args: argparse.Namespace) -> AgentMemory:
+def _memory(args: argparse.Namespace, *, private: Path | None = None) -> AgentMemory:
+    memory = args.memory
+    interactive = _interactive()
+    if interactive and private is not None and memory is None and not os.environ.get("KITE_MEMORY"):
+        memory = attachment_memory(private, kite_home(args.home).absolute())
     return open_memory(
         PERSON,
-        memory=args.memory,
+        memory=memory,
         home=args.home,
         project=getattr(args, "project", None),
-        interactive=_interactive(),
+        interactive=interactive,
     )
 
 
@@ -373,8 +386,7 @@ def _memory_attached(args: argparse.Namespace) -> int:
 
 
 def _memory_private(args: argparse.Namespace) -> int:
-    _memory(args)._require_person()
-    sentences = read_private(args.path)
+    sentences = _memory(args, private=args.path).private_sentences(args.path)
     if not sentences:
         print("no private sentences")
         return 0
@@ -552,6 +564,14 @@ def _overview(args: argparse.Namespace) -> int:
 
 
 def _forget(args: argparse.Namespace) -> int:
+    if args.private:
+        if args.chain:
+            raise ConfigurationError("--chain applies only to notes")
+        count = _memory(args, private=args.private).forget_private(
+            args.private, args.ids, reason=args.reason
+        )
+        print(f"forgot {count} private sentence{'s' if count != 1 else ''}")
+        return 0 if count else 1
     result = _memory(args).forget(args.ids, reason=args.reason, chain=args.chain)
     for note_id in result["forgot"]:
         print(f"forgot {note_id}")
@@ -868,6 +888,8 @@ def _receipt_row(record: dict) -> tuple[str, str, str, str, str]:
     for key in ("withheld", "refused", "expired", "stopped"):
         if record.get(key):
             done.append(f"{record[key]} {key}")
+    if count := record.get("private_sentences"):
+        done.append(f"{count} private sentence{'s' if count != 1 else ''}")
     if record.get("op") == "prune":
         done.extend(f"{record.get(key, 0)} {key}" for key in ("pruned", "deferred"))
     for key in ("forgot", "moved", "superseded", "merged", "withdrawn", "extended"):

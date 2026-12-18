@@ -101,7 +101,9 @@ class Crossing:
         """Count one message or turn: its distinct secrets, and once each class its words touch."""
         for part in parts:
             self._secrets.update(part.secrets)
-        found = conversation_words("\n".join(part.text for part in parts), self.policy)
+        found = conversation_words(
+            "\n".join(part.text for part in parts), self.policy, handoff=True
+        )
         self._classes.update(found.matched.keys())
         for name, terms in found.matched.items():
             self._terms.update(dict.fromkeys((name, term) for term in terms))

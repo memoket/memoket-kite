@@ -241,6 +241,14 @@ class Edit:
                 attributes[f"{prefix}prints"] = " ".join(sorted(made.prints))
         _tombstone(self._db, attributes)
 
+    def forget_sentence(
+        self, text: str, *, by: str, at: str, reason: str, run: str | None = None
+    ) -> None:
+        self._record_forget(
+            "private-" + (run or secrets.token_hex(16)), text, None, by=by, at=at, reason=reason
+        )
+        self.changed = True
+
     def _forget_source(self, note: Note, source: Source, *, by: str, at: str, reason: str) -> None:
         key = contribution_id(note.id, source)
         self._record_forget(key, None, source.source, by=by, at=at, reason=reason)

@@ -318,10 +318,11 @@ def test_label_phrases_with_spaces_and_hyphens_take_linear_time(assert_linear):
     )
 
 
-def test_a_conversation_counts_every_word_without_note_cues():
-    found = conversation_words("Decided to keep the invoice service on Postgres.", POLICY)
-    assert found.matched == {"money": ("invoice",)}
-    assert classes("Decided to keep the invoice service on Postgres.", "note") == set()
+def test_conversation_and_note_recognition_apply_the_same_context():
+    service = "Decided to keep the invoice service on Postgres."
+    assert conversation_words(service, POLICY, handoff=True).matched == {"money": ("invoice",)}
+    for text in (service, "The medical records importer is ready.", "My medical records arrived."):
+        assert conversation_words(text, POLICY).classes == classes(text, "note")
 
 
 def test_overrides_can_remove_context_terms_and_define_custom_ones():
