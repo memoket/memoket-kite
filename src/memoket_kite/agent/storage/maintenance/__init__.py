@@ -1,1 +1,1 @@
-"""Memory checks, repair, snapshots and portable archives."""
+"""Snapshot and restore archive primitives for the health and recovery operations."""

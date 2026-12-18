@@ -1,1 +1,1 @@
-"""Screen, write and retrieve governed notes."""
+"""Governed note operations, health checks and recovery workflows."""

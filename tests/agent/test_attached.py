@@ -215,8 +215,8 @@ def test_review_excludes_attached_notes_and_full_overview_prefers_stored_notes(
 def test_detach_evicts_cached_note_fields(owner, book, open_as, external):
     attach(owner, book)
     key = owner.recall("morning")["notes"][0]["id"]
-    assert any(note.id == key for note in owner._recognized)
-    assert any(bag[0] == key for bag in owner._bags)
+    assert any(note.id == key for note in owner._cache.recognized)
+    assert any(bag[0] == key for bag in owner._cache._bags)
     if external:
         other_owner = open_as(caller=PERSON)
         other_owner.interactive = True
@@ -225,8 +225,8 @@ def test_detach_evicts_cached_note_fields(owner, book, open_as, external):
     else:
         owner.detach("team-call")
     assert not owner.review()["notes"]
-    assert not any(note.id == key for note in owner._recognized)
-    assert not any(bag[0] == key for bag in owner._bags)
+    assert not any(note.id == key for note in owner._cache.recognized)
+    assert not any(bag[0] == key for bag in owner._cache._bags)
     assert not owner.recall("morning")["notes"]
 
 
@@ -239,11 +239,11 @@ def test_source_change_invalidates_consent_and_caches(owner, book, open_as, tmp_
     replacement.replace(book)
     assert reader.answer_access(request, "always") == {"granted": False, "not_requestable": [key]}
     assert not reader.recall("morning")["notes"]
-    assert not any(n.text.startswith("Prefer") for n in reader._recognized)
+    assert not any(n.text.startswith("Prefer") for n in reader._cache.recognized)
     assert reader.history(key)["notes"][0]["held"] == "ask"
     owner.detach("team-call")
     assert not reader.history(key)["notes"]
-    assert not reader._recognized
+    assert not reader._cache.recognized
     assert not (book.parent / (book.name + ".kite") / "attached").exists()
     actions = [row for row in read_receipts(reader) if "attached" in row]
     assert [row["op"] for row in actions] == ["attach", "detach"]

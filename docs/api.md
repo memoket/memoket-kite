@@ -199,7 +199,7 @@ notes, and `primary_id`, without read screening or receipts.
   `memoket_kite.agent.repair_memory(memory=None, home=None, *,
   drop_fingerprints=False)` runs `kite memory repair` and returns what it restored and
   tidied. See [Snapshots and repair](agent-memory.md#snapshots-and-repair).
-  The CLI uses `memoket_kite.agent.storage.maintenance.recovery` for
+  The CLI uses `memoket_kite.agent.operations.recovery` for
   [fingerprint pruning](agent-memory.md#prune-fingerprints) with
   `prune_fingerprints(memory=None, home=None, *, every_days=None)`.
   The same module handles exports and imports with

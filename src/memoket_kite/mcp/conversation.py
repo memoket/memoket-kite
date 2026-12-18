@@ -7,13 +7,8 @@ from copy import copy
 from pathlib import Path
 
 from memoket_kite._durable import sidecar_folder
-from memoket_kite.agent.attached import (
-    MAX_ATTACHED_BYTES,
-    attached_id,
-    entity_labels,
-    fact_classes,
-    topic_branch,
-)
+from memoket_kite.agent.attached import MAX_ATTACHED_BYTES
+from memoket_kite.agent.attached_rows import attached_id, entity_labels, fact_classes, topic_branch
 from memoket_kite.agent.notes import Caller
 from memoket_kite.agent.storage import private, receipt_log
 from memoket_kite.agent.storage.notes.records import Tombstone, xml_text

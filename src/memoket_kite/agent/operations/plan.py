@@ -34,7 +34,7 @@ from memoket_kite.governance._jstext import utf16_length
 from memoket_kite.research import InvalidQueryError, TimeRange
 
 if TYPE_CHECKING:
-    from memoket_kite.agent.attached import AttachedMetadata
+    from memoket_kite.agent.attached_rows import AttachedMetadata
 
 Select = Literal["notes", "count", "topics", "entities", "who", "units", "classes"]
 Sort = Literal["relevance", "oldest", "newest"]

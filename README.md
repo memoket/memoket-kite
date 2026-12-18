@@ -462,7 +462,8 @@ can use `kite mcp --agent NAME`.
 
 KITE uses MCP for the shared memory tools and an Agent Skill to explain when to use
 them. It applies the [rules above](#memory-governance) and keeps a [receipt](#receipts)
-for completed memory calls.
+for completed memory calls. Follow [one write and one read](https://github.com/memoket/memoket-kite/blob/main/docs/architecture.md)
+through the service. The standalone XML server `kite-mcp` is for engine evaluation.
 
 <a id="switch-agents"></a>
 

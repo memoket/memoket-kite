@@ -10,11 +10,8 @@ from pathlib import Path
 
 from memoket_kite import _process
 from memoket_kite._durable import same_folder
-from memoket_kite.agent.hosts.setup import (
-    SetupError,
-)
-from memoket_kite.agent.mcp import SERVER_NAME
-from memoket_kite.handoff.server import APP_CODEX
+from memoket_kite.agent.hosts.registration import APP_CODEX, SERVER_NAME
+from memoket_kite.agent.hosts.setup import SetupError
 
 CODEX_BUNDLE = APP_CODEX.relative_to("/Applications")
 
@@ -76,6 +73,8 @@ def _stdio(kite: str, args: list[str]) -> dict[str, object]:
 
 @dataclass(frozen=True)
 class Agent:
+    """Host definition for setup through a configuration file."""
+
     name: str
     label: str
     found: Callable[[Machine], bool]
@@ -241,8 +240,10 @@ def _kiro_files(m: Machine) -> list[Path]:
     return files
 
 
-AGENTS: tuple[Agent, ...] = (
-    Agent(
+HostDefinition = Agent
+
+AGENTS: tuple[HostDefinition, ...] = (
+    HostDefinition(
         "cursor",
         "Cursor",
         lambda m: (
@@ -253,7 +254,7 @@ AGENTS: tuple[Agent, ...] = (
         lambda m: [m.home / ".cursor" / "mcp.json"],
         _cursor_entry,
     ),
-    Agent(
+    HostDefinition(
         "copilot",
         "GitHub Copilot",
         _copilot_found,
@@ -261,7 +262,7 @@ AGENTS: tuple[Agent, ...] = (
         _copilot_entry,
         skills=lambda m: _copilot_home(m) / "skills",
     ),
-    Agent(
+    HostDefinition(
         "opencode",
         "OpenCode",
         lambda m: (
@@ -276,7 +277,7 @@ AGENTS: tuple[Agent, ...] = (
         container="mcp",
         layout=_opencode_layout,
     ),
-    Agent(
+    HostDefinition(
         "gemini",
         "Gemini CLI",
         lambda m: m.runs("gemini") or m.has(_gemini_home(m) / ".gemini" / "settings.json"),
@@ -284,7 +285,7 @@ AGENTS: tuple[Agent, ...] = (
         server="kite-memory",
         skills=_gemini_skills,
     ),
-    Agent(
+    HostDefinition(
         "antigravity",
         "Antigravity",
         lambda m: (
@@ -295,14 +296,14 @@ AGENTS: tuple[Agent, ...] = (
         lambda m: [m.home / ".gemini" / "config" / "mcp_config.json"],
         skills=lambda m: m.home / ".gemini" / "config" / "skills",
     ),
-    Agent(
+    HostDefinition(
         "zed",
         "Zed",
         lambda m: m.has_app("Zed.app", "Zed Preview.app") or m.has(_zed(m)) or m.runs("zed"),
         lambda m: [_zed(m) / "settings.json"],
         container="context_servers",
     ),
-    Agent(
+    HostDefinition(
         "kiro",
         "Kiro",
         lambda m: (
@@ -313,7 +314,7 @@ AGENTS: tuple[Agent, ...] = (
         _kiro_files,
         skills=lambda m: m.home / ".kiro" / "skills",
     ),
-    Agent(
+    HostDefinition(
         "amp",
         "Amp",
         lambda m: (
@@ -326,7 +327,7 @@ AGENTS: tuple[Agent, ...] = (
         ),
         container="amp.mcpServers",
     ),
-    Agent(
+    HostDefinition(
         "goose",
         "Goose",
         # Another tool installs a `goose` command too, also in ~/.local/bin, so only Goose's
@@ -337,7 +338,7 @@ AGENTS: tuple[Agent, ...] = (
         container="extensions",
         yaml=True,
     ),
-    Agent(
+    HostDefinition(
         "devin",
         "Devin Desktop (Windsurf)",
         lambda m: (
@@ -347,7 +348,7 @@ AGENTS: tuple[Agent, ...] = (
         ),
         lambda m: [_devin(m) / "mcp_config.json"],
     ),
-    Agent(
+    HostDefinition(
         "cline",
         "Cline",
         lambda m: (
@@ -357,7 +358,7 @@ AGENTS: tuple[Agent, ...] = (
         ),
         _cline_files,
     ),
-    Agent(
+    HostDefinition(
         "claude-desktop",
         "Claude Desktop",
         lambda m: m.has_app("Claude.app") or m.has(_claude_desktop(m)) or m.runs("claude-desktop"),
@@ -410,7 +411,7 @@ def _host_found(m: Machine, host: str) -> bool:
     return (m.absolute(variable) or m.home / f".{host}").is_dir()
 
 
-def _found(agent: Agent, m: Machine) -> bool:
+def _found(agent: HostDefinition, m: Machine) -> bool:
     try:
         return agent.found(m)
     except SetupError:

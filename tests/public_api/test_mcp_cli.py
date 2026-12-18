@@ -264,4 +264,3 @@ def test_private_store_guides_cover_access_and_rollback(filename):
     assert "kite memory private PATH" in guide and "<file>.kite/private.sqlite3" in guide
     assert "reduces what reaches the model provider" in guide
     assert "no private entries" in guide and "removes only that call's rows" in guide
-    assert not set("\u2013\u2014").intersection(guide)

@@ -10,6 +10,7 @@ import { loadPolicy } from '../policy'
 import { DEFAULT_POLICY } from '../policy-data'
 import { createHold, holdTake } from '../task'
 import { observation, type StateWrite, watchCapture } from '../fixtures/capture'
+import { agent } from '../fixtures/agent'
 import { fixturePath } from '../fixtures/paths'
 import { HOME, NOW, PROJECT, REPO } from '../fixtures/transcripts'
 import type { FakeFile } from '../fixtures/transcripts'
@@ -621,6 +622,31 @@ function elicit($: T, reason: string, notes: Record<string, string[]>) {
     requested_schema: { properties: { answer: { 'x-kite-access': { reason, notes } } } },
   })
 }
+
+test('an access card matches a held KITE note from the review list', async ($, on) => {
+  const answer = observation<string>()
+  const waiting = observation<string>()
+  const w = world(on, {}, async (tool, input) => {
+    if (tool === 'mcp__kite_memory__overview') return JSON.stringify(agent.overview)
+    waiting.publish(String(input.reason))
+    return answer.waitFor(() => true)
+  })
+  await started($, w)
+  await call($, w, { tool: 'mcp__kite_memory__overview' })
+  const { reason, notes } = agent.schema.properties.answer['x-kite-access']
+  const current = $.tool.call({ tool: ASK, ids: Object.keys(notes), reason })
+  await waiting.waitFor(v => v === reason)
+  const ui = await band($, 'desktop', { hasSurvey: true })
+  try {
+    await $.classic.Elicitation({ mcp_server_name: 'kite_memory', message: reason, session_id: SESSION, requested_schema: agent.schema })
+    await w.clock.settle()
+    expect((await ui.findAll({ type: 'Text' })).map(t => t.text)).toEqual(['Claude asks', reason, 'Claude Code', 'Health'])
+  } finally {
+    answer.publish(JSON.stringify({ granted: false }))
+    await current
+    await ui.unmount()
+  }
+})
 
 test('only an identified question shows a card, until answered or dismissed', async ($, on) => {
   const waiting = observation<string>()

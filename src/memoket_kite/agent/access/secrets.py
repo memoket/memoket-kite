@@ -3,24 +3,17 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Protocol
 
-from memoket_kite.agent.access import keychain, secret_names, secret_offers
+from memoket_kite.agent.access import keychain, secret_names
 from memoket_kite.agent.hosts.project import Project
 from memoket_kite.agent.notes import NO_PROJECT, PERSON, NoteError, NoteInput
 from memoket_kite.agent.operations import writes
 from memoket_kite.agent.operations.screening import InvalidField, classify, screen
 from memoket_kite.agent.storage.accounts import index as access_index
-from memoket_kite.agent.storage.notes.edit import Edit
 from memoket_kite.agent.storage.notes.records import Snapshot, xml_text
 from memoket_kite.agent.storage.receipts import Receipt
 from memoket_kite.agent.storage.store import MemoryFile
-from memoket_kite.errors import StorageError
 from memoket_kite.governance import Policy
-
-
-class Account(Protocol):
-    def __call__(self, receipt: Receipt, at: str, *, changed: bool) -> None: ...
 
 
 def add(
@@ -28,7 +21,7 @@ def add(
     project: Project | None,
     load_policy: Callable[[], Policy],
     now: Callable[[], str],
-    account: Account,
+    account: writes.RecordReceipt,
     name: str,
     value: str,
     note: str,
@@ -64,7 +57,7 @@ def add(
         receipt = Receipt("remember", PERSON.name, project.id)
         receipt.decided(decision.rule)
         receipt.disclosed(note_id, "store", decision.rule)
-        commit_batch(account, edit, receipt, at, backend, entries, [(entry, value)])
+        writes.commit_batch(account, edit, receipt, at, backend, entries, [(entry, value)])
     return note_id
 
 
@@ -81,7 +74,7 @@ def _check_unindexed(name: str, snapshot: Snapshot) -> None:
 def remove(
     file: MemoryFile,
     now: Callable[[], str],
-    account: Account,
+    account: writes.RecordReceipt,
     drop: Callable[[set[str]], None],
     name: str,
     backend: keychain.Keychain | None,
@@ -114,29 +107,3 @@ def remove(
                 edit.commit()
             if request:
                 secret_names.finish_removal(file, request, backend)
-
-
-def commit_batch(
-    account: Account,
-    edit: Edit,
-    receipt: Receipt,
-    at: str,
-    backend: keychain.Keychain | None,
-    before: list[secret_names.SecretName],
-    items: list[tuple[secret_names.SecretName, str]],
-) -> None:
-    """Commit keychain items, placeholders and the receipt under the writer locks."""
-    failure = None
-    if backend is not None and items:
-        failure = secret_offers.commit(edit, backend, before, items)
-        changed = True
-    else:
-        changed = edit.commit()
-    try:
-        account(receipt, at, changed=changed)
-    except StorageError as error:
-        if not changed:
-            raise
-        raise secret_offers.CommittedError(str(error)) from error
-    if failure is not None:
-        raise secret_offers.CommittedError(str(failure)) from failure

@@ -1,4 +1,9 @@
-"""Note storage, receipts, integrity checks and recovery."""
+"""SQLite notes, receipts and recovery files.
+
+A legacy .xml memory path names a sibling of the writable SQLite database.
+Governed XML represents its rows for validation and interchange. Attached
+engine XML accepts conversation appends and exposes read-only note rows.
+"""
 
 from memoket_kite.errors import StorageError
 

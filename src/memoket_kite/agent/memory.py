@@ -11,18 +11,17 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from memoket_kite._durable import same_folder
 from memoket_kite.agent.access import grants, keychain, secret_names, secret_offers, secrets
 from memoket_kite.agent.access.reader import (
     AccessRequest,
-    PartialReads,
     Reader,
     ReadGroups,
     SessionScopes,
     approval_digest,
     visible_fields,
 )
-from memoket_kite.agent.attached import AttachedNote, AttachedSources
+from memoket_kite.agent.attached import AttachedSources
+from memoket_kite.agent.attached_rows import AttachedNote
 from memoket_kite.agent.hosts.project import Project, find_project, is_placeholder, launch_directory
 from memoket_kite.agent.notes import (
     DEFAULT_LIMIT,
@@ -44,25 +43,17 @@ from memoket_kite.agent.notes import (
 from memoket_kite.agent.operations import plan as plans
 from memoket_kite.agent.operations import recall, writes
 from memoket_kite.agent.operations.recall import GUIDANCE, REVIEW_SHOWN
-from memoket_kite.agent.operations.screening import (
-    classify,
-    required_ids,
-    screen_batch,
-)
-from memoket_kite.agent.storage import DamagedMemory, private, receipt_log, receipts
+from memoket_kite.agent.operations.screening import required_ids, screen_batch
+from memoket_kite.agent.read_cache import ReadCache
+from memoket_kite.agent.storage import DamagedMemory, private, receipt_log
 from memoket_kite.agent.storage.accounts import index as access_index
 from memoket_kite.agent.storage.dates import utc_stamp, valid_day
-from memoket_kite.agent.storage.erasure.fingerprint import Fingerprint
 from memoket_kite.agent.storage.files import memory_location
-from memoket_kite.agent.storage.notes.records import (
-    Note,
-    Snapshot,
-    is_attached_id,
-    valid_note_id,
-)
+from memoket_kite.agent.storage.notes.records import Note as StoredNote
+from memoket_kite.agent.storage.notes.records import is_attached_id, valid_note_id
 from memoket_kite.agent.storage.notes.revisions import history_order, linked_notes
 from memoket_kite.agent.storage.receipts import Receipt
-from memoket_kite.agent.storage.store import MemoryFile
+from memoket_kite.agent.storage.store import open_file
 from memoket_kite.core.algebra import tokenize
 from memoket_kite.errors import ConfigurationError, KiteError, StorageError
 from memoket_kite.governance import Decision, Policy
@@ -70,8 +61,6 @@ from memoket_kite.governance._jstext import utf16_length
 from memoket_kite.governance.policy import PolicySource, kite_home
 from memoket_kite.memory import Memory
 from memoket_kite.providers.llm import ensure_configured
-
-_classify = classify
 
 POLICY_BROKEN = "policy file has errors; run kite policy check"
 
@@ -104,22 +93,11 @@ class AgentMemory:
         self.interactive = interactive
         self.query_seconds = query_seconds
         self.home = kite_home(home).absolute()
-        located = Path(path).expanduser().absolute()
-        own = same_folder(located.parent, self.home / "memory")
-        self._file = MemoryFile(located, own_folder=own, home=self.home)
+        self._file = open_file(Path(path), self.home)
         self._policies = PolicySource(self.home)
         self._attached = AttachedSources(self.home, self.receipts_path, memory=self.path)
         self._clock = clock
-        # Caches are keyed by the whole note, so a note edited by hand is judged afresh.
-        self._recognized: dict[Note, ReadGroups] = {}
-        self._partial: PartialReads = {}
-        self._recognized_by: Policy | None = None
-        self._prints: dict[Note, Fingerprint] = {}
-        self._keys: dict[Note, tuple[str, ...]] = {}
-        self._bags: dict[tuple[object, ...], Counter[str]] = {}
-        self._seen: Snapshot | None = None
-        self._live: dict[str, Note] = {}
-        self._usage: tuple[object, dict[str, str], str | None] = (None, {}, None)
+        self._cache = ReadCache(self._file)
 
     @property
     def path(self) -> Path:
@@ -163,7 +141,7 @@ class AgentMemory:
         try:
             yield
         finally:
-            self._uncache(self._attached.changed_ids())
+            self._cache.evict(self._attached.changed_ids())
 
     def list_attached(self) -> list[dict]:
         """List local files for the person at the terminal."""
@@ -178,7 +156,7 @@ class AgentMemory:
         @contextmanager
         def show(source: str, notes: tuple[AttachedNote, ...]) -> Iterator[None]:
             policy = self._policy()
-            recognized: dict[Note, ReadGroups] = {}
+            recognized: dict[StoredNote, ReadGroups] = {}
             shown = self._attachment_preview(source, notes, policy, recognized)
             preview(shown)
             with access_index.locked_index(self.home, "grants"):
@@ -243,7 +221,7 @@ class AgentMemory:
                 validate()
                 hidden = set()
                 for note, decision, classes in self._attachment_decisions(
-                    notes, policy, self.caller, self._recognition_cache(policy)
+                    notes, policy, self.caller, self._cache.use_policy(policy)
                 ):
                     if (
                         decision.action != "share"
@@ -279,7 +257,7 @@ class AgentMemory:
         notes: tuple[AttachedNote, ...],
         policy: Policy,
         caller: Caller,
-        recognized: dict[Note, ReadGroups],
+        recognized: dict[StoredNote, ReadGroups],
         crossing: bool = False,
     ):
         """Evaluate attachment visibility without grants or session approvals."""
@@ -299,7 +277,7 @@ class AgentMemory:
         name: str,
         notes: tuple[AttachedNote, ...],
         policy: Policy,
-        recognized: dict[Note, ReadGroups],
+        recognized: dict[StoredNote, ReadGroups],
     ) -> dict:
         """Count holds before grants and identify grants that can release them."""
         assert self.project is not None
@@ -358,7 +336,7 @@ class AgentMemory:
         """Remove the secret and its indexed placeholder, even in another project."""
         self._require_person()
         secrets.remove(
-            self._file, self._now, self._account, self._drop, name, backend, confirm_missing
+            self._file, self._now, self._account, self._cache.drop, name, backend, confirm_missing
         )
 
     def secret_offer(self, notes: Sequence[NoteInput]) -> secret_offers.Offer | None:
@@ -386,7 +364,9 @@ class AgentMemory:
                 before = secret_names.committed(self._file)
                 ids = access_index.memory_ids(self.path)
                 taken = {entry.name for entry in secret_names.for_memory(before, ids)}
-                taken.update(name for name, _ in secret_names.placeholders(self._snapshot().notes))
+                taken.update(
+                    name for name, _ in secret_names.placeholders(self._cache.snapshot().notes)
+                )
                 public, values = offer.redact(self.caller.name, taken)
                 redacted = list(notes)
                 for index, draft in public.items():
@@ -434,23 +414,27 @@ class AgentMemory:
             return result
         at = self._now()
         with self._file.edit(policy=policy) as edit:
-            candidates = list(self._candidates(self._fresh(edit.snapshot).notes, False))
-            result = batch.apply(edit, candidates, at, self._key, self._print)
-            self._drop(set(receipt.forgot) | set(receipt.withdrawn))
-            secrets.commit_batch(self._account, edit, receipt, at, backend, before, batch.items)
+            candidates = list(self._candidates(self._cache.refresh(edit.snapshot).notes, False))
+            result = batch.apply(
+                edit, candidates, at, self._cache.match_key, self._cache.comparison_fingerprint
+            )
+            self._cache.drop(set(receipt.forgot) | set(receipt.withdrawn))
+            writes.commit_batch(self._account, edit, receipt, at, backend, before, batch.items)
         return result
 
-    def _attached_notes(self, crossing: bool, deadline: Deadline = NO_DEADLINE) -> tuple[Note, ...]:
+    def _attached_notes(
+        self, crossing: bool, deadline: Deadline = NO_DEADLINE
+    ) -> tuple[StoredNote, ...]:
         with self._evict_changed_attachments_on_exit():
             return self._attached.notes(self.project, crossing, deadline)
 
-    def _view(self, crossing: bool, deadline: Deadline) -> Iterator[Note]:
+    def _view(self, crossing: bool, deadline: Deadline) -> Iterator[StoredNote]:
         return self._candidates(
-            self._attached_notes(crossing, deadline) + self._snapshot().notes, crossing
+            self._attached_notes(crossing, deadline) + self._cache.snapshot().notes, crossing
         )
 
-    def _lookup(self, key: str) -> Note | None:
-        return self._attached.note(key) if is_attached_id(key) else self._live.get(key)
+    def _lookup(self, key: str) -> StoredNote | None:
+        return self._attached.note(key) if is_attached_id(key) else self._cache.live.get(key)
 
     def _visible_rows(self, receipt: Receipt, once: SessionScopes | None, deadline: Deadline):
         reader = self._reader(self._policy(), receipt, once, deadline)
@@ -464,7 +448,7 @@ class AgentMemory:
         def bag(row: dict[str, Any]) -> Counter[str]:
             if row["id"] in labels:
                 row = row | {"classes": labels[row["id"]]}
-            return self._bag(row)
+            return self._cache.bag(row)
 
         return views, labels, bag
 
@@ -534,7 +518,7 @@ class AgentMemory:
                 note = self._attached.note(note_id)
                 notes = list(self._candidates([note], all_projects)) if note else []
             else:
-                candidates = list(self._candidates(self._snapshot().notes, all_projects))
+                candidates = list(self._candidates(self._cache.snapshot().notes, all_projects))
                 notes = linked_notes(candidates, {note_id})
             decided = reader.decisions(history_order(notes))
             views = reader.visible(decided)
@@ -559,7 +543,7 @@ class AgentMemory:
             return AccessRequest(eligible=(), excluded=wanted, wanted=wanted)
         receipt = Receipt("request_access", self.caller.name, self.project.id)
         reader = self._reader(self._policy(), receipt, once)
-        self._snapshot()
+        self._cache.snapshot()
         self._attached_notes(False)
         revision = self._attached.revision(self.project)
         candidates = [note for key in wanted if (note := self._lookup(key)) is not None]
@@ -712,7 +696,11 @@ class AgentMemory:
             newest = views[-DEFAULT_LIMIT:][::-1]
             agent_notes = [entry for entry in decided if not isinstance(entry[0], AttachedNote)]
             due, likes = recall.due(
-                agent_notes, reader, self._clock(), self._print, *self._usage_snapshot()
+                agent_notes,
+                reader,
+                self._clock(),
+                self._cache.comparison_fingerprint,
+                *self._cache.usage_snapshot(),
             )
             totals = recall.totals(views)
             if receipt.expired:
@@ -731,10 +719,14 @@ class AgentMemory:
         receipt = Receipt("review", self.caller.name, self._project_id, crossing=all_projects)
         with self._read(receipt) as deadline:
             reader = self._reader(self._policy(), receipt, deadline=deadline)
-            decided = reader.current(self._candidates(self._snapshot().notes, receipt.crossing))
+            decided = reader.current(
+                self._candidates(self._cache.snapshot().notes, receipt.crossing)
+            )
             reader.visible(decided)
-            used, since = self._usage_snapshot()
-            due, likes = recall.due(decided, reader, self._clock(), self._print, used, since)
+            used, since = self._cache.usage_snapshot()
+            due, likes = recall.due(
+                decided, reader, self._clock(), self._cache.comparison_fingerprint, used, since
+            )
             recall.disclose(receipt, due, likes)
             here = {note.id for note in self._candidates([note for note, _, _ in decided], False)}
             forgettable = [row["id"] for row in due if row["id"] in here]
@@ -817,12 +809,12 @@ class AgentMemory:
             policy, errors = self._policies.current()
             with self._file.edit() as edit:
                 readable = None if errors else self._reader(policy, receipt)
-                candidates = list(self._candidates(self._fresh(edit.snapshot).notes, False))
+                candidates = list(self._candidates(self._cache.refresh(edit.snapshot).notes, False))
                 targets = writes.removable(candidates, writable, self.caller, readable, chain=chain)
                 reached = writes.remove(
                     edit, list(targets.values()), self.caller, reason, at, receipt
                 )
-                self._drop(reached)
+                self._cache.drop(reached)
                 self._account(receipt, at, changed=edit.commit())
         else:
             reached = set()
@@ -857,13 +849,6 @@ class AgentMemory:
             raise PolicyFileError(POLICY_BROKEN)
         return policy
 
-    def _recognition_cache(self, policy: Policy) -> dict[Note, ReadGroups]:
-        if policy is not self._recognized_by:
-            self._recognized.clear()
-            self._partial.clear()
-            self._recognized_by = policy
-        return self._recognized
-
     def _reader(
         self,
         policy: Policy,
@@ -877,8 +862,8 @@ class AgentMemory:
             interactive=self.interactive,
             clock=self._clock,
             load_grants=lambda at: grants.list_grants(self._file, at),
-            recognized=self._recognition_cache(policy),
-            partial=self._partial,
+            recognized=self._cache.use_policy(policy),
+            partial=self._cache.partial,
             policy=policy,
             receipt=receipt,
             once=once,
@@ -905,7 +890,7 @@ class AgentMemory:
                 self.record_stopped(receipt.op, crossing=receipt.crossing)
                 raise
 
-    def _candidates(self, notes: Sequence[Note], all_projects: bool) -> Iterator[Note]:
+    def _candidates(self, notes: Sequence[StoredNote], all_projects: bool) -> Iterator[StoredNote]:
         """Include other projects only when the requesting caller has a project."""
         project_id = self._project_id
         for note in notes:
@@ -917,85 +902,8 @@ class AgentMemory:
             ):
                 yield note
 
-    def _snapshot(self) -> Snapshot:
-        return self._fresh(self._file.snapshot(self._seen))
-
-    def _fresh(self, snapshot: Snapshot) -> Snapshot:
-        """Drop cached details of notes no longer in the file, such as forgotten ones."""
-        if snapshot is not self._seen:
-            live = {note.id: note for note in snapshot.notes}
-            changed = {
-                key
-                for key, old in self._live.items()
-                if (current := live.get(key)) is not old and current != old
-            }
-            self._drop(changed)
-            self._live, self._seen = live, snapshot
-        return snapshot
-
-    def _drop(self, ids: set[str]) -> None:
-        """Discard cached fields for deleted or changed notes."""
-        if not ids:
-            return
-        for note_id in ids:
-            self._live.pop(note_id, None)
-        self._seen = None
-        self._uncache(ids)
-
-    def _uncache(self, ids: set[str]) -> None:
-        if not ids:
-            return
-        for cache in (self._recognized, self._partial, self._prints, self._keys):
-            for note in [note for note in cache if note.id in ids]:
-                del cache[note]
-        for key in [key for key in self._bags if key[0] in ids]:
-            del self._bags[key]
-
-    def _key(self, note: Note) -> tuple[str, ...]:
-        key = self._keys.get(note)
-        if key is None:
-            self._keys[note] = key = writes.match_key(note)
-        return key
-
-    def _bag(self, row: dict[str, Any]) -> Counter[str]:
-        """A row's searchable words, cached by the fields they come from."""
-        key = (
-            row["id"],
-            row["kind"],
-            row["by"],
-            row.get("project"),
-            row.get("text"),
-            row.get("source"),
-            tuple((source["by"], source.get("source")) for source in row["sources"])
-            if "sources" in row
-            else (),
-            tuple(row.get("topics", ())),
-            tuple(row.get("classes", ())),
-        )
-        bag = self._bags.get(key)
-        if bag is None:
-            self._bags[key] = bag = recall.terms_for(row)
-        return bag
-
-    def _print(self, note: Note) -> Fingerprint:
-        made = self._prints.get(note)
-        if made is None:
-            self._prints[note] = made = recall.comparison_print(note.text)
-        return made
-
-    def _usage_snapshot(self) -> tuple[dict[str, str], str | None]:
-        """Cache last reads and coverage until the receipt logs change."""
-        stamp = receipt_log.stamp(self._file.sidecar.receipts)
-        if stamp != self._usage[0]:
-            try:
-                records, _ = receipt_log.read(self._file.sidecar.receipts)
-            except StorageError:
-                records = []
-            self._usage = (stamp, *receipts.usage(records))
-        return self._usage[1:]
-
     def _record(self, receipt: Receipt) -> None:
-        """Record a read without taking the writer lock."""
+        """Record an operation without a committed note change."""
         self._file.sidecar.prepare()
         self._account(receipt, self._now(), changed=False)
 

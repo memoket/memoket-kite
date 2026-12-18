@@ -1483,7 +1483,7 @@ API. Follow a call from `commands.py` (CLI) or `mcp.py` (MCP) to
   `wincred.py` connects to Windows Credential Manager.
 - **Set up a host.** In `hosts/`, `catalog.py` lists supported agents and
   `agents.py` plans setup. `setup.py` installs the skill from `skill/SKILL.md`.
-  `shell.py` quotes commands for PowerShell and POSIX shells.
+  `diagnostics.py` in the agent package quotes commands for PowerShell and POSIX shells.
 
 For persistence, start at `storage/store.py`.
 `store.MemoryFile` coordinates transactions, XML migration and erasure.
@@ -1500,8 +1500,10 @@ opens and checks SQLite files, and `schema.py` defines the tables and migrations
 - `storage/receipts.py` defines receipts and measures history coverage.
   `storage/receipt_log.py` reads, writes, rotates and merges logs.
   `storage/dates.py` parses and formats the UTC dates used across memory.
-- `storage/maintenance/` contains `health.py` for checks and `recovery.py`
-  for repair, import and export. `backups.py` manages local copies and
-  `archive.py` handles portable archives.
+- `storage/private.py` stores private entries and erasure fingerprints.
+  `storage/publication.py` recovers interrupted conversation writes and deletions.
+- `operations/health.py` checks memory and `operations/recovery.py` coordinates
+  repair, import and export. In `storage/maintenance/`, `backups.py` manages
+  local copies and `archive.py` handles portable archives.
 - `storage/erasure/` uses `fingerprint.py` and `salt.py` to recognize
   forgotten text. `retention.py` checks imports and prunes fingerprints.

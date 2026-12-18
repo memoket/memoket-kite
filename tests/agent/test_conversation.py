@@ -200,7 +200,7 @@ async def test_missing_provider_precedes_memory_access(open_as, monkeypatch, mem
     forbidden = Mock(side_effect=AssertionError("read memory without a provider"))
     async with mcp.Client(create_server(agent), raise_exceptions=True) as client:
         with monkeypatch.context() as patch:
-            patch.setattr(agent, "_snapshot", forbidden)
+            patch.setattr(agent._cache, "snapshot", forbidden)
             patch.setattr(agent, "_policy", forbidden)
             patch.setattr("memoket_kite.agent.attached._registry_snapshot", forbidden)
             patch.setattr(Memory, "load", forbidden)
