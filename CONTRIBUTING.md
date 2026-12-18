@@ -25,6 +25,10 @@ ruff format --check src tests benchmarks examples
 pytest
 ```
 
+For offline tests, use a warm `tiktoken` cache for the encoder used by
+`pipeline/ledger.py`. Pytest resolves the encoder before enabling its socket
+guard. Tests that require exact counts cannot use the character estimate.
+
 ## Pull requests
 
 - Keep each pull request focused and explain both the change and its motivation.
@@ -51,14 +55,14 @@ remain local under `artifacts/`; do not commit or upload them.
 
 ## Policy and conformance cases
 
-The KITE Memory Policy lives in [`governance/`](governance/README.md): the
-default profile, its schema and the conformance cases. The Python package and
-the plugins ship generated copies of them. Edit only the files in
-`governance/`, then run `node governance/sync.mjs` and `kite policy test`. CI
-checks the generated files with `node governance/sync.mjs --check`. Rebuild the Codex
-bundle and run both host suites using the [plugin contributor guide](plugins/README.md). The
-[cases guide](governance/cases/README.md) explains how a case is written and
-how key placeholders are built.
+Edit the policy, schema and cases in [`governance/`](governance/README.md),
+then run `node governance/sync.mjs` to update the Python package data,
+plugin display settings and TypeScript test fixtures. Run `kite policy test`.
+Follow the [plugin contributor guide](plugins/README.md) to rebuild the
+Codex bundle and run both host suites. CI checks the generated files with
+`node governance/sync.mjs --check`. The
+[cases guide](governance/cases/README.md) explains how to write a case and
+build key placeholders.
 
 ## Security and privacy
 

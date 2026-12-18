@@ -5,8 +5,9 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from typing import Protocol
 
-from memoket_kite.agent.access import secret_names, secret_offers
+from memoket_kite.agent.access import keychain, secret_names, secret_offers
 from memoket_kite.agent.access.reader import Reader
 from memoket_kite.agent.hosts.project import Project
 from memoket_kite.agent.notes import (
@@ -23,16 +24,20 @@ from memoket_kite.agent.storage.erasure.fingerprint import Fingerprint, canonica
 from memoket_kite.agent.storage.notes.edit import Edit
 from memoket_kite.agent.storage.notes.records import (
     Draft,
-    Note,
     Source,
     Writer,
     expired,
     is_attached_id,
     repeated_field,
 )
+from memoket_kite.agent.storage.notes.records import (
+    Note as StoredNote,
+)
 from memoket_kite.agent.storage.notes.revisions import linked_notes
 from memoket_kite.agent.storage.receipts import Receipt
-from memoket_kite.governance import Decision, NoteFacts, Policy, Request
+from memoket_kite.errors import StorageError
+from memoket_kite.governance import Decision, Policy, Request
+from memoket_kite.governance import NoteFacts as PolicyInputs
 from memoket_kite.governance.policy import FORGOTTEN, place_of
 
 FORGOTTEN_RULE = "kite.write.forgotten"
@@ -72,7 +77,7 @@ def _refused(index: int, field: str, code: str, rule: str) -> dict[str, object]:
 Key = tuple[str, ...]
 
 
-def match_key(note: Note | ScreenedNote) -> Key:
+def match_key(note: StoredNote | ScreenedNote) -> Key:
     """Keep the writer's words distinct from quotations."""
     whose = "other" if note.speaker == "other" else "self"
     return (whose, note.scope, canonical(note.text))
@@ -81,12 +86,12 @@ def match_key(note: Note | ScreenedNote) -> Key:
 @dataclass
 class _Matches:
     own: dict[Key, str] = field(default_factory=dict)
-    shared: dict[Key, Note] = field(default_factory=dict)
+    shared: dict[Key, StoredNote] = field(default_factory=dict)
     session: dict[tuple[Key, str | None], str] = field(default_factory=dict)
 
     def resolve_match(
         self, draft: ScreenedNote, receipt: Receipt
-    ) -> tuple[str | None, Note | None]:
+    ) -> tuple[str | None, StoredNote | None]:
         """Return an existing ID and the note that needs a new contribution, if any."""
         key = match_key(draft)
         found = self.own.get(key)
@@ -102,9 +107,9 @@ class _Matches:
 
 def _known(
     reader: Reader,
-    current: Sequence[Note],
-    readable: Sequence[tuple[Note, str]],
-    key: Callable[[Note], Key],
+    current: Sequence[StoredNote],
+    readable: Sequence[tuple[StoredNote, str]],
+    key: Callable[[StoredNote], Key],
 ) -> _Matches:
     known = _Matches()
     if reader.caller.origin != "agent":
@@ -130,11 +135,11 @@ class _WriteContext:
     edit: Edit
     at: str
     known: _Matches
-    readable: Sequence[tuple[Note, str]]
+    readable: Sequence[tuple[StoredNote, str]]
     conflicts: set[str]
-    removable: dict[str, Note]
+    removable: dict[str, StoredNote]
     reserved: set[str]
-    predecessors: dict[str, Note]
+    predecessors: dict[str, StoredNote]
 
 
 @dataclass(frozen=True)
@@ -151,8 +156,8 @@ class _Stored:
 def _suggestions(
     stored: Sequence[_Stored],
     receipt: Receipt,
-    readable: Sequence[tuple[Note, str]],
-    fingerprint: Callable[[Note], Fingerprint],
+    readable: Sequence[tuple[StoredNote, str]],
+    fingerprint: Callable[[StoredNote], Fingerprint],
     retired: set[str],
 ) -> list[dict[str, object]]:
     """Compare each new note only to live notes and earlier readable drafts."""
@@ -261,7 +266,7 @@ class Batch:
         rule: str,
         context: _WriteContext,
         found: str | None,
-        existing: Note | None,
+        existing: StoredNote | None,
     ) -> _Stored:
         edit, at = context.edit, context.at
         caller = self.reader.caller
@@ -314,7 +319,11 @@ class Batch:
         )
 
     def _context(
-        self, edit: Edit, candidates: Sequence[Note], at: str, key: Callable[[Note], Key]
+        self,
+        edit: Edit,
+        candidates: Sequence[StoredNote],
+        at: str,
+        key: Callable[[StoredNote], Key],
     ) -> _WriteContext:
         today = at[:10]
         reader = self.reader
@@ -342,10 +351,10 @@ class Batch:
     def apply(
         self,
         edit: Edit,
-        candidates: Sequence[Note],
+        candidates: Sequence[StoredNote],
         at: str,
-        key: Callable[[Note], Key],
-        fingerprint: Callable[[Note], Fingerprint],
+        key: Callable[[StoredNote], Key],
+        fingerprint: Callable[[StoredNote], Fingerprint],
     ) -> dict[str, list[object]]:
         today = at[:10]
         reader, receipt = self.reader, self.receipt
@@ -407,6 +416,36 @@ class Batch:
         return result
 
 
+class RecordReceipt(Protocol):
+    def __call__(self, receipt: Receipt, at: str, *, changed: bool) -> None: ...
+
+
+def commit_batch(
+    account: RecordReceipt,
+    edit: Edit,
+    receipt: Receipt,
+    at: str,
+    backend: keychain.Keychain | None,
+    before: list[secret_names.SecretName],
+    items: list[tuple[secret_names.SecretName, str]],
+) -> None:
+    """Commit the edit before recording its receipt, under the same writer locks."""
+    failure = None
+    if backend is not None and items:
+        failure = secret_offers.commit(edit, backend, before, items)
+        changed = True
+    else:
+        changed = edit.commit()
+    try:
+        account(receipt, at, changed=changed)
+    except StorageError as error:
+        if not changed:
+            raise
+        raise secret_offers.CommittedError(str(error)) from error
+    if failure is not None:
+        raise secret_offers.CommittedError(str(failure)) from failure
+
+
 def _rebind_links(edit: Edit, project: Project | None, stored: Sequence[_Stored]) -> None:
     if not project or len(project.ids) <= 1:
         return
@@ -421,14 +460,14 @@ def _rebind_links(edit: Edit, project: Project | None, stored: Sequence[_Stored]
             edit.rebind(aliases, project)
 
 
-def _owns(caller: Caller, note: Note) -> bool:
+def _owns(caller: Caller, note: StoredNote) -> bool:
     return note.origin == "agent" and (
         note.by == caller.name
         or bool(note.sources and any(item.by == caller.name for item in note.sources))
     )
 
 
-def _writable_ids(notes: Sequence[Note], caller: Caller, reader: Reader | None) -> set[str]:
+def _writable_ids(notes: Sequence[StoredNote], caller: Caller, reader: Reader | None) -> set[str]:
     """Owners can write their own notes. Session approvals only permit reading."""
     if caller == PERSON:
         return {note.id for note in notes}
@@ -438,7 +477,9 @@ def _writable_ids(notes: Sequence[Note], caller: Caller, reader: Reader | None) 
     return writable
 
 
-def _predecessors(candidates: dict[str, Note], draft: ScreenedNote, reader: Reader) -> set[str]:
+def _predecessors(
+    candidates: dict[str, StoredNote], draft: ScreenedNote, reader: Reader
+) -> set[str]:
     """Find eligible predecessors in this project, including expired notes."""
     possible = [
         note
@@ -452,13 +493,13 @@ def _predecessors(candidates: dict[str, Note], draft: ScreenedNote, reader: Read
 
 
 def removable(
-    candidates: Sequence[Note],
+    candidates: Sequence[StoredNote],
     ids: set[str],
     caller: Caller,
     reader: Reader | None,
     *,
     chain: bool = False,
-) -> dict[str, Note]:
+) -> dict[str, StoredNote]:
     """A readable shared note can link revisions even if it cannot be erased."""
     if not ids:
         return {}
@@ -476,7 +517,12 @@ def removable(
 
 
 def remove(
-    edit: Edit, targets: Sequence[Note], caller: Caller, reason: str, at: str, receipt: Receipt
+    edit: Edit,
+    targets: Sequence[StoredNote],
+    caller: Caller,
+    reason: str,
+    at: str,
+    receipt: Receipt,
 ) -> set[str]:
     gone = []
     for note in targets:
@@ -512,9 +558,9 @@ def _draft_facts(
     *,
     forgotten: bool = False,
     by: str | None = None,
-) -> NoteFacts:
+) -> PolicyInputs:
     writer = _writer(caller, note)
-    return NoteFacts(
+    return PolicyInputs(
         classes=note.classes,
         place=place_of(note.scope, project_id, project_id),
         speaker=writer.speaker,

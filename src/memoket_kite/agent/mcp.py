@@ -2,17 +2,16 @@
 
 # No `from __future__ import annotations`: the SDK evaluates the tool
 # signatures, whose types are defined inside `create_server`.
-import secrets
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager, nullcontext
-from dataclasses import dataclass, field
 from functools import partial
 from math import inf
 from typing import TYPE_CHECKING, Annotated, Literal, TypeVar
 
-from memoket_kite.agent.access.reader import AccessRequest, SessionScopes, approval_digest
-from memoket_kite.agent.access.secret_offers import CommittedError, Offer
-from memoket_kite.agent.hosts.shell import command_line
+from memoket_kite.agent.access.reader import AccessRequest, approval_digest
+from memoket_kite.agent.access.secret_offers import Offer
+from memoket_kite.agent.diagnostics import command_line
+from memoket_kite.agent.hosts.registration import INSTALL_HINT, SERVER_NAME
 from memoket_kite.agent.memory import AgentMemory
 from memoket_kite.agent.notes import (
     DEFAULT_LIMIT,
@@ -26,6 +25,8 @@ from memoket_kite.agent.notes import (
 )
 from memoket_kite.agent.operations import plan as plans
 from memoket_kite.agent.operations.recall import as_json
+from memoket_kite.agent.questions import PendingQuestions, Question, session_for
+from memoket_kite.agent.sdk import load_sdk
 from memoket_kite.agent.storage.notes.codebook import printable
 from memoket_kite.agent.storage.notes.records import MAX_TOPIC, MAX_TOPICS
 from memoket_kite.errors import ConfigurationError, KiteError
@@ -39,8 +40,6 @@ NoteKind = Literal["decision", "todo", "preference", "fact", "lesson"]
 MAX_PENDING = 64
 LOCK_SECONDS = 10.0
 QUESTION_TIMEOUT = 300
-SERVER_NAME = "kite_memory"
-INSTALL_HINT = 'MCP support is not installed; run: python -m pip install "memoket-kite[mcp]"'
 INSTRUCTIONS = (
     "Shared memory for coding agents, kept by KITE on this computer. Call overview at the "
     "start of a task and recall before a decision. Use query with a plan when keywords "
@@ -124,68 +123,20 @@ def _access_prompt(
 def create_server(memory: AgentMemory, *, read_only: bool = False) -> "MCPServer":
     """Create the kite_memory server for a bound memory, optionally exposing only reads."""
     try:
-        from mcp import MCPError
-        from mcp.server import MCPServer
-        from mcp.server.elicitation import render_elicitation_schema
-        from mcp.server.mcpserver import Context
-        from mcp.server.mcpserver.exceptions import ToolError
-        from mcp.server.mcpserver.tools import Tool
-        from mcp.shared.exceptions import NoBackChannelError
-        from mcp.types import (
-            ElicitRequest,
-            ElicitRequestFormParams,
-            ElicitResult,
-            InputRequiredResult,
-            ToolAnnotations,
-        )
-        from pydantic import BaseModel, ConfigDict, Field, ValidationError, create_model
+        sdk = load_sdk()
     except ModuleNotFoundError as error:
         if error.name != "mcp":
             raise
         raise ConfigurationError(INSTALL_HINT) from error
 
-    import anyio
+    anyio = sdk.anyio
+    Context, ToolError = sdk.Context, sdk.ToolError
+    Field, ConfigDict = sdk.Field, sdk.ConfigDict
+    InputRequiredResult, ToolAnnotations = sdk.InputRequiredResult, sdk.ToolAnnotations
 
     memory_lock = anyio.Lock()
     # Refusal and stopped receipts must not wait behind a running call.
     workers = anyio.CapacityLimiter(inf)
-    declined: set[str | bytes] = set()
-    in_flight: dict[frozenset[str | bytes], anyio.Event] = {}
-
-    @dataclass
-    class Session:
-        tasks: anyio.abc.TaskGroup
-        once: SessionScopes = field(default_factory=SessionScopes)
-
-    @dataclass
-    class Question:
-        op: str
-        fingerprint: bytes
-        session: Session | None
-        request: AccessRequest | None = None
-        offered: bytes | None = None
-        scope: frozenset[str | bytes] = frozenset()
-        done: anyio.Event = field(default_factory=anyio.Event)
-        choices: tuple[str, ...] = ()
-        token: str | None = None
-        deadline: float = 0
-
-        @property
-        def once(self) -> SessionScopes | None:
-            return self.session.once if self.session else None
-
-        def finish(self) -> None:
-            if in_flight.get(self.scope) is self.done:
-                del in_flight[self.scope]
-            self.done.set()
-
-    pending: dict[str, Question] = {}
-
-    def session_for(ctx: Context) -> Session | None:
-        try:
-            return ctx.request_context.lifespan_context
-        except ValueError:  # Direct calls have no connection or consent.
-            return None
 
     async def dispatch(method: Callable[..., _T], *args: object, **kwargs: object) -> _T:
         try:
@@ -226,55 +177,7 @@ def create_server(memory: AgentMemory, *, read_only: bool = False) -> "MCPServer
         with anyio.CancelScope(shield=True):
             await dispatch(memory.record_refusal, op)
 
-    async def abandon(token: str) -> None:
-        if question := pending.pop(token, None):
-            question.finish()
-            await record_refusal(question.op)
-
-    async def expire(token: str, question: Question) -> None:
-        with anyio.move_on_at(question.deadline):
-            await question.done.wait()
-        await abandon(token)
-
-    @asynccontextmanager
-    async def lifespan(_server):
-        async with anyio.create_task_group() as tasks:
-            session = Session(tasks)
-            try:
-                yield session
-            finally:
-                for token, question in list(pending.items()):
-                    if question.session is session:
-                        await abandon(token)
-                tasks.cancel_scope.cancel()
-
-    @asynccontextmanager
-    async def operation(ctx: Context, op: str, inputs: object):
-        question = None
-        try:
-            session = session_for(ctx)
-            digest = approval_digest(op, inputs)
-            if ctx.request_state is not None or ctx.input_responses is not None:
-                question = pending.pop(ctx.request_state or "", None)
-                if question is None:
-                    raise ToolError("the question is no longer pending")
-                question.token = None
-                if (
-                    question.session is not session
-                    or question.fingerprint != digest
-                    or question.deadline <= anyio.current_time()
-                ):
-                    raise ToolError("the request changed or the question is no longer pending")
-            else:
-                question = Question(op, digest, session)
-            yield question
-        except BaseException as error:
-            if not isinstance(error.__cause__, CommittedError):
-                await record_refusal(op)
-            raise
-        finally:
-            if question is not None and question.token is None:
-                question.finish()
+    questions = PendingQuestions(sdk, record_refusal)
 
     def can_ask(ctx: Context) -> bool:
         try:
@@ -289,7 +192,7 @@ def create_server(memory: AgentMemory, *, read_only: bool = False) -> "MCPServer
         reply = replies.get("permission")
         if (
             set(replies) == {"permission"}
-            and isinstance(reply, ElicitResult)
+            and isinstance(reply, sdk.ElicitResult)
             and reply.action == "accept"
             and reply.content
             and set(reply.content) == {"answer"}
@@ -315,13 +218,13 @@ def create_server(memory: AgentMemory, *, read_only: bool = False) -> "MCPServer
                 "notes": dict(question.request.card_classes),
             }
 
-        class Choice(BaseModel):
+        class Choice(sdk.BaseModel):
             model_config = ConfigDict(extra="forbid")
             answer: str = Field(json_schema_extra=metadata)
 
         try:
             result = await ctx.elicit(message, Choice)
-        except NoBackChannelError:
+        except sdk.NoBackChannelError:
             # Clients without a back channel resume the call with a single-use token.
             if (
                 not ctx.protocol_version
@@ -329,22 +232,17 @@ def create_server(memory: AgentMemory, *, read_only: bool = False) -> "MCPServer
                 or not question.session
             ):
                 return None
-            params = ElicitRequestFormParams(
-                message=message, requested_schema=render_elicitation_schema(Choice)
+            params = sdk.ElicitRequestFormParams(
+                message=message, requested_schema=sdk.render_elicitation_schema(Choice)
             )
-            token = secrets.token_hex(16)
-            result = InputRequiredResult(
-                input_requests={"permission": ElicitRequest(params=params)}, request_state=token
+            return await questions.defer(
+                question,
+                sdk.ElicitRequest(params=params),
+                tuple(choices),
+                MAX_PENDING,
+                QUESTION_TIMEOUT,
             )
-            while len(pending) >= MAX_PENDING:
-                await abandon(next(iter(pending)))
-            question.choices = tuple(choices)
-            question.deadline = anyio.current_time() + QUESTION_TIMEOUT
-            question.session.tasks.start_soon(expire, token, question)
-            pending[token] = question
-            question.token = token
-            return result
-        except MCPError:
+        except sdk.MCPError:
             return None
         except ValueError:
             return "no"
@@ -354,7 +252,7 @@ def create_server(memory: AgentMemory, *, read_only: bool = False) -> "MCPServer
 
     # Limits are advertised in the schema and enforced by the memory, which
     # refuses an over-long note on its own without echoing the text back.
-    class Note(BaseModel):
+    class Note(sdk.BaseModel):
         model_config = ConfigDict(extra="forbid")
 
         text: str = Field(
@@ -404,7 +302,7 @@ def create_server(memory: AgentMemory, *, read_only: bool = False) -> "MCPServer
             default_factory=list, max_length=size, min_length=1 if name == "time" else None
         )
 
-    Where = create_model(
+    Where = sdk.create_model(
         "Where",
         __config__=ConfigDict(extra="forbid", strict=True),
         grep=(str, Field(default="", max_length=plans.MAX_PATTERN_LENGTH)),
@@ -412,7 +310,7 @@ def create_server(memory: AgentMemory, *, read_only: bool = False) -> "MCPServer
         **{name: list_filter(name, *limits) for name, limits in plans.LIST_LIMITS.items()},
     )
 
-    class Plan(BaseModel):
+    class Plan(sdk.BaseModel):
         model_config = ConfigDict(extra="forbid", strict=True)
 
         where: Where = Field(default_factory=Where)
@@ -420,6 +318,11 @@ def create_server(memory: AgentMemory, *, read_only: bool = False) -> "MCPServer
         sort: plans.Sort = "relevance"
         limit: int = Field(default=DEFAULT_LIMIT, ge=1, le=MAX_LIMIT)
         all_projects: bool = False
+
+    async def read(ctx: Context, op: str, method: Callable, *args, **kwargs) -> str:
+        session = session_for(ctx)
+        once = session.once if session else None
+        return as_json(await run(method, *args, read_op=op, once=once, **kwargs))
 
     async def query(ctx: Context, plan: Plan) -> str:
         """Run a plan you write over notes.
@@ -432,16 +335,8 @@ def create_server(memory: AgentMemory, *, read_only: bool = False) -> "MCPServer
         Unknown codes within the field limits match nothing. For kind, use only
         decision, todo, preference, fact or lesson. Use all_projects only on the person's request.
         """
-        session = session_for(ctx)
-        return as_json(
-            await run(
-                memory.query,
-                plan.model_dump(exclude_unset=True),
-                read_op="query",
-                crossing=plan.all_projects,
-                once=session.once if session else None,
-            )
-        )
+        inputs = plan.model_dump(exclude_unset=True)
+        return await read(ctx, "query", memory.query, inputs, crossing=plan.all_projects)
 
     async def overview(ctx: Context) -> str:
         """Show project notes, totals and policy status.
@@ -453,10 +348,7 @@ def create_server(memory: AgentMemory, *, read_only: bool = False) -> "MCPServer
         Review lists old todos, near-duplicates and unused notes. Ask the user before
         forgetting them. Expired notes are counted separately.
         """
-        session = session_for(ctx)
-        return as_json(
-            await run(memory.overview, read_op="overview", once=session.once if session else None)
-        )
+        return await read(ctx, "overview", memory.overview)
 
     async def recall(
         ctx: Context,
@@ -472,17 +364,14 @@ def create_server(memory: AgentMemory, *, read_only: bool = False) -> "MCPServer
         Each project note includes its project name.
         Only cards marked requestable: true are eligible for request_access.
         """
-        session = session_for(ctx)
-        return as_json(
-            await run(
-                memory.recall,
-                query,
-                read_op="recall",
-                crossing=all_projects,
-                all_projects=all_projects,
-                limit=limit,
-                once=session.once if session else None,
-            )
+        return await read(
+            ctx,
+            "recall",
+            memory.recall,
+            query,
+            crossing=all_projects,
+            all_projects=all_projects,
+            limit=limit,
         )
 
     async def history(
@@ -495,16 +384,13 @@ def create_server(memory: AgentMemory, *, read_only: bool = False) -> "MCPServer
         Use all_projects only when the person asks about another project.
         Only cards marked requestable: true are eligible for request_access.
         """
-        session = session_for(ctx)
-        return as_json(
-            await run(
-                memory.history,
-                note_id,
-                read_op="history",
-                crossing=all_projects,
-                all_projects=all_projects,
-                once=session.once if session else None,
-            )
+        return await read(
+            ctx,
+            "history",
+            memory.history,
+            note_id,
+            crossing=all_projects,
+            all_projects=all_projects,
         )
 
     async def reserve_access(
@@ -519,15 +405,12 @@ def create_server(memory: AgentMemory, *, read_only: bool = False) -> "MCPServer
                         memory.answer_access, request, "covered", once=question.once
                     )
                 scope = frozenset((*request.classes, *request.specific_digests))
-                if declined & scope:
+                if questions.declined & scope:
                     return await dispatch(
                         memory.answer_access, request, "no", "declined earlier in this session"
                     )
-                waiting = next((done for other, done in in_flight.items() if scope & other), None)
+                waiting = questions.reserve(question, request, scope)
                 if waiting is None:
-                    question.request = request
-                    question.scope = scope
-                    in_flight[scope] = question.done
                     return request
             await waiting.wait()
 
@@ -543,7 +426,7 @@ def create_server(memory: AgentMemory, *, read_only: bool = False) -> "MCPServer
         classes or, for holds without a deciding class, just the requested ids.
         It saves no grant.
         """
-        async with operation(ctx, "request_access", (ids, reason)) as question:
+        async with questions.operation(ctx, "request_access", (ids, reason)) as question:
             once = question.once
             if question.request is not None:
                 request = question.request
@@ -563,7 +446,7 @@ def create_server(memory: AgentMemory, *, read_only: bool = False) -> "MCPServer
 
             if answer == "no":
                 # A refusal covers the original classes even if a note disappears.
-                declined.update(question.scope)
+                questions.declined.update(question.scope)
             return as_json(await run(memory.answer_access, request, answer, once=once))
 
     async def ask_access(ctx: Context, question: Question, request: AccessRequest, reason: str):
@@ -613,7 +496,7 @@ def create_server(memory: AgentMemory, *, read_only: bool = False) -> "MCPServer
         and other people's private details out of memory.
         """
         inputs = [NoteInput(**note.model_dump()) for note in notes]
-        async with operation(ctx, "remember", inputs) as question:
+        async with questions.operation(ctx, "remember", inputs) as question:
             answer = None
             if question.choices:
                 answer = response(ctx, question)
@@ -629,7 +512,7 @@ def create_server(memory: AgentMemory, *, read_only: bool = False) -> "MCPServer
 
     write_conversation = memory.remember_conversation
 
-    class Message(BaseModel):
+    class Message(sdk.BaseModel):
         model_config = ConfigDict(extra="forbid", strict=True)
         role: str = Field(min_length=1, pattern=r"\S")
         content: str = Field(min_length=1, pattern=r"\S")
@@ -671,13 +554,13 @@ def create_server(memory: AgentMemory, *, read_only: bool = False) -> "MCPServer
         """
         return as_json(await run(memory.forget, ids, reason=reason, chain=chain))
 
-    class MemoryTool(Tool):
+    class MemoryTool(sdk.Tool):
         async def run(self, arguments, context, convert_result=False):
             try:
                 return await super().run(arguments, context, convert_result)
             except ToolError as error:
                 cause = error.__cause__
-                if not isinstance(cause, ValidationError):
+                if not isinstance(cause, sdk.ValidationError):
                     raise
                 # Unknown field names can contain secrets. Report only known fields and indexes.
                 fields = set(self.parameters["properties"])
@@ -696,9 +579,11 @@ def create_server(memory: AgentMemory, *, read_only: bool = False) -> "MCPServer
                         str(part) for part in path if isinstance(part, int) or part in fields
                     )
                     problems.append(f"{location or 'arguments'} ({problem['type']})")
-                if context.request_state in pending:
-                    await abandon(context.request_state)
-                elif self.name in ("request_access", "remember", "remember_conversation"):
+                if not await questions.abandon(context.request_state) and self.name in (
+                    "request_access",
+                    "remember",
+                    "remember_conversation",
+                ):
                     await record_refusal(self.name)
                 raise ToolError(
                     "Invalid arguments for " + self.name + ". " + ", ".join(problems)
@@ -706,7 +591,7 @@ def create_server(memory: AgentMemory, *, read_only: bool = False) -> "MCPServer
 
     def tool(
         function: Callable[..., Awaitable[str | InputRequiredResult]], annotations: ToolAnnotations
-    ) -> Tool:
+    ) -> sdk.Tool:
         return MemoryTool.from_function(function, annotations=annotations, structured_output=False)
 
     read_tools = ToolAnnotations(read_only_hint=True, open_world_hint=False)
@@ -733,4 +618,6 @@ def create_server(memory: AgentMemory, *, read_only: bool = False) -> "MCPServer
             tool(remember_conversation, conversation),
             tool(forget, removing),
         ]
-    return MCPServer(SERVER_NAME, instructions=INSTRUCTIONS, tools=tools, lifespan=lifespan)
+    return sdk.MCPServer(
+        SERVER_NAME, instructions=INSTRUCTIONS, tools=tools, lifespan=questions.lifespan
+    )

@@ -14,8 +14,11 @@ checks apply to local providers, shown as **On this machine**. For custom
 Codex endpoints, KITE shows the host when possible and uses **Model provider**
 for international hostnames.
 
-Only one handoff runs at a time. KITE waits for recent tool results to be
-checked. If that check is incomplete, try the command again.
+Only one handoff runs at a time. Before sending to Codex, the plugin has
+20 seconds to check the transcript snapshot, including waiting for recent
+KITE memory reads. Each CLI process has its own 120-second limit. In either
+direction, an incomplete check stops the transfer. Retry the command once
+the results are available.
 Before importing into Codex, KITE checks
 the transcript's size and modification time, the destination thread and
 the provider. If a confirmed import fails because something changed,
@@ -32,7 +35,8 @@ python -m pip install "memoket-kite[mcp]"
 kite setup claude
 ```
 
-Then install the KITE plugin in Claude Code.
+Setup registers the memory tools and installs the Claude Code plugin if
+needed. If automatic installation fails, use these commands in Claude Code.
 
 ```text
 /plugin marketplace add memoket/memoket-kite
@@ -144,7 +148,7 @@ Opening Claude Code writes no receipt. Exporting the packet does.
 - If content changes after the final check, Codex reads the transcript as it stands at import time.
 - Behind an API gateway, KITE names the vendor the receiving agent reports.
 - A standalone message shaped exactly like an imported tool note can be read as one.
-- The plugin allows two minutes per handoff command. Large transcripts can take longer to check.
+- Large transcripts may exceed the 20-second outbound snapshot limit or the 120-second limit for an individual CLI process.
 
 ## Receipts
 

@@ -1,19 +1,12 @@
 import type { EngineInterface } from 'claude-code'
 
-import { parseCommand } from './bash'
-import { currentProvider, handoffView, repoResolver, taskRules } from './capture'
-import { judge } from './classify'
-import { extractItems } from './items'
-import type { Call, ItemKind, ItemLevel, ItemSource, MemoryItem } from './model'
-import { isHeldNote } from './model'
-import { isAbsolutePath, isWindowsExecutable, isWindowsPath, resolvePath } from './paths'
-import { RULES, secretFileRule } from './rules'
-import type { Rules } from './rules'
-import { classOrder, judgeItem } from './sensitivity'
+import { handoffClasses, handoffSnapshot, kiteHomeOf, namedFile, shellPaths, windowsHost } from './handoff-check'
+import { isRecord, type DisplayClasses } from './labels'
+import { isHeldNote, type ItemKind, type ItemLevel, type ItemSource, type MemoryItem } from './model'
+import { isAbsolutePath, isWindowsExecutable, isWindowsPath } from './paths'
+import { classOrder } from './sensitivity'
 import { maskSecrets } from './secrets'
-import { homeOf, kiteHomeOf, userRulesOf, windowsHost } from './store'
-import type { TaskItem, TaskView } from './view'
-import { classWord, memoryKey, reasonWord } from './view'
+import { classWord, reasonWord } from './view'
 
 type Dollar = EngineInterface
 
@@ -50,48 +43,43 @@ export function holdsSomething(crossing: Crossing): boolean {
 
 const PERSONAL: ReadonlySet<ItemSource> = new Set<ItemSource>(['mail', 'calendar', 'meetings', 'chat', 'docs', 'files', 'photos', 'memory', 'shared'])
 
-/** Keys first, then high, then private. */
 function weightOf(row: CrossingRow): number {
   return row.class === 'key' ? 3 : row.level === 'high' ? 2 : 1
 }
 
-function rowOf(item: TaskItem): CrossingRow | undefined {
+function rowOf(item: MemoryItem): CrossingRow | undefined {
   const isKey = item.kind === 'key' && item.hasNoKeyValue !== true
   if (!isKey && (item.level === 'ordinary' || !PERSONAL.has(item.source))) return undefined
   const word = isKey ? 'Key' : (reasonWord(item) ?? (item.level === 'high' ? 'High risk' : 'Private'))
   const cls = isKey ? 'key' : (item.reason ?? item.level)
-  const isStack = item.isStack === true
   return {
     class: cls,
     label: maskSecrets(item.title),
     kind: item.kind,
     level: item.level,
-    count: isStack ? Math.max(1, item.count ?? 1) : 1,
+    count: 1,
     word,
   }
 }
 
-/**
- * What this session's conversation would carry into Codex, from the items the
- * session took (the task view). A held note is left out: only its summary
- * entered the conversation. Pure.
- */
-export function crossingOf(view: Pick<TaskView, 'sources'>, to: string): Crossing {
+export function crossingOf(items: readonly MemoryItem[], to: string): Crossing {
   const crossing: Crossing = { to, secrets: 0, classes: {}, words: {}, items: [] }
-  for (const item of view.sources.flatMap(source => source.items)) {
+  const unique = new Map<string | number, CrossingRow>()
+  for (const item of items) {
     if (isHeldNote(item)) continue
     const row = rowOf(item)
-    if (row === undefined) continue
+    if (!row) continue
+    const key = item.ref ? item.source + '/' + item.ref : unique.size
+    const before = unique.get(key)
+    if (!before || weightOf(row) > weightOf(before)) unique.set(key, row)
+  }
+  for (const row of unique.values()) {
     if (row.class === 'key') crossing.secrets += row.count
     else crossing.classes[row.class] = (crossing.classes[row.class] ?? 0) + row.count
     crossing.items.push(row)
   }
   crossing.items.sort((a, b) => weightOf(b) - weightOf(a))
   return crossing
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
 function plural(count: number, noun: string): string {
@@ -126,7 +114,7 @@ export function mergeCrossings(checked: Crossing, taken: Crossing): Crossing {
 const MAX_ITEMS = 5
 const MENTIONS_SHOWN = 4
 
-export function mentionsOf(crossing: Crossing, order: readonly string[] = classOrder((taskRules() ?? RULES).policy)): string[] {
+export function mentionsOf(crossing: Crossing, order: readonly string[] = classOrder()): string[] {
   const shown = new Set(crossing.items.slice(0, MAX_ITEMS).map(row => row.word.toLowerCase()))
   const rank = (name: string): number => (order.includes(name) ? order.indexOf(name) : order.length)
   const named = Object.entries(crossing.words).filter(([name, count]) => count > 0 && name !== 'secret' && name !== 'key').map(([name]) => name)
@@ -144,8 +132,6 @@ export function mentionsLine(words: readonly string[]): string {
   const more = words.length - MENTIONS_SHOWN
   return `Also mentions ${words.slice(0, MENTIONS_SHOWN).join(', ')}${more > 0 ? ` and ${more} more` : ''}`
 }
-
-// ------------------------------------------------------------ the command's answers
 
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
 
@@ -189,7 +175,6 @@ function validPrepared(value: unknown, direction: Direction, source: string, des
     Array.isArray(packet.tools) && packet.tools.every(tool => isRecord(tool) && named(tool.name) && typeof tool.input === 'string')
 }
 
-/** Read only a complete JSON answer from the command. */
 export function jsonOf(stdout: string): unknown {
   try { return JSON.parse(stdout) } catch { return undefined }
 }
@@ -201,7 +186,6 @@ export function errorOf(ran: { stdout: string; stderr: string }): string {
   return ERRORS.find(message => last === `kite: ${message}`) ?? NO_ANSWER
 }
 
-/** The `kite` executable kite.json names, when the file and the executable are there. */
 export async function kiteCommandOf($: Dollar): Promise<string | undefined> {
   try {
     const folder = await kiteHomeOf($)
@@ -210,7 +194,7 @@ export async function kiteCommandOf($: Dollar): Promise<string | undefined> {
     const kite = isRecord(json) ? json.kite : undefined
     if (typeof kite !== 'string' || !isAbsolutePath(kite)) return undefined
     if (await windowsHost($) || isWindowsPath(folder) || isWindowsPath(kite)) {
-      if (!isWindowsExecutable(kite, 'either')) return undefined
+      if (!isWindowsExecutable(kite)) return undefined
     }
     return (await $.fs.exists(kite)) ? kite : undefined
   } catch {
@@ -218,7 +202,6 @@ export async function kiteCommandOf($: Dollar): Promise<string | undefined> {
   }
 }
 
-/** Runs `kite handoff ...` with --json and reads its answer; a refusal or a failure is one short line. */
 async function runKite($: Dollar, argv: readonly string[], input?: unknown): Promise<{ json: Record<string, unknown> } | { error: string }> {
   try {
     const ran = await $.process.run([...argv, '--json'], { timeoutMs: RUN_MS, ...(input === undefined ? {} : { stdin: JSON.stringify(input) }) })
@@ -237,7 +220,15 @@ async function transcriptOf($: Dollar): Promise<string> {
   return ['win32', 'windows'].includes(platform) && isWindowsPath(transcriptPath) ? transcriptPath.replace(/\//g, '\\') : transcriptPath
 }
 
-type Checked = { handoff: Prepared; crossing: Crossing }
+async function currentProvider($: Dollar): Promise<string> {
+  const { kind } = await $.session.identity()
+  if (kind === 'bedrock') return 'Amazon Bedrock'
+  if (kind === 'vertex') return 'Google Vertex AI'
+  if (kind === 'foundry') return 'Microsoft Foundry'
+  return 'Anthropic'
+}
+
+type Checked = { handoff: Prepared; crossing: Crossing; order: readonly string[] }
 
 async function check($: Dollar, sessionId: string, kite: string, thread?: string): Promise<Checked> {
   const direction = thread === undefined ? 'to-codex' : 'from-codex'
@@ -246,18 +237,23 @@ async function check($: Dollar, sessionId: string, kite: string, thread?: string
   const destination = direction === 'to-codex' ? 'Codex' : sessionId
   let provider: string | undefined
   let taken: Crossing | undefined
-  let snapshot: Awaited<ReturnType<typeof handoffView>>
+  let snapshot: Awaited<ReturnType<typeof handoffSnapshot>>
   if (direction === 'to-codex') {
+    const controller = new AbortController()
     let timer: ReturnType<Dollar['clock']['after']> | undefined
     snapshot = await Promise.race([
-      handoffView($, sessionId),
+      handoffSnapshot($, sessionId, controller.signal),
       new Promise<undefined>(resolve => { timer = $.clock.after(20_000, () => resolve(undefined)) }),
-    ]).catch(() => undefined).finally(() => timer?.cancel())
+    ]).catch(() => undefined).finally(() => {
+      controller.abort()
+      timer?.cancel()
+    })
     if (!snapshot) throw new Error(INCOMPLETE)
-    taken = crossingOf(snapshot.view, '')
+    taken = crossingOf(snapshot.items, '')
   } else {
     provider = await currentProvider($)
   }
+  const classes = snapshot?.classes ?? await handoffClasses($)
   const labels = taken?.items.flatMap(row => [row.label, row.word, row.class])
   const args = provider === undefined ? ['--transcript', source] : [source, '--destination', destination, '--provider', provider]
   const checked = await runKite($, [kite, 'handoff', direction, ...args, '--prepare'], labels)
@@ -286,7 +282,7 @@ async function check($: Dollar, sessionId: string, kite: string, thread?: string
     }
     handoff.crossing = { to: crossing.to, secrets: crossing.secrets, classes: crossing.classes, items }
   } else if (handoff.direction === 'from-codex') {
-    const names = sensitiveNames(await toolItems($, handoff.packet.tools))
+    const names = sensitiveNames(handoff.packet.tools, classes)
     const counts: Record<string, number> = {}
     for (const row of names) counts[row.class] = (counts[row.class] ?? 0) + row.count
     crossing.classes = { ...crossing.classes }
@@ -296,10 +292,10 @@ async function check($: Dollar, sessionId: string, kite: string, thread?: string
     handoff.crossing.items.push(...names.map(row => ({ class: row.class, label: row.label || row.kind })))
   }
   if (await $.session.id() !== sessionId) throw new Error(CHANGED)
-  return { handoff, crossing }
+  return { handoff, crossing, order: classOrder(classes) }
 }
 
-function question({ handoff, crossing }: Checked): string {
+function question({ handoff, crossing, order }: Checked): string {
   const where = handoff.direction === 'to-codex' ? 'in Codex' : 'from Codex'
   const lines = [`This conversation goes to ${crossing.to}.`]
   if (handoff.direction === 'to-codex' && crossing.secrets > 0) lines.push('Codex reads the original key values.')
@@ -308,7 +304,7 @@ function question({ handoff, crossing }: Checked): string {
     lines.push(`${row.word} · ${label}`.replace(/\s+/g, ' '))
   }
   if (crossing.items.length > MAX_ITEMS) lines.push(`+${crossing.items.length - MAX_ITEMS} more`)
-  const mentions = mentionsLine(mentionsOf(crossing))
+  const mentions = mentionsLine(mentionsOf(crossing, order))
   if (mentions) lines.push(mentions)
   lines.push(`Continue ${where}?`)
   return lines.join('\n')
@@ -402,8 +398,8 @@ export async function continueWithMessage($: Dollar, thread: string): Promise<{ 
   return context === undefined ? { drop: text } : { text, context }
 }
 
-export function toolCall({ name, input }: Tool): Call | undefined {
-  if (!input.trim() || input.length >= 120 || input.endsWith('…')) return undefined
+export function toolCall({ name, input }: Tool, allowClipped = false) {
+  if (!input.trim() || !allowClipped && (input.length >= 120 || input.endsWith('…'))) return undefined
   if (name === 'shell') return { tool: 'Bash', input: { command: input } }
   if (name === 'view image') return { tool: 'Read', input: { file_path: input } }
   if ((name === 'Bash' || name === 'PowerShell') && input.startsWith('command: ')) return { tool: 'Bash', input: { command: input.slice(9) } }
@@ -411,15 +407,12 @@ export function toolCall({ name, input }: Tool): Call | undefined {
   return undefined
 }
 
-function sensitiveNames(items: readonly MemoryItem[]): CrossingRow[] {
+function sensitiveNames(tools: readonly Tool[], classes: DisplayClasses): CrossingRow[] {
   const rows: CrossingRow[] = []
-  const seen = new Set<string>()
-  for (const item of items) {
-    const key = memoryKey(item)
-    if (seen.has(key)) continue
-    seen.add(key)
+  for (const path of new Set(tools.flatMap(pathsInTool))) {
+    const item = namedFile(path, classes)
+    if (!item) continue
     const isKey = item.kind === 'key' || item.source === 'keys'
-    if (!isKey && item.level === 'ordinary') continue
     const word = isKey ? 'Name only' : (reasonWord(item) ?? (item.level === 'high' ? 'High risk' : 'Private'))
     rows.push({
       class: isKey ? 'key' : (item.reason ?? item.level), label: maskSecrets(item.title), kind: item.kind,
@@ -436,66 +429,19 @@ function argumentPaths(value: unknown, key = ''): string[] {
   return isRecord(value) ? Object.entries(value).flatMap(([name, field]) => argumentPaths(field, name)) : []
 }
 
-/** A visible path can cross even when the tool edited a file or its command was clipped. */
-function pathsInTool({ name, input }: Tool, cwd: string, home: string, rules: Rules): string[] {
+function pathsInTool(tool: Tool): string[] {
+  const { name, input } = tool
+  const call = toolCall(tool, true)
+  if (call?.input.file_path) return [call.input.file_path]
   if (name === 'edit') return input.split(', ')
-  if (name === 'view image') return [input]
-  if (['Read', 'Edit', 'Write', 'MultiEdit', 'NotebookRead', 'NotebookEdit'].includes(name) && input.startsWith('file: ')) return [input.slice(6)]
+  if (['Edit', 'Write', 'MultiEdit', 'NotebookRead', 'NotebookEdit'].includes(name) && input.startsWith('file: ')) return [input.slice(6)]
   const args = jsonOf(input.startsWith('input: ') ? input.slice(7) : input)
-  let command: string | undefined
-  if (name === 'shell') command = input
-  if (name === 'Bash' || name === 'PowerShell') {
-    if (input.startsWith('command: ')) command = input.slice(9)
-    else if (isRecord(args) && typeof args.command === 'string') command = args.command
-  }
+  let command = call?.input.command
+  if ((name === 'Bash' || name === 'PowerShell') && isRecord(args) && typeof args.command === 'string') command = args.command
   if (!command) return argumentPaths(args)
-  const paths = parseCommand(command, cwd, home, rules)
-  return [...paths.reads, ...paths.lists, ...paths.writes, ...paths.uploads]
+  return shellPaths(command)
 }
 
-/** Apply the current policy to the name alone, even outside the person's usual file roots. */
-function sensitiveFileName(path: string, id: string, home: string, rules: Rules): MemoryItem | undefined {
-  const title = path.split(/[\\/]/).at(-1)
-  if (!title || title === '…') return undefined
-  const isKeyFile = secretFileRule(path, home, rules) !== undefined
-  const item: MemoryItem = {
-    id, toolUseId: id, ref: path, title, depth: 'name', level: 'ordinary',
-    source: isKeyFile ? 'keys' : 'files', kind: isKeyFile ? 'key' : 'doc', hasNoKeyValue: isKeyFile,
-  }
-  const judged = judgeItem(item, rules)
-  return judged.level === 'ordinary' ? undefined : { ...item, ...judged }
-}
-
-/** Classify what each typed input carries before offering the move. */
-async function toolItems($: Dollar, tools: readonly Tool[]): Promise<MemoryItem[]> {
-  if (tools.length === 0) return []
-  try {
-    const [cwd, home, { rules }] = await Promise.all([$.session.cwd(), homeOf($), userRulesOf($)])
-    const repos = repoResolver($)
-    // No fingerprint of these calls is kept: a salt of their own, gone with them.
-    const ctx = { cwd, home, cwdRepo: await repos.resolve(cwd), salt: crypto.randomUUID(), repoOf: (path: string) => repos.lookup(path) }
-    const items: MemoryItem[] = []
-    for (const [i, tool] of tools.entries()) {
-      const id = `codex-line-${i}`
-      const call = toolCall(tool)
-      const named = call && { ...call, id }
-      const found = named ? extractItems(named, await judge(named, ctx, rules), ctx, rules) : []
-      items.push(...found)
-      for (const path of new Set(pathsInTool(tool, cwd, home, rules))) {
-        if (!path.trim()) continue
-        const abs = resolvePath(path, cwd, home)
-        if (found.some(item => item.ref === abs)) continue
-        const name = sensitiveFileName(abs, id, home, rules)
-        if (name) items.push(name)
-      }
-    }
-    return items
-  } catch {
-    throw new Error(INCOMPLETE)
-  }
-}
-
-/** Heads the row the model reads, so it knows where the conversation came from. */
 function packetText(packet: Packet): string {
   const lines = [`Continuing a Codex conversation: ${packet.title}`]
   if (packet.omitted) lines.push(`${packet.omitted} earlier turn${packet.omitted === 1 ? '' : 's'} left out.`)

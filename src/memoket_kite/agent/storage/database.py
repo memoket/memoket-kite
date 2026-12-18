@@ -22,7 +22,7 @@ from memoket_kite._durable import (
     sidecar_folder,
     suffix_stem,
 )
-from memoket_kite.agent.notes import read_deadline
+from memoket_kite.agent.deadline import read_deadline
 from memoket_kite.agent.storage import DamagedMemory, schema
 from memoket_kite.errors import StorageError
 

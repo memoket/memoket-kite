@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import os
 import xml.etree.ElementTree as ET
-from dataclasses import replace
 from datetime import date
 from pathlib import Path
 from typing import Iterable
@@ -36,7 +35,7 @@ from memoket_kite.research.query import (
 PathInput = str | os.PathLike[str]
 
 
-def _validated_reference_date(value: str | None, error_type) -> str:
+def validate_reference_date(value: str | None, error_type) -> str:
     if value is None:
         return ""
     if not isinstance(value, str):
@@ -364,6 +363,16 @@ class CodebookInspector:
         return self.fact(fact_id).sources
 
 
+def _validate_query(question: str, evidence_limit: int, reference_date: str | None) -> str:
+    if isinstance(evidence_limit, bool) or not isinstance(evidence_limit, int):
+        raise InvalidQueryError("evidence_limit must be an integer")
+    if evidence_limit < 0:
+        raise InvalidQueryError("evidence_limit cannot be negative")
+    if not str(question).strip():
+        raise InvalidQueryError("question cannot be empty")
+    return validate_reference_date(reference_date, InvalidQueryError)
+
+
 class Reasoner:
     """Natural-language retrieval and evidence-backed answering over a Codebook."""
 
@@ -385,7 +394,7 @@ class Reasoner:
         self._profile = profile
         self._model = str(model)
         self._answer_model = str(answer_model or model)
-        self._reference_date = _validated_reference_date(reference_date, ReasonerConfigurationError)
+        self._reference_date = validate_reference_date(reference_date, ReasonerConfigurationError)
 
     def retrieve(
         self,
@@ -394,17 +403,7 @@ class Reasoner:
         evidence_limit: int = 0,
         reference_date: str | None = None,
     ) -> RetrievalResult:
-        if isinstance(evidence_limit, bool) or not isinstance(evidence_limit, int):
-            # The `< 0` test below cannot carry this alone: `1.5 < 0` and
-            # `True < 0` both evaluate, letting a float or a bool through into
-            # the row budget, and a str raises a bare TypeError out of the
-            # comparison rather than this error.
-            raise InvalidQueryError("evidence_limit must be an integer")
-        if evidence_limit < 0:
-            raise InvalidQueryError("evidence_limit cannot be negative")
-        if not str(question).strip():
-            raise InvalidQueryError("question cannot be empty")
-        requested_date = _validated_reference_date(reference_date, InvalidQueryError)
+        requested_date = _validate_query(question, evidence_limit, reference_date)
         try:
             # Keep model-provider initialization out of ``import memoket_kite``.
             from memoket_kite.pipeline.retrieve import retrieve
@@ -443,17 +442,7 @@ class Reasoner:
         evidence_limit: int = 0,
         reference_date: str | None = None,
     ) -> AnswerResult:
-        if isinstance(evidence_limit, bool) or not isinstance(evidence_limit, int):
-            # The `< 0` test below cannot carry this alone: `1.5 < 0` and
-            # `True < 0` both evaluate, letting a float or a bool through into
-            # the row budget, and a str raises a bare TypeError out of the
-            # comparison rather than this error.
-            raise InvalidQueryError("evidence_limit must be an integer")
-        if evidence_limit < 0:
-            raise InvalidQueryError("evidence_limit cannot be negative")
-        if not str(question).strip():
-            raise InvalidQueryError("question cannot be empty")
-        requested_date = _validated_reference_date(reference_date, InvalidQueryError)
+        requested_date = _validate_query(question, evidence_limit, reference_date)
         try:
             # Keep model-provider initialization out of ``import memoket_kite``.
             from memoket_kite.pipeline.answer import answer
@@ -475,17 +464,6 @@ class Reasoner:
                 self._codebook._store,
                 raw.get("pack_rows") or (),
                 cited_ids=cited,
-            )
-            # Some internal return paths do not retain all source IDs in
-            # pack_rows. Recompute the marker without changing evidence order.
-            evidence = tuple(
-                replace(
-                    item,
-                    cited=item.cited
-                    or item.id in cited
-                    or bool(cited.intersection(item.source_ids)),
-                )
-                for item in evidence
             )
             return AnswerResult(
                 question=str(raw.get("question") or question),

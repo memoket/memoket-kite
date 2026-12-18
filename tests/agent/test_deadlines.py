@@ -11,14 +11,13 @@ from types import SimpleNamespace
 import pytest
 
 from memoket_kite import _platform
-from memoket_kite.agent import PERSON, attached
+from memoket_kite.agent import PERSON, attached, attached_rows
 from memoket_kite.agent.mcp import create_server
 from memoket_kite.agent.notes import Deadline, QueryTimeout
 from memoket_kite.agent.storage import locks, receipt_log, receipts
 from memoket_kite.agent.storage.notes.records import Snapshot
 from tests.fake_windows import windows_environment
 
-from .helpers import anyio_backend as anyio_backend
 from .helpers import read_receipts, remember_id, write_book
 
 
@@ -111,7 +110,7 @@ def test_windows_writer_waits_past_read_deadline(open_as, monkeypatch):
 
 def _snapshot(reader, monkeypatch, count, text):
     remember_id(reader, text)
-    (seed,) = reader._snapshot().notes
+    (seed,) = reader._cache.snapshot().notes
     snapshot = Snapshot(tuple(replace(seed, id=f"note{i}") for i in range(count)))
     monkeypatch.setattr(reader._file, "snapshot", lambda seen: snapshot)
 
@@ -121,17 +120,19 @@ def test_timeout_keeps_classification_progress(open_as, monkeypatch):
     _snapshot(reader, monkeypatch, 140, "Meeting at noon.")
 
     def timer(seconds):
-        start = len(reader._recognized)
-        return Deadline(seconds, lambda: seconds if len(reader._recognized) >= start + 32 else 0)
+        start = len(reader._cache.recognized)
+        return Deadline(
+            seconds, lambda: seconds if len(reader._cache.recognized) >= start + 32 else 0
+        )
 
     monkeypatch.setattr("memoket_kite.agent.memory.Deadline", timer)
     for _ in range(2):
-        before = len(reader._recognized)
+        before = len(reader._cache.recognized)
         with pytest.raises(QueryTimeout):
             reader.recall("meeting")
-        assert len(reader._recognized) > before
+        assert len(reader._cache.recognized) > before
     assert reader.recall("meeting")["notes"]
-    assert len(reader._recognized) == 140
+    assert len(reader._cache.recognized) == 140
 
 
 @pytest.mark.parametrize("change", [None, "book", "policy"])
@@ -148,7 +149,7 @@ def test_timeout_resumes_inside_one_attached_note(
     reader = open_as()
     remember_id(reader, "Calendar date confirmed.")
     seen = []
-    recognize = attached.recognize
+    recognize = attached_rows.recognize
 
     def timed(field, *args, **kwargs):
         if field.startswith("Sprint "):
@@ -158,13 +159,13 @@ def test_timeout_resumes_inside_one_attached_note(
     def timer(seconds):
         return Deadline(seconds, lambda: len(seen) / 10)
 
-    monkeypatch.setattr(attached, "recognize", timed)
+    monkeypatch.setattr(attached_rows, "recognize", timed)
     monkeypatch.setattr("memoket_kite.agent.memory.Deadline", timer)
     plan = {"select": "count", "where": {"part": ["notes"]}, "all_projects": True}
     with pytest.raises(QueryTimeout):
         reader.query(plan)
     assert seen == list(range(100))
-    assert not reader._recognized
+    assert not reader._cache.recognized
     assert read_receipts(reader)[-1]["stopped"] == 1
     assert not reader.overview()["attached"]["attached"]
     if change == "book":
@@ -239,13 +240,13 @@ def test_review_uses_one_usage_snapshot_before_receipt(memory_as, clock, monkeyp
     clock.advance(days=120)
     for _ in range(receipt_log.KEEP):
         memory.query({"select": "count"})
-    since = memory._usage_snapshot()[1]
+    since = memory._cache.usage_snapshot()[1]
     with monkeypatch.context() as patch:
         patch.setattr(receipt_log, "read", lambda path: pytest.fail("unexpected usage rescan"))
         result = memory.review()
     assert result["notes"][0]["why"] == "unused"
     assert result["usage_since"] == since
-    assert memory._usage_snapshot()[1] != since
+    assert memory._cache.usage_snapshot()[1] != since
 
 
 def test_query_times_out_before_attachment_writer_finishes(open_as, owner, tmp_path, monkeypatch):

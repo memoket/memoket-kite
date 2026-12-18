@@ -7,7 +7,7 @@ from contextlib import AbstractContextManager
 from pathlib import Path
 
 from memoket_kite import _durable
-from memoket_kite.agent.notes import read_deadline
+from memoket_kite.agent.deadline import read_deadline
 
 
 def exclusive_lock(

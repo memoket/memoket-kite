@@ -75,10 +75,10 @@ def fact_from_stored(item: "StoredEvidence") -> Fact:
 class Answer:
     """An answer together with the evidence it stands on.
 
-    ``text`` alone is what ``Memory.answer`` returns; this object is for
-    callers who need an auditable result — the retrieved Facts and the
-    provenance IDs the reader cited. A citation may name a Fact, a raw source
-    line, or a deduplicated instance rendered in the evidence pack. Raw lines
+    ``Memory.answer`` returns only ``text``. This object also includes
+    the retrieved Facts and the provenance IDs the reader cited. A citation
+    may name a Fact, a raw source line, or a deduplicated instance
+    rendered in the evidence pack. Raw lines
     and instances are intentionally not coerced into ``Fact`` objects, so
     their IDs can appear in ``citations`` without a matching item in
     ``evidence``. Evidence is the retrieved basis for the answer, not a proof

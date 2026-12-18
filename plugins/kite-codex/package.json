@@ -9,7 +9,6 @@
     "test": "node --test test/*.test.mjs"
   },
   "devDependencies": {
-    "esbuild": "0.28.1",
-    "smol-toml": "1.4.2"
+    "esbuild": "0.28.1"
   }
 }

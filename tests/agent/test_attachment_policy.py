@@ -6,10 +6,9 @@ import pytest
 
 from memoket_kite import KiteError
 from memoket_kite._durable import sidecar_folder
-from memoket_kite.agent import PERSON, AgentMemory, attached
+from memoket_kite.agent import PERSON, AgentMemory, attached_rows
 
 from .helpers import read_receipts, write_book
-from .helpers import terminal as terminal
 
 
 def _write(agent):
@@ -96,14 +95,14 @@ def test_conversation_reuses_warm_attachment_recognition(
     agent = open_as()
     assert agent.overview()["attached"]["attached"][0]["notes"] == 200
     recognized = []
-    original = attached.recognize
+    original = attached_rows.recognize
 
     def record(text, *args, **kwargs):
         if text.startswith("Project note "):
             recognized.append(text)
         return original(text, *args, **kwargs)
 
-    monkeypatch.setattr(attached, "recognize", record)
+    monkeypatch.setattr(attached_rows, "recognize", record)
     _write(agent)
     _write(agent)
     assert not recognized

@@ -15,8 +15,6 @@ from memoket_kite.agent.notes import MAX_IDS
 from memoket_kite.agent.storage import receipt_log, receipts
 
 from .helpers import answer_with, fail_grant_save, read_receipts, remember_id, write_book
-from .helpers import anyio_backend as anyio_backend
-from .helpers import backend as backend
 
 sdk = pytest.importorskip("mcp")
 Client, types = sdk.Client, sdk.types

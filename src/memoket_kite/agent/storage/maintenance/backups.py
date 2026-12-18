@@ -76,15 +76,12 @@ def _loadable_snapshots(file: MemoryFile) -> list[tuple[Path, bytes, ET.Element]
 
 
 def usable(
-    file: MemoryFile, salts: Sequence[bytes | None] | None
-) -> tuple[Path, bytes, bytes | None, ET.Element] | None:
-    """Find the newest valid snapshot, optionally requiring a matching salt."""
+    file: MemoryFile, salt: bytes | None, *, drop_fingerprints: bool
+) -> tuple[Path, bytes, ET.Element] | None:
+    """Require a matching salt, even when missing, unless discarding fingerprints."""
     for version, data, root in _loadable_snapshots(file):
-        if salts is None:
-            return version, data, None, root
-        salt = _matching(root, salts)
-        if salt is not False:
-            return version, data, salt, root
+        if drop_fingerprints or salt_problem(root, salt, "kept") is None:
+            return version, data, root
     return None
 
 

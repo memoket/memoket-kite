@@ -4,8 +4,9 @@ import pytest
 
 from memoket_kite import StorageError
 from memoket_kite.agent import NoteInput
+from memoket_kite.agent.operations import recovery
 from memoket_kite.agent.storage import store
-from memoket_kite.agent.storage.maintenance import archive, recovery
+from memoket_kite.agent.storage.maintenance import archive
 from memoket_kite.agent.storage.maintenance.recovery import export_memory, import_memory
 
 from .sqlite_helpers import write_legacy

@@ -15,9 +15,9 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
 from memoket_kite import __version__, _platform, _process
+from memoket_kite.agent.hosts.registration import APP_CODEX
 from memoket_kite.errors import KiteError
 
-APP_CODEX = Path("/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex")
 REQUEST_TIMEOUT = 30.0
 
 # The Claude Code plugin displays only recognized handoff errors.

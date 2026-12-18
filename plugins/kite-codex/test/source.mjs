@@ -10,3 +10,10 @@ export async function importSource(relativePath) {
   })
   return import('data:text/javascript;base64,' + Buffer.from(outputFiles[0].contents).toString('base64'))
 }
+
+export function event(id, tool, input, output) {
+  return {
+    hook_event_name: 'PostToolUse', session_id: 'sample-thread', cwd: '/fictional/work',
+    tool_name: tool, tool_use_id: id, tool_input: input, tool_response: output,
+  }
+}

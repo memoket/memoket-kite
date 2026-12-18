@@ -4,6 +4,7 @@ import contextlib
 import json
 import os
 import socket
+from importlib import import_module
 
 import pytest
 
@@ -49,6 +50,28 @@ def test_locomo_main_accepts_its_own_arguments(corpus, tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize(
+    ("dataset", "selection"), [("locomo", ["--samples", "0"]), ("longmemeval", ["--n", "0"])]
+)
+def test_evaluators_copy_only_the_supplied_answer_fields(corpus, monkeypatch, dataset, selection):
+    evaluate = import_module(f"benchmarks.{dataset}.evaluate")
+    fields = {"answerable_by_construction": False, "answer_pre_postproc": "Basil", "postproc": []}
+    answers = iter([{"answer": "Basil", **fields}, {"answer": "May"}, {"answer": "Unknown"}])
+    monkeypatch.setattr(evaluate, "answer", lambda *args, **kwargs: next(answers))
+    assert evaluate.main([*selection, "--workers", "1", "--tag", "unit"]) == 0
+    (output,) = (corpus / f"{dataset}-unit").glob("results*.jsonl")
+    first, *rest = map(json.loads, output.read_text(encoding="utf-8").splitlines())
+    assert {key: first[key] for key in fields} == fields
+    assert rest and all(fields.keys().isdisjoint(row) for row in rest)
+
+
+def _reject_before_run(evaluate, run_root, monkeypatch, extra):
+    monkeypatch.setattr(evaluate, "RESULTS_ROOT", run_root)
+    with pytest.raises(SystemExit):
+        evaluate.main(extra)
+    assert not run_root.exists()
+
+
+@pytest.mark.parametrize(
     "extra",
     [
         ["--workers", "0", "--samples", "0"],
@@ -63,11 +86,7 @@ def test_locomo_rejects_invalid_run_identity_before_creating_it(
 ):
     from benchmarks.locomo import evaluate
 
-    run_root = tmp_path / "invalid-locomo-runs"
-    monkeypatch.setattr(evaluate, "RESULTS_ROOT", run_root)
-    with pytest.raises(SystemExit):
-        evaluate.main(extra)
-    assert not run_root.exists()
+    _reject_before_run(evaluate, tmp_path / "invalid-locomo-runs", monkeypatch, extra)
 
 
 @pytest.mark.parametrize(
@@ -83,11 +102,7 @@ def test_longmemeval_rejects_invalid_run_identity_before_creating_it(
 ):
     from benchmarks.longmemeval import evaluate
 
-    run_root = tmp_path / "invalid-longmemeval-runs"
-    monkeypatch.setattr(evaluate, "RESULTS_ROOT", run_root)
-    with pytest.raises(SystemExit):
-        evaluate.main(extra)
-    assert not run_root.exists()
+    _reject_before_run(evaluate, tmp_path / "invalid-longmemeval-runs", monkeypatch, extra)
 
 
 def test_longmemeval_build_clears_a_stale_failure_marker(tmp_path, monkeypatch):
@@ -173,8 +188,11 @@ def test_locomo_refuses_a_colliding_tag_without_touching_provenance(corpus, tmp_
     assert json.loads((result_dir / "manifest.json").read_text()) == {"sentinel": "original"}
 
 
-def test_an_unknown_postproc_rule_fails_before_any_question_is_answered(tmp_path, monkeypatch):
-    from benchmarks.longmemeval import evaluate
+@pytest.mark.parametrize("dataset", ["longmemeval", "locomo"])
+def test_an_unknown_postproc_rule_fails_before_any_question_is_answered(
+    tmp_path, monkeypatch, dataset
+):
+    evaluate = import_module(f"benchmarks.{dataset}.evaluate")
 
     monkeypatch.setattr(evaluate, "RESULTS_ROOT", tmp_path)
     monkeypatch.setenv("KITE_POSTPROC", "premise,hedeg")
@@ -182,10 +200,15 @@ def test_an_unknown_postproc_rule_fails_before_any_question_is_answered(tmp_path
     def explode(*args, **kwargs):
         raise AssertionError("a question was answered despite an unknown rule")
 
-    monkeypatch.setattr(evaluate, "select_indices", explode)
+    if dataset == "longmemeval":
+        monkeypatch.setattr(evaluate, "select_indices", explode)
+        selection = ["--n", "1"]
+    else:
+        monkeypatch.setattr(evaluate, "_load_dataset", explode)
+        selection = ["--samples", "0"]
     with pytest.raises(ValueError, match="hedeg"):
-        evaluate.main(["--n", "1", "--tag", "unit-fail", "--workers", "1"])
-    assert not (tmp_path / "longmemeval-unit-fail").exists()
+        evaluate.main([*selection, "--tag", "unit-fail", "--workers", "1"])
+    assert not (tmp_path / f"{dataset}-unit-fail").exists()
 
 
 def test_the_question_sampler_returns_the_size_it_was_asked_for():

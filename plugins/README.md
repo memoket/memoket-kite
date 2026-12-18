@@ -1,16 +1,16 @@
 # Contributing to the KITE plugins
 
-The Claude Code and Codex plugins share the rules for identifying memories, judging sensitivity and matching later outbound payloads. Each host supplies its own tool events and displays the results.
+Both plugins display the results of local `kite_memory` calls. [The memory server](../docs/architecture.md) decides which notes a caller may read.
 
-| Area | Where to start |
-| --- | --- |
-| Shared engine | `kite/hooks/classify.ts` classifies each tool call. `items.ts` and `sensitivity.ts` identify memories and risk. `task.ts` keeps the session ledger and `carry.ts` matches outbound payloads. |
-| Policy | `kite/hooks/policy.ts` validates and merges overrides. The default profile, schema and conformance cases live in [governance/](../governance/README.md). |
-| Claude Code | `kite/hooks/register.tsx` connects Claude events and UI. `capture.ts` handles live calls and transcript replay. `cards.ts` selects disclosed fields for `ui/card.ts`. See the [Claude Code install and test guide](kite/README.md). |
-| Codex | `kite-codex/src/adapter.ts` maps Codex tool calls to the shared engine. `src/alerts.ts` returns a notice through the synchronous `PostToolUse` hook. See the [Codex install and test guide](kite-codex/README.md). |
+- [Claude Code](kite/README.md) registers events in `kite/hooks/register.tsx`. `cards.ts` matches `request_access` questions to held notes. `ui/card.ts` draws the inline and ask cards and the terminal fallback.
+- [Codex](kite-codex/README.md) runs `kite-codex/src/hook.ts` after a memory call. `src/notices.ts` formats one line. Held notes contribute counts and class names only.
+
+Both plugins use `kite/hooks/items.ts` to parse memory results. Accept only the `mcp__kite_memory__` prefix and an exact tool name from [the shared examples](kite/hooks/fixtures/agent.ts). Check both `notes` and `review.notes`, count each note once and keep held text and titles hidden.
+
+In Claude Code, `commands.ts` accepts `/kite codex` and `/kite continue THREAD` from a person. `handoff.ts` runs the [handoff CLI](../docs/handoff.md). Before sending to Codex, the 20-second snapshot check waits for recent KITE memory reads. Each CLI process has a separate 120-second limit. In either direction the plugin asks about flagged items and stops if the check is incomplete.
 
 Shared code lives inside the Claude plugin so Claude can load that directory directly. The Codex build bundles the shared modules it imports. When changing shared behavior, add deterministic coverage, rebuild the Codex distribution and run both host suites. Use fictional fixtures and assemble key-shaped test values at runtime. Keep private paths, transcripts and credentials out of fixtures and issue reports.
 
-After editing a profile or case in `governance/`, run `node governance/sync.mjs` from the repository root. It updates the Python package data and the plugin's `policy-data.ts` and `fixtures/conformance.ts`. Run `kite policy test` to verify the cases. CI checks the generated files with `node governance/sync.mjs --check`.
+For the shared [policy cases](../governance/README.md#conformance), edit the sources in `governance/`, then run `node governance/sync.mjs` and `kite policy test` from the repository root. CI checks the generated files with `node governance/sync.mjs --check`.
 
 Keep pull requests focused. Discuss public API changes in an issue and report vulnerabilities privately. See the [repository contribution guide](../CONTRIBUTING.md) and [security policy](../SECURITY.md).

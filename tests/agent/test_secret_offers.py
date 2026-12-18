@@ -16,9 +16,6 @@ from memoket_kite.errors import StorageError
 from memoket_kite.governance.conformance import generated_key
 
 from .helpers import answer_with, assert_absent_from_files, read_receipts
-from .helpers import anyio_backend as anyio_backend
-from .helpers import backend as backend
-from .helpers import terminal as terminal
 
 Client = pytest.importorskip("mcp").Client
 

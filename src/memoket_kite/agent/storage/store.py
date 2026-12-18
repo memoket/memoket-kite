@@ -147,8 +147,7 @@ class MemoryFile:
     @contextmanager
     def index_write(self) -> Iterator[sqlite3.Connection]:
         """Update local access records while holding the memory lock."""
-        if (pending := self.sidecar.pending_import()) is not None:
-            raise StorageError(self.sidecar.pending_message(pending))
+        self.sidecar.check_pending_import()
         if sql.exists(self.path):
             with self.current_database(write=True) as db:
                 yield db
@@ -580,9 +579,7 @@ class MemoryFile:
             except DamagedMemory as error:
                 raise DamagedMemory(f"{error}. {self.sidecar.repair_hint()}") from error
         with self.locked(), ExitStack() as stack:
-            pending = self.sidecar.pending_import()
-            if pending is not None:
-                raise StorageError(self.sidecar.pending_message(pending))
+            self.sidecar.check_pending_import()
             self.sidecar.remove_staged()
             self.migrate()
             existing = sql.exists(self.path)

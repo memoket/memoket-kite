@@ -4,6 +4,7 @@
 binds an agent name and a project.
 The name attributes calls for policy and receipts. It does not authenticate
 a process. File permissions and host isolation protect the underlying files.
+See [the write and read paths](architecture.md) for the service boundaries.
 
 ## Connect an agent
 
@@ -32,8 +33,8 @@ kite mcp --agent editor --project /path/to/project
 ```
 
 Use `overview` to check the project and its attachments. Use `recall`,
-`query` and `history` to read notes and attached facts. The policy applies
-before search. A held note can appear as a card. With `request_access`,
+`query` and `history` to read notes and attached facts. KITE records note classes at write time and evaluates
+the current policy before search. A held note can appear as a card. With `request_access`,
 the agent can ask the person for eligible current notes in this project.
 Expired and superseded notes are ineligible.
 
@@ -134,7 +135,7 @@ provider without the agent server's screening.
 
 ## Engine evaluation
 
-`kite-mcp` is the engine's evaluation server for benchmarks and research.
+`kite-mcp` is the standalone XML evaluation server for benchmarks and research.
 `kite setup` registers only `kite mcp`. When a client starts `kite-mcp` over
 stdio, a one-line notice on stderr points agent users to `kite mcp`.
 Stdout carries MCP messages.

@@ -102,40 +102,19 @@ def corpus(monkeypatch, tmp_path):
         ):
             if hasattr(imported, name):
                 monkeypatch.setattr(imported, name, value)
-    for module, name, value in (
-        (
-            "benchmarks.longmemeval.evaluate",
-            "DATASET",
-            FIXTURE_CORPUS / "datasets" / "longmemeval" / "longmemeval_s_cleaned.json",
-        ),
-        (
-            "benchmarks.longmemeval.score",
-            "DATASET",
-            FIXTURE_CORPUS / "datasets" / "longmemeval" / "longmemeval_s_cleaned.json",
-        ),
-        (
-            "benchmarks.locomo.evaluate",
-            "DATASET",
-            FIXTURE_CORPUS / "datasets" / "locomo" / "locomo10.json",
-        ),
-        (
-            "benchmarks.locomo.score",
-            "DATASET",
-            FIXTURE_CORPUS / "datasets" / "locomo" / "locomo10.json",
-        ),
-    ):
-        imported = importlib.import_module(module)
-        if hasattr(imported, name):
-            monkeypatch.setattr(imported, name, value)
+    datasets = {
+        "locomo": FIXTURE_CORPUS / "datasets" / "locomo" / "locomo10.json",
+        "longmemeval": FIXTURE_CORPUS / "datasets" / "longmemeval" / "longmemeval_s_cleaned.json",
+    }
     sealed = importlib.import_module("benchmarks.reproduce.sealed")
-    monkeypatch.setattr(
-        sealed, "LOCOMO_DATASET", FIXTURE_CORPUS / "datasets" / "locomo" / "locomo10.json"
-    )
-    monkeypatch.setattr(
-        sealed,
-        "LONGMEMEVAL_DATASET",
-        FIXTURE_CORPUS / "datasets" / "longmemeval" / "longmemeval_s_cleaned.json",
-    )
+    for name, path in datasets.items():
+        for action in ("evaluate", "score"):
+            module = importlib.import_module(f"benchmarks.{name}.{action}")
+            if hasattr(module, "DATASET"):
+                monkeypatch.setattr(module, "DATASET", path)
+            if hasattr(module, "CODEBOOK_DIR"):
+                monkeypatch.setattr(module, "CODEBOOK_DIR", FIXTURE_CORPUS / "codebooks" / name)
+        monkeypatch.setattr(sealed, f"{name.upper()}_DATASET", path)
     # `_load_dataset` caches, and both LoCoMo harnesses go through it.
     locomo = importlib.import_module("benchmarks.locomo.evaluate")
     if hasattr(locomo._load_dataset, "cache_clear"):
@@ -143,9 +122,7 @@ def corpus(monkeypatch, tmp_path):
         monkeypatch.setattr(
             locomo,
             "_load_dataset",
-            lambda: json.loads(
-                (FIXTURE_CORPUS / "datasets" / "locomo" / "locomo10.json").read_text()
-            ),
+            lambda: json.loads(datasets["locomo"].read_text(encoding="utf-8")),
         )
         for user in ("benchmarks.locomo.score",):
             imported = importlib.import_module(user)

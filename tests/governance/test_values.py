@@ -433,7 +433,7 @@ def test_value_patterns_match_typescript_and_the_specification():
 
 
 def _assert_value_patterns_match_typescript():
-    hooks = ROOT / "plugins" / "kite" / "hooks"
+    hooks = ROOT / "plugins" / "kite" / "hooks" / "fixtures" / "recognition"
     sources = {
         name: (hooks / f"{name}.ts").read_text("utf-8")
         for name in ("secrets", "values", "sensitivity")

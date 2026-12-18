@@ -1,15 +1,12 @@
-"""Shared fixtures and fakes for memory access tests."""
+"""Shared helpers and fakes for memory access tests."""
 
 import json
 import os
 import stat
-import sys
 from collections.abc import Sequence
 from datetime import datetime, timedelta
 from itertools import count
 from pathlib import Path
-
-import pytest
 
 from memoket_kite.agent import AgentMemory, NoteInput
 from memoket_kite.agent.access import grants, keychain
@@ -18,7 +15,6 @@ from memoket_kite.agent.storage import receipt_log, receipts
 from memoket_kite.agent.storage.accounts.index import IndexNotFlushed
 from memoket_kite.agent.storage.maintenance.archive import read_export
 from memoket_kite.agent.storage.store import MemoryFile
-from memoket_kite.cli import main
 from memoket_kite.errors import StorageError
 
 
@@ -51,20 +47,6 @@ class FakeKeychain:
         if name not in self.values:
             raise keychain.ItemNotFound("missing item")
         del self.values[name]
-
-
-@pytest.fixture
-def terminal(monkeypatch, capsys, demo, home):
-    monkeypatch.chdir(demo.root)
-
-    def run(*args, stdin=True, stdout=True):
-        monkeypatch.setattr(sys.stdin, "isatty", lambda: stdin)
-        monkeypatch.setattr(sys.stdout, "isatty", lambda: stdout)
-        code = main(args)
-        result = capsys.readouterr()
-        return code, result.out, result.err
-
-    return run
 
 
 def secret_refusal(index=0, field="text"):
@@ -123,18 +105,6 @@ HOLD_QUOTES = {"id": "me.hold-quotes", "if": {"speaker": "other"}, "then": "summ
 def hold_health_notes(write_policy):
     hold = {"id": "hold-health", "if": {"class": "health"}, "then": "summary"}
     write_policy({"rules": {"read": [hold]}})
-
-
-@pytest.fixture
-def anyio_backend():
-    return "asyncio"
-
-
-@pytest.fixture
-def backend(monkeypatch):
-    fake = FakeKeychain()
-    monkeypatch.setattr(keychain, "backend", lambda memory: fake)
-    return fake
 
 
 def answer_with(questions, answer):

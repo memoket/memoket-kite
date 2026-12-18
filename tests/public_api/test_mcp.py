@@ -660,7 +660,9 @@ async def test_private_write_failure_stops_remember(memory_path, extraction_prov
     async with Client(create_server(memory_path), raise_exceptions=True) as client:
         result = await client.call_tool("kite_remember", arguments)
     assert result.is_error
-    assert "Could not save private entries" in result.content[0].text
+    assert result.content[0].text.endswith(
+        "StorageError: Could not save private entries. KITE did not call the model provider."
+    )
     assert "CanaryLilac" not in result.model_dump_json() + caplog.text
     extraction_provider.assert_not_called()
     assert memory_path.read_bytes() == before
@@ -1021,7 +1023,18 @@ def test_cli_rejects_invalid_wait_limits(memory_path, capsys, timeout):
     with pytest.raises(SystemExit) as stopped:
         main(["--memory", str(memory_path), "--timeout", timeout, "--check"])
     assert stopped.value.code == 2
-    assert "--timeout" in capsys.readouterr().err
+    output = capsys.readouterr()
+    assert not output.out and "--timeout" in output.err
+    if timeout != "never":
+        assert output.err.endswith("--timeout must be between 1 and 3600 seconds\n")
+
+
+def test_server_accepts_positive_fractional_waits_below_the_cli_minimum(memory_path):
+    create_server(memory_path, timeout=0.2)
+    for timeout in (0, True, float("nan"), 3600.1):
+        with pytest.raises(ConfigurationError) as error:
+            create_server(memory_path, timeout=timeout)
+        assert str(error.value) == "timeout must be positive and at most 3600 seconds"
 
 
 @pytest.mark.parametrize("read_only", [False, True])

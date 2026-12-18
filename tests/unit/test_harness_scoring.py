@@ -131,17 +131,16 @@ def test_a_snapshot_read_once_cannot_drift_between_the_guard_and_the_manifest(tm
 
 
 @pytest.mark.skipif(os.name == "nt", reason="a colon names an NTFS stream on Windows")
-def test_the_source_digest_cannot_be_forged_by_a_filename():
+def test_the_source_digest_cannot_be_forged_by_a_filename(tmp_path):
     """POSIX filenames can contain colons and newlines."""
-    import tempfile
-    from pathlib import Path
-
     from benchmarks.common import judging
 
-    one = Path(tempfile.mkdtemp())
+    one = tmp_path / "one"
+    one.mkdir()
     (one / "a:x").write_bytes(b"1")
     (one / "b").write_bytes(b"2")
-    two = Path(tempfile.mkdtemp())
+    two = tmp_path / "two"
+    two.mkdir()
     (two / "a").write_bytes(b"1")
     assert judging.source_digest(sorted(one.iterdir())) != judging.source_digest(
         sorted(two.iterdir())
@@ -198,10 +197,31 @@ def test_a_partial_longmemeval_run_is_refused_before_any_judging(tmp_path, monke
         score._canonical(rows, bare, data)
 
 
-def test_longmemeval_online_scoring_runs_to_completion(corpus, tmp_path, monkeypatch):
+def _check_scoring(score, folder, dataset, **selection):
+    digest = manifest.corpus_digest([score.DATASET, score.CODEBOOKS_ROOT / dataset])
+    run = folder / "manifest.json"
+    args = ["--tag", "online", "--workers", "1"]
+    for sha, message in [("changed", "corpus on disk is now"), (None, "declares no corpus_sha")]:
+        run.write_text(json.dumps(dict(selection, corpus_sha=sha)))
+        with pytest.raises(SystemExit, match=message):
+            score.main(args)
+    run.write_text(json.dumps(dict(selection, corpus_sha=digest)))
+    assert score.main(args) == 0
+    outputs = [folder / "judged.jsonl", folder / "score.json"]
+    for path in outputs:
+        data = path.read_bytes()
+        if b"\r\n" in data:
+            path.write_bytes(data.replace(b"\r\n", b"\n"))
+    files = [*outputs, folder / "judge_manifest.json"]
+    sealed = [file.read_bytes() for file in files]
+    assert score.main([*args, "--offline"]) == 0
+    assert [file.read_bytes() for file in files] == sealed
+
+
+def test_longmemeval_online_scoring_runs_to_completion(corpus, monkeypatch):
     from benchmarks.longmemeval import evaluate, score
 
-    result_dir = tmp_path / "longmemeval-online"
+    result_dir = corpus / "longmemeval-online"
     result_dir.mkdir()
     dataset = json.loads((evaluate.DATASET).read_text())[0]
     (result_dir / "results.jsonl").write_text(
@@ -217,22 +237,16 @@ def test_longmemeval_online_scoring_runs_to_completion(corpus, tmp_path, monkeyp
         )
         + "\n"
     )
-    (result_dir / "manifest.json").write_text(
-        json.dumps(
-            {
-                "effective_n": 1,
-                "selected_sha": manifest.question_digest([dataset["question_id"]]),
-                "corpus_sha": manifest.corpus_digest(
-                    [score.DATASET, score.CODEBOOKS_ROOT / "longmemeval"]
-                ),
-            }
-        )
-    )
-    monkeypatch.setattr(score, "RESULTS_ROOT", tmp_path)
     judge = Mock(return_value="yes")
     monkeypatch.setattr(score, "llm", judge)
 
-    assert score.main(["--tag", "online", "--workers", "1"]) == 0
+    _check_scoring(
+        score,
+        result_dir,
+        "longmemeval",
+        effective_n=1,
+        selected_sha=manifest.question_digest([dataset["question_id"]]),
+    )
     judge.assert_called_once()
     (judged,) = (result_dir / "judged.jsonl").read_text().splitlines()
     assert json.loads(judged)["ok"] == 1.0
@@ -240,29 +254,17 @@ def test_longmemeval_online_scoring_runs_to_completion(corpus, tmp_path, monkeyp
     assert (result_dir / "judge_manifest.json").exists()
 
 
-def test_identity_fields_are_mandatory_not_merely_checked_when_present(tmp_path):
+def test_identity_fields_are_mandatory_not_merely_checked_when_present(tmp_path, judge_run):
     from benchmarks.common import judging
     from benchmarks.longmemeval import score
 
-    run = tmp_path / "run"
+    run = tmp_path / "unbound"
     run.mkdir()
     (run / "manifest.json").write_text(json.dumps({"effective_n": 1}))
     with pytest.raises(SystemExit, match="records no selected_sha"):
         score._canonical([{"question_id": "q1"}], run, [])
 
-    judged = tmp_path / "judged"
-    judged.mkdir()
-    (judged / "results.jsonl").write_text("{}\n")
-    (judged / "judged.jsonl").write_text("{}\n")
-    (judged / "manifest.json").write_text("{}\n")
-    (judged / "score.json").write_text("{}\n")
-    args = {
-        "source": judged / "results.jsonl",
-        "judged": judged / "judged.jsonl",
-        "protocol": "rubric",
-        "run": judged / "manifest.json",
-        "score": judged / "score.json",
-    }
+    judged, args = judge_run
     judging.write_manifest(judged, model="m", **args)
     for field in ("run_manifest_sha", "score_sha"):
         stored = json.loads((judged / "judge_manifest.json").read_text())
@@ -318,7 +320,7 @@ def test_duplicate_and_missing_records_are_both_refused():
         )
 
 
-def test_locomo_online_scoring_runs_to_completion(corpus, tmp_path, monkeypatch):
+def test_locomo_online_scoring_runs_to_completion(corpus, monkeypatch):
     from benchmarks.locomo import evaluate, score
 
     data = evaluate._load_dataset()
@@ -328,7 +330,7 @@ def test_locomo_online_scoring_runs_to_completion(corpus, tmp_path, monkeypatch)
         for index, item in enumerate(sample["qa"])
         if item.get("category") in score.CATEGORIES
     ]
-    result_dir = tmp_path / "locomo-online"
+    result_dir = corpus / "locomo-online"
     result_dir.mkdir()
     (result_dir / f"results_{sample['sample_id']}.jsonl").write_text(
         "".join(
@@ -336,20 +338,9 @@ def test_locomo_online_scoring_runs_to_completion(corpus, tmp_path, monkeypatch)
             for index, _ in scorable
         )
     )
-    (result_dir / "manifest.json").write_text(
-        json.dumps(
-            {
-                "samples": [0],
-                "corpus_sha": manifest.corpus_digest(
-                    [score.DATASET, score.CODEBOOKS_ROOT / "locomo"]
-                ),
-            }
-        )
-    )
-    monkeypatch.setattr(score, "RESULTS_ROOT", tmp_path)
     monkeypatch.setattr(score, "llm_json", lambda *a, **k: {"label": "WRONG"})
 
-    assert score.main(["--tag", "online", "--workers", "1"]) == 0
+    _check_scoring(score, result_dir, "locomo", samples=[0])
     assert json.loads((result_dir / "score.json").read_text())["overall"]["n"] == len(scorable)
 
 
@@ -370,22 +361,12 @@ def test_an_interrupted_publish_leaves_no_manifest_to_block_the_retry(tmp_path):
     assert not list(result_dir.glob("*.publishing"))
 
 
-def test_a_rewritten_headline_is_caught(tmp_path):
+def test_a_rewritten_headline_is_caught(judge_run):
     """Readers consume score.json directly, so it belongs in the trusted set."""
     from benchmarks.common import judging
 
-    result_dir = tmp_path / "run"
-    result_dir.mkdir()
-    for name in ("results.jsonl", "judged.jsonl", "manifest.json"):
-        (result_dir / name).write_text("{}\n")
-    (result_dir / "score.json").write_text(json.dumps({"overall": {"accuracy": 0.84}}))
-    args = {
-        "source": result_dir / "results.jsonl",
-        "judged": result_dir / "judged.jsonl",
-        "protocol": "rubric",
-        "run": result_dir / "manifest.json",
-        "score": result_dir / "score.json",
-    }
+    result_dir, args = judge_run
+    args["score"].write_text(json.dumps({"overall": {"accuracy": 0.84}}))
     judging.write_manifest(result_dir, model="m", **args)
     assert judging.check_offline(result_dir, "m", **args)[:2] == ("m", False)
 
@@ -479,47 +460,25 @@ def test_evidence_recall_is_scored_against_the_dataset_not_the_row(corpus, tmp_p
     assert summarize(bound)["overall"]["evidence_recall"] == 0.0
 
 
-def test_offline_scoring_parses_exactly_the_bytes_it_verified(tmp_path):
+def test_offline_scoring_parses_exactly_the_bytes_it_verified(judge_run):
     from benchmarks.common import judging
 
-    result_dir = tmp_path / "run"
-    result_dir.mkdir()
-    (result_dir / "results.jsonl").write_text("{}\n")
-    (result_dir / "judged.jsonl").write_text('{"ok": 1.0}\n')
-    (result_dir / "manifest.json").write_text("{}\n")
-    (result_dir / "score.json").write_text("{}\n")
-    args = {
-        "source": result_dir / "results.jsonl",
-        "judged": result_dir / "judged.jsonl",
-        "protocol": "rubric",
-        "run": result_dir / "manifest.json",
-        "score": result_dir / "score.json",
-    }
+    result_dir, args = judge_run
+    args["judged"].write_text('{"ok": 1.0}\n')
     judging.write_manifest(result_dir, model="m", **args)
     _model, _weak, verified = judging.check_offline(result_dir, "m", **args)
     (result_dir / "judged.jsonl").write_text('{"ok": 0.0}\n')
     assert json.loads(verified.decode("utf-8"))["ok"] == 1.0
 
 
-def test_a_seal_cannot_bind_a_score_that_does_not_exist(tmp_path):
+def test_a_seal_cannot_bind_a_score_that_does_not_exist(judge_run):
     """An empty digest would pass a presence check and verify nothing."""
     from benchmarks.common import judging
 
-    result_dir = tmp_path / "run"
-    result_dir.mkdir()
-    (result_dir / "results.jsonl").write_text("{}\n")
-    (result_dir / "judged.jsonl").write_text("{}\n")
-    (result_dir / "manifest.json").write_text("{}\n")
+    result_dir, args = judge_run
+    args["score"].unlink()
     with pytest.raises(SystemExit, match="does not exist"):
-        judging.write_manifest(
-            result_dir,
-            model="m",
-            source=result_dir / "results.jsonl",
-            judged=result_dir / "judged.jsonl",
-            protocol="rubric",
-            run=result_dir / "manifest.json",
-            score=result_dir / "score.json",
-        )
+        judging.write_manifest(result_dir, model="m", **args)
 
 
 def test_a_result_file_that_appears_during_judging_stops_the_seal(tmp_path):
