@@ -11,7 +11,7 @@ A policy sets the rules for saving and reading shared agent memory. KITE combine
 | [`sync.mjs`](sync.mjs) | Generates Python package data, plugin display settings, Claude Code masking data and TypeScript test fixtures. `--check` fails when they drift. |
 | `$KITE_HOME/policy.json` | Your changes. Optional. `KITE_HOME` defaults to `~/.local/share/kite` and must be an absolute path or start with `~/`. |
 
-How agents use the shared memory is described in [Shared agent memory](../docs/agent-memory.md).
+How agents use the shared memory is described in [Shared agent memory](../docs/agent-memory.md). Python also supports [optional local semantic recognition](../docs/semantic-recognition.md). Both plugins run the shared deterministic rules.
 
 ## What it governs
 

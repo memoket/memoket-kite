@@ -673,10 +673,13 @@ read own note in this project: share (kite.read.own)
 read another agent's note in this project: summary (kite.read.sensitive)
 read own note from another project: summary (kite.read.sensitive)
 read another agent's note from another project: summary (kite.read.sensitive)
+rule labels: salary
+semantic labels added: none
+semantic classifier: disabled
 ```
 
 `kite policy explain` shows how the rules apply when the agent reads its own
-note or another agent's note. It ignores grants. Both `kite policy explain -`
+note or another agent's note. It ignores grants. `--talk` uses the dialogue and attached-memory class scope. For local model setup and status meanings, see [Semantic recognition](semantic-recognition.md). Both `kite policy explain -`
 and `kite remember -` accept standard input.
 An unreadable or invalid policy stops `recall`, `query`, `history`, `request_access`,
 `remember` and `remember_conversation`. Run `kite policy check`, fix the file and retry. The server checks

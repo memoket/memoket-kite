@@ -222,7 +222,7 @@ false for every loaded memory.
 ## Memory policy
 
 Use `memoket_kite.governance` to evaluate a policy without opening the shared memory.
-The module uses the Python standard library.
+The base module uses the Python standard library. Note recognition can also use the optional [local semantic classifier](semantic-recognition.md).
 
 ```python
 from memoket_kite.governance import NoteFacts, Request, load_policy, recognize
@@ -248,6 +248,9 @@ decision = policy.decide_read(note, Request("codex"))
   In note mode, [context words](../governance/README.md#context-words-in-a-note)
   such as `invoice` can indicate sensitive data. KITE considers values,
   personal cues, names and nearby software terms.
+  In note mode, `rule_classes` lists deterministic labels, `semantic.labels` lists
+  additions, and `classes` is their union. `semantic.status` and `semantic.version`
+  report availability and the pinned model version. Use `use_semantic=False` for deterministic evaluation.
 - `Policy.decide_read(note, request)` and `Policy.decide_write(note, request)` take
   `NoteFacts` and a `Request`. Use `Request(agent, crossing=True)` for a read across
   all projects. The returned `Decision` names the `action` and `rule`. A held note
