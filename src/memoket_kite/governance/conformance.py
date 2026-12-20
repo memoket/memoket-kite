@@ -295,7 +295,7 @@ def _differs(**same: bool) -> tuple[str, ...]:
 def _recognition(case: Mapping[str, Any], policy_factory: PolicyFactory) -> _Outcome:
     policy, _ = policy_factory({})
     text = expand_placeholders(case["text"], case["id"])
-    got = recognize(text, policy, case["mode"], case["talk"])
+    got = recognize(text, policy, case["mode"], case["talk"], use_semantic=False)
     want = case["expect"]
     want_classes = frozenset(want["classes"])
     got_matched = {name: sorted(keys) for name, keys in got.matched.items()}
@@ -315,7 +315,7 @@ def _decision(case: Mapping[str, Any], policy_factory: PolicyFactory) -> _Outcom
     text = expand_placeholders(note["text"], case["id"])
     topics = [expand_placeholders(topic, case["id"]) for topic in note["topics"]]
     facts = NoteFacts(
-        classes=recognize_note(text, policy, topics=topics).classes,
+        classes=recognize_note(text, policy, topics=topics, use_semantic=False).classes,
         place=place_of(note["scope"], note["project"], request["project"]),
         speaker=note["speaker"],
         origin=note["origin"],

@@ -22,6 +22,7 @@ from memoket_kite.governance import Decision, NoteFacts, Policy, Request, load_p
 from memoket_kite.governance._jstext import utf16_length
 from memoket_kite.governance.recognize import conversation_values, conversation_words, recognize
 from memoket_kite.governance.secrets import note_secret_spans, residual_values
+from memoket_kite.governance.semantic import enabled as semantic_enabled
 
 _STOPS = ".!?。！？；;"
 _BREAKS = "\r\n\v\f\x85\u2028\u2029"
@@ -179,6 +180,7 @@ class DialogueScreen:
         self.private: list[PrivateSentence] = []
         self.values = 0
         self.removed = False
+        self.recognition_status: set[str] = set()
         self._prefix = _marker_prefix(fields)
         texts = dict.fromkeys([*fields, session_id])
         self._spans = {text: list(_matches(text)) for text in texts if text is not None}
@@ -415,6 +417,12 @@ class DialogueScreen:
                     classes |= conversation_words(
                         _WRAP.sub(separator, sentence), self.policy
                     ).classes
+            if semantic_enabled():
+                remaining = _BREAK.sub(" ", view[left : clause.end(1)])
+                found = recognize(remaining, self.policy, "note", talk=True)
+                classes |= found.classes
+                if found.semantic.status != "disabled":
+                    self.recognition_status.add(found.semantic.status)
             body = text[left : clause.end(1)]
             start = left + len(body) - len(body.lstrip())
             end = left + len(body.rstrip())

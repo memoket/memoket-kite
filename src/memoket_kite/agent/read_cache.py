@@ -13,6 +13,7 @@ from memoket_kite.agent.storage.notes.records import Note, Snapshot
 from memoket_kite.agent.storage.store import MemoryFile
 from memoket_kite.errors import StorageError
 from memoket_kite.governance import Policy
+from memoket_kite.governance.semantic import enabled as semantic_enabled
 
 
 class ReadCache:
@@ -34,7 +35,8 @@ class ReadCache:
             self.recognized.clear()
             self.partial.clear()
             self._recognized_by = policy
-        return self.recognized
+        # Recognition can change independently of the policy when a model is configured.
+        return {} if semantic_enabled() else self.recognized
 
     def snapshot(self) -> Snapshot:
         return self.refresh(self._file.snapshot(self._seen))
