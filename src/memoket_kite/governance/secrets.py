@@ -590,7 +590,10 @@ _SPOKEN_LEAD = re.compile(
     r"(?:(?:will[ \t]{1,3}be|now|still|remains|changed[ \t]{1,3}to)[ \t]{1,4}|(?:改|换|換|设|設)(?:成了?|为|為)|现在是|現在是)",
     re.IGNORECASE | re.ASCII,
 )
-_SPOKEN_DIGIT = re.compile(r"[ \t,、-]{0,4}([A-Za-z]{1,5}(?![A-Za-z0-9_])|[\u3007\u3400-\u9fff])")
+_SPOKEN_DIGIT = re.compile(
+    r"[ \t,、-]{0,4}([A-Za-z]{1,5}(?![A-Za-z0-9_])|[0-9](?![A-Za-z0-9_])|[\u3007\u3400-\u9fff])"
+)
+_RELEASE_PIN = re.compile(r"\brelease[ \t]+$", re.IGNORECASE | re.ASCII)
 _SPOKEN_END = re.compile(_DIGITS_END, re.IGNORECASE | re.ASCII)
 _CREDENTIAL_DIGITS = re.compile(
     r"(?:G-)?(?:[0-9]{3}[ -][0-9]{3}|[0-9]{2}(?:-[0-9]{2}){2,3}|[0-9]{2} [0-9]{2}|[0-9]{4,12})"
@@ -759,9 +762,14 @@ def _spoken_digits(view: str, at: int, explicit: bool, kind: str) -> _Span | Non
     words = credential_digits()
     start = end = at
     digits = ""
+    spelled = False
     while match := _SPOKEN_DIGIT.match(view, end):
         digit = words.get(match[1].lower())
-        if digit is None:
+        if digit is not None:
+            spelled = True
+        elif explicit and match[1].isdigit():
+            digit = match[1]
+        else:
             break
         if len(digits) == 12:
             return None
@@ -770,7 +778,9 @@ def _spoken_digits(view: str, at: int, explicit: bool, kind: str) -> _Span | Non
         digits += digit
         end = match.end()
     minimum = 3 if kind == "card-code" else 4
-    if len(digits) < minimum or not digits.strip("0") or not _SPOKEN_END.match(view, end):
+    if not spelled or len(digits) < minimum or not digits.strip("0"):
+        return None
+    if not _SPOKEN_END.match(view, end):
         return None
     if not explicit and _YEAR.fullmatch(digits):
         return None
@@ -778,12 +788,12 @@ def _spoken_digits(view: str, at: int, explicit: bool, kind: str) -> _Span | Non
 
 
 def _digits(
-    view: str, at: int, explicit: bool, pattern: re.Pattern[str], kind: str
+    view: str, at: int, explicit: bool, pattern: re.Pattern[str], kind: str, *, spoken: bool = True
 ) -> _Span | None:
     """Reject all-zero codes and years without an explicit separator."""
     found = pattern.match(view, at)
     if found is None:
-        return _spoken_digits(view, at, explicit, kind)
+        return _spoken_digits(view, at, explicit, kind) if spoken else None
     if not re.search("[1-9]", found.group()):
         return None
     if not explicit and _YEAR.fullmatch(found.group()):
@@ -920,9 +930,13 @@ def _value_after(
     at, explicit = _after_label(view, end)
     if kind == "digits":
         # `Pin #2024` can refer to an issue.
-        if label in ("pin", "Pin") and view[end:at].strip(" \t") == "#":
-            return None
-        return _digits(view, at, explicit, _CREDENTIAL_DIGITS, "pin")
+        spoken = True
+        if label in ("pin", "Pin"):
+            if view[end:at].strip(" \t") == "#":
+                return None
+            prefix = view[max(0, end - len(label) - 24) : end - len(label)]
+            spoken = explicit and not _RELEASE_PIN.search(prefix)
+        return _digits(view, at, explicit, _CREDENTIAL_DIGITS, "pin", spoken=spoken)
     if kind == "said digits":
         return _digits(view, at, True, _CREDENTIAL_DIGITS, "pin") if explicit else None
     if kind == "card code" and not test_cards:

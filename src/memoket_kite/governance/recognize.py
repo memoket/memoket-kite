@@ -331,7 +331,7 @@ _EARNER = re.compile(
 _INCOME = re.compile(
     r"(?<![a-z0-9_-])(?:earn(?:s|ed|ing)?|mak(?:e|es|ing)|made"
     r"|tak(?:es?|ing)[ \t]+home|took[ \t]+home|bring(?:s|ing)?[ \t]+(?:home|in)"
-    r"|brought[ \t]+(?:in|home)|(?:get|gets|getting|got|is|are|was|were)[ \t]+paid"
+    r"|brought[ \t]+(?:in|home)|pulls[ \t]+in|draws|(?:get|gets|getting|got|is|are|was|were)[ \t]+paid"
     r"|gross(?:es|ed|ing)?|net(?:s|ted|ting)?)(?=([ \t]{1,8}"
     r"(?:(?:roughly|about|around|almost|over|under|nearly|approximately|just|more than|less than)[ \t]{1,8}){0,2}"
     r"(?:(?:[$£€¥]|(?:usd|eur|gbp|cad|aud|rmb|cny)[ \t]{1,3})[ \t]?[0-9]"

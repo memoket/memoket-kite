@@ -64,7 +64,9 @@ var DISPLAY_CLASSES = {
       "\u901A\u884C\u8BC1",
       "\u901A\u884C\u8B49",
       "\u56DE\u4E61\u8BC1",
-      "\u56DE\u9109\u8B49"
+      "\u56DE\u9109\u8B49",
+      "work permit",
+      "residency permit"
     ],
     "context": [
       "passport",
@@ -102,7 +104,9 @@ var DISPLAY_CLASSES = {
       "visa application",
       "birth certificate",
       "\u9A7E\u7167",
-      "\u99D5\u7167"
+      "\u99D5\u7167",
+      "work permit",
+      "residency permit"
     ],
     "except": [
       "passport.js",
@@ -113,7 +117,10 @@ var DISPLAY_CLASSES = {
       "passport-oauth",
       "passport strategy",
       "\u9A8C\u7B7E\u8BC1\u4E66",
-      "\u9A57\u7C3D\u8B49\u66F8"
+      "\u9A57\u7C3D\u8B49\u66F8",
+      "work permit status",
+      "residence permit status",
+      "residency permit status"
     ]
   },
   "health": {
@@ -355,7 +362,14 @@ var DISPLAY_CLASSES = {
       "\u767C\u71D2",
       "\u53D7\u4F24",
       "\u53D7\u50B7",
-      "diagnosed"
+      "diagnosed",
+      "sertraline",
+      "fluoxetine",
+      "oncologist",
+      "neurologist",
+      "biopsy results",
+      "malignant mass",
+      "stitches out"
     ],
     "context": [
       "doctor",
@@ -443,7 +457,14 @@ var DISPLAY_CLASSES = {
       "\u767C\u71D2",
       "\u53D7\u4F24",
       "\u53D7\u50B7",
-      "diagnosed"
+      "diagnosed",
+      "sertraline",
+      "fluoxetine",
+      "oncologist",
+      "neurologist",
+      "biopsy results",
+      "malignant mass",
+      "stitches out"
     ],
     "except": [
       "kite doctor"
@@ -525,7 +546,9 @@ var DISPLAY_CLASSES = {
       "\u53D1\u5DE5\u8D44",
       "\u9886\u5DE5\u8D44",
       "\u62FF\u5230\u5DE5\u8D44",
-      "\u85AA\u6C34\u5230\u8D26"
+      "\u85AA\u6C34\u5230\u8D26",
+      "bigger paycheck",
+      "paycheck increased"
     ],
     "context": [
       "salary",
@@ -579,7 +602,9 @@ var DISPLAY_CLASSES = {
       "\u53D1\u5DE5\u8D44",
       "\u9886\u5DE5\u8D44",
       "\u62FF\u5230\u5DE5\u8D44",
-      "\u85AA\u6C34\u5230\u8D26"
+      "\u85AA\u6C34\u5230\u8D26",
+      "bigger paycheck",
+      "paycheck increased"
     ],
     "except": [
       "vesting contract",
@@ -836,7 +861,12 @@ var DISPLAY_CLASSES = {
       "\u5F00\u5EAD",
       "\u958B\u5EAD",
       "\u4F20\u7968",
-      "\u50B3\u7968"
+      "\u50B3\u7968",
+      "appear before a judge",
+      "driving drunk",
+      "probation officer",
+      "testify under oath",
+      "released on bail"
     ],
     "context": [
       "contracts",
@@ -891,7 +921,12 @@ var DISPLAY_CLASSES = {
       "\u5F00\u5EAD",
       "\u958B\u5EAD",
       "\u4F20\u7968",
-      "\u50B3\u7968"
+      "\u50B3\u7968",
+      "appear before a judge",
+      "driving drunk",
+      "probation officer",
+      "testify under oath",
+      "released on bail"
     ],
     "except": [
       "smart contracts",
@@ -903,7 +938,9 @@ var DISPLAY_CLASSES = {
       "interface contracts",
       "schema contracts",
       "\u88AB\u6355\u83B7",
-      "\u88AB\u6355\u7372"
+      "\u88AB\u6355\u7372",
+      "testify under oath button",
+      "released on bail status"
     ]
   },
   "family": {
