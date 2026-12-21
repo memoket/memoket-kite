@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import random
-import time
 from datetime import datetime, timedelta, timezone
+from unittest.mock import Mock
 
 from memoket_kite.agent import AgentMemory, Caller, NoteInput
 from memoket_kite.agent.hosts.project import Project
+from memoket_kite.agent.operations import recall
 from memoket_kite.agent.storage import receipt_log
 from memoket_kite.agent.storage.maintenance.health import check_memory
 
@@ -88,17 +89,17 @@ def test_a_year_of_use_keeps_logs_bounded_and_review_reasons_right(tmp_path, mon
     assert len(reader.projects()) == 3
     assert len(gone) > 20
 
-    recalls, writes = [], []
+    assert reader.recall(WORDS[0])["notes"]
+    terms = Mock(wraps=recall.terms_for)
+    fingerprints = Mock(wraps=recall.comparison_print)
+    monkeypatch.setattr(recall, "terms_for", terms)
+    monkeypatch.setattr(recall, "comparison_print", fingerprints)
     for attempt in range(3):
-        started = time.perf_counter()
         for word in WORDS[:10]:
-            reader.recall(word)
-        recalls.append((time.perf_counter() - started) / 10)
+            assert reader.recall(word)["notes"]
+        assert terms.call_count <= attempt
 
-        # Duplicate notes skip the write we want to time.
-        started = time.perf_counter()
         result = reader.remember([NoteInput(f"Final note {attempt} after a year of use.")])
-        writes.append(time.perf_counter() - started)
         assert len(result["stored"]) == 1 and not result["stored"][0].get("existing")
-    assert min(recalls) < 0.5
-    assert min(writes) < 2
+        assert fingerprints.call_count <= 2
+        fingerprints.reset_mock()

@@ -19,9 +19,7 @@ from memoket_kite.agent.storage import receipt_log
 from memoket_kite.agent.storage.private import read_private
 from memoket_kite.mcp import server as evaluation
 
-from .helpers import anyio_backend as anyio_backend
 from .helpers import fail_receipt, read_receipts, write_book
-from .helpers import terminal as terminal
 
 mcp = pytest.importorskip("mcp")
 TOOL = "remember_conversation"
@@ -155,7 +153,7 @@ def test_no_false_success(stage, book, owner, open_as, monkeypatch):
 def test_forget_receipt_failure(book, owner, open_as, monkeypatch):
     session = write(open_as())["session_id"]
     assert len(read_private(book)) == 1
-    baseline = owner._snapshot().tombstones
+    baseline = owner._cache.snapshot().tombstones
     with monkeypatch.context() as m:
         m.setattr(receipt_log, "append", Mock(side_effect=StorageError("offline")))
         with pytest.raises(StorageError) as failure:
@@ -163,7 +161,7 @@ def test_forget_receipt_failure(book, owner, open_as, monkeypatch):
     assert str(failure.value) == "offline"
     assert len(read_private(book)) == 1
     assert all(e["op"] != "forget" for e in read_receipts(owner))
-    assert owner._snapshot().tombstones == baseline, "aborted delete still left a tombstone"
+    assert owner._cache.snapshot().tombstones == baseline, "aborted delete still left a tombstone"
 
 
 @pytest.mark.anyio
@@ -259,7 +257,7 @@ def test_private_erase_commit_failure(book, owner, open_as, monkeypatch):
     events = [e for e in read_receipts(owner) if e["op"] == "forget"]
 
     assert len(rows) == 1
-    assert not events and not owner._snapshot().tombstones
+    assert not events and not owner._cache.snapshot().tombstones
 
 
 def test_visibility_and_provider_use_one_locked_snapshot(
@@ -370,7 +368,7 @@ else:
     remaining = int(not committed if session else committed)
     assert len(read_private(book)) == remaining
     assert (book.read_bytes() != before) == (not session and committed)
-    assert len(owner._snapshot().tombstones) == int(bool(session) and committed)
+    assert len(owner._cache.snapshot().tombstones) == int(bool(session) and committed)
     assert not list(sidecar_folder(book).glob("conversation.*"))
     write(open_as("second"))
     assert len(read_private(book)) == (0 if session and committed else remaining + 1)

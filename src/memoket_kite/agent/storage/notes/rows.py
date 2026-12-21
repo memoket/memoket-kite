@@ -28,10 +28,18 @@ NOTE_FIELDS = (
 _REVISION_FIELDS = "valid_until, superseded_by, sources"
 LEGACY_FIELDS = f"{NOTE_FIELDS}, classes, session_id, session_date, source_id"
 ROW_FIELDS = f"{LEGACY_FIELDS}, {_REVISION_FIELDS}"
-# The columns of a note row that must hold text: all but source, project and project_name.
-NOTE_TEXT = (0, 1, 2, 3, 5, 8, 9, 10, 11, 12)
-# A codebook row adds classes, session_id and session_date, and the optional source_id.
-CODEBOOK_TEXT = (*NOTE_TEXT, 13, 14, 15)
+ROW_INDEX = {name: i for i, name in enumerate(ROW_FIELDS.split(", "))}
+NOTE_TEXT = tuple(
+    ROW_INDEX[name]
+    for name in NOTE_FIELDS.split(", ")
+    if name not in ("source", "project", "project_name")
+)
+CODEBOOK_TEXT = (
+    *NOTE_TEXT,
+    ROW_INDEX["classes"],
+    ROW_INDEX["session_id"],
+    ROW_INDEX["session_date"],
+)
 _TEXT_OR_NONE = frozenset((str, type(None)))
 GONE = ("id", "at", "by", "reason", "v", *FINGERPRINTS)
 GONE_COLUMNS = ", ".join(name.replace("-", "_") for name in GONE)

@@ -3,20 +3,23 @@
 import io
 import json
 import os
+import signal
 import sys
 import threading
-import time
 from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
 
+from memoket_kite import _platform
 from memoket_kite.agent.storage import receipt_log
 from memoket_kite.cli import main
+from memoket_kite.handoff import codex as handoff_codex
 from memoket_kite.handoff.receipts import record
 from memoket_kite.handoff.server import AppServer, HandoffError
 
-from .test_from_codex import thread, turn, user
-from .test_to_codex import SESSION, THREAD, found, write_session
+from .helpers import SESSION, THREAD, found, thread, turn, user, write_session
 
 CHANGED = "This conversation changed. Try again."
 GENERIC = "Codex did not answer. Try again."
@@ -125,15 +128,20 @@ def test_only_builtin_class_names_reach_disk(kite_home):
 
 def test_concurrent_recovery_and_append_keep_both_receipts(monkeypatch, kite_home):
     path = kite_home / "handoffs.jsonl"
-    reading, second_done = threading.Event(), threading.Event()
+    reading, waiting = threading.Event(), threading.Event()
     original = receipt_log._complete_end
+    lock = _platform.lock
 
     def overlapping(fd):
         end = original(fd)
         if not reading.is_set():
             reading.set()
-            second_done.wait(0.2)
+            waiting.wait()
         return end
+
+    def contended():
+        waiting.set()
+        first.result()
 
     monkeypatch.setattr(receipt_log, "_complete_end", overlapping)
 
@@ -148,55 +156,42 @@ def test_concurrent_recovery_and_append_keep_both_receipts(monkeypatch, kite_hom
 
     with ThreadPoolExecutor() as pool:
         first = pool.submit(write)
-        assert reading.wait(2)
-        write()
-        second_done.set()
+        first.add_done_callback(lambda _: reading.set())
+        reading.wait()
+        monkeypatch.setattr(_platform, "lock", lambda fd, **kw: lock(fd, wait=contended))
+        try:
+            write()
+            assert waiting.is_set()
+        finally:
+            waiting.set()
         first.result()
     assert len(receipt_log.read(path)[0]) == 2
 
 
 @pytest.mark.skipif(os.name != "posix", reason="checks POSIX process groups")
 @pytest.mark.parametrize("hang", [True, False], ids=["timeout", "exit"])
-def test_the_operation_deadline_and_exit_reap_the_server_group(tmp_path, hang):
+def test_the_operation_deadline_and_exit_reap_the_server_group(tmp_path, hang, handoff_clock):
     launcher = tmp_path / "server.py"
-    child = tmp_path / "child"
     launcher.write_text("""
-import json, os, subprocess, sys, time
-from pathlib import Path
-child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(25)"],
-    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-Path(sys.argv[1]).write_text(str(child.pid))
+import json, subprocess, sys
+child = subprocess.Popen([sys.executable, "-c", "import signal; signal.pause()"],
+    stdin=subprocess.DEVNULL)
 for line in sys.stdin:
     message = json.loads(line)
     if "id" in message:
-        time.sleep(0.10)
-        print(json.dumps({"id": message["id"], "result": {}}), flush=True)
+        print(json.dumps({"id": message["id"], "result": {"child": child.pid}}), flush=True)
 """)
-    start = time.monotonic()
-    try:
-        if hang:
-            with pytest.raises(HandoffError, match="Codex timed out"):
-                with AppServer([sys.executable, str(launcher), str(child)], timeout=0.27) as server:
-                    for _ in range(4):
-                        server.request("thread/list")
-        else:
-            with AppServer([sys.executable, str(launcher), str(child)]) as server:
-                server.request("thread/list")
-        assert time.monotonic() - start < 1.5
-        for _ in range(50):
-            try:
-                os.kill(int(child.read_text()), 0)
-            except ProcessLookupError:
-                break
-            time.sleep(0.01)
-        else:
-            pytest.fail("server child survived")
-    finally:
-        if child.exists():
-            try:
-                os.kill(int(child.read_text()), 9)
-            except ProcessLookupError:
-                pass
+    with patch.object(os, "killpg", wraps=os.killpg) as kill_group:
+        with AppServer([sys.executable, str(launcher)]) as server:
+            handoff_clock.now += server.timeout / 2
+            child = server.request("thread/list")["child"]
+            assert os.getpgid(child) == server._process.pid
+            if hang:
+                handoff_clock.now += server.timeout / 2
+                with pytest.raises(HandoffError, match="Codex timed out"):
+                    server.request("thread/list")
+        kill_group.assert_called_once_with(server._process.pid, signal.SIGKILL)
+        assert server._messages.get() is None
 
 
 @pytest.mark.parametrize("provider", ["Google Vertex AI", "Microsoft Foundry", "Amazon Bedrock"])
@@ -209,19 +204,26 @@ def test_each_supported_claude_provider_is_named_in_the_export_receipt(
     assert json.loads((kite_home / "handoffs.jsonl").read_text())["to"] == provider
 
 
-def test_a_slow_stdin_reader_cannot_extend_the_operation_deadline(tmp_path):
+def test_a_slow_stdin_reader_cannot_extend_the_operation_deadline(tmp_path, handoff_clock):
     launcher = tmp_path / "reader.py"
     launcher.write_text("""
-import json, sys, time
+import json, sys, threading
 msg = json.loads(sys.stdin.readline())
 print(json.dumps({"id": msg["id"], "result": {}}), flush=True)
-time.sleep(1.4)
+assert json.loads(sys.stdin.readline())["method"] == "initialized"
+assert sys.stdin.read(1) == "{"
+print(json.dumps({"reading": True}), flush=True)
+threading.Event().wait()
 """)
-    start = time.monotonic()
-    with pytest.raises(HandoffError, match="Codex timed out"):
-        with AppServer([sys.executable, str(launcher)], timeout=0.35) as server:
-            server.request("externalAgentConfig/import", {"data": "x" * 2_000_000})
-    assert time.monotonic() - start < 1.3
+    message = {"method": "externalAgentConfig/import", "params": {"data": "x" * 2_000_000}}
+    with ThreadPoolExecutor() as pool, AppServer([sys.executable, str(launcher)]) as server:
+        writing = pool.submit(server._send, message)
+        writing.add_done_callback(lambda _: server._messages.put(None))
+        assert server._messages.get() == {"reading": True}
+        assert not writing.done()
+        handoff_clock.expire()
+        with pytest.raises(HandoffError, match="Codex timed out"):
+            writing.result()
 
 
 def test_export_rejects_free_text_in_place_of_a_session_id(
@@ -280,27 +282,31 @@ def test_a_positive_key_count_without_a_masked_row_is_an_incomplete_check(
 
 @pytest.mark.skipif(sys.platform == "win32", reason="exercises the subprocess-based opener")
 def test_opening_the_imported_thread_uses_only_the_remaining_operation_time(
-    codex, kite_home, monkeypatch
+    codex, kite_home, monkeypatch, handoff_clock
 ):
-    from types import SimpleNamespace
-
     from memoket_kite.governance.policy import default_policy
     from memoket_kite.handoff import server, to_codex
 
     source = write_session(kite_home.parent / "source")
     codex.serve(sessions=found(source), target=THREAD)
     limits = []
+    original = handoff_codex._import
+
+    def timed_import(*args):
+        result = original(*args)
+        handoff_clock.now += 1
+        return result
 
     def fake_opener(command, *, capture_output, timeout):
         limits.append(timeout)
         return SimpleNamespace(returncode=0)
 
+    monkeypatch.setattr(handoff_codex, "_import", timed_import)
     monkeypatch.setattr(server.subprocess, "run", fake_opener)
     result = to_codex(
         source,
         policy=default_policy(),
         receipts=kite_home / "handoffs.jsonl",
         confirm=lambda _: True,
-        timeout=3,
     )
-    assert result["opened"] and len(limits) == 1 and 0 < limits[0] < 3
+    assert result["opened"] and limits == [handoff_codex.IMPORT_TIMEOUT - 1]

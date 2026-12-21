@@ -368,7 +368,7 @@ def test_cached_read_rechecks_sources_expiry_and_history(open_as, memory_file):
         assert reader.recall("velvet")["notes"]
     second.forget([head])
     assert reader.recall("velvet")["notes"] == []
-    assert _QUOTE not in repr(reader._seen._read_rows)
+    assert _QUOTE not in repr(reader._cache._seen._read_rows)
     with closing(sqlite3.connect(memory_file, isolation_level=None)) as db:
         db.execute("UPDATE notes SET sources=CAST(sources AS BLOB) WHERE id=?", (head,))
     with pytest.raises(StorageError, match="binary data"):

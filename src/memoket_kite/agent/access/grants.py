@@ -158,7 +158,9 @@ def _recover(home: Location, log: Path | None, now: datetime) -> list[Grant]:
     change = _pending(home)
     if not change:
         return []
-    if change.log is not None and change.log != log:
+    if change.log is None:
+        log = None
+    elif change.log != log:
         if log is None or change.log.name != log.name or not change.log.parent.samefile(log.parent):
             raise StorageError("retry the pending grant change with the same memory file")
         change = replace(change, log=log)
@@ -169,7 +171,7 @@ def _recover(home: Location, log: Path | None, now: datetime) -> list[Grant]:
         save(home, kept, now)
     else:
         fsync_directory(locations.folder(home))
-    if change.log is not None and log is not None:
+    if log is not None:
         seen = receipt_log.grant_events(log, ids)
         _record_revocations(change, seen)
         fsync_directory(log.parent)

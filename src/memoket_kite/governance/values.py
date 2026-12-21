@@ -273,7 +273,7 @@ def _iban_end(view: str, start: int) -> int:
     return at if remainder == 1 else -1
 
 
-def _iban_spans(view: str) -> Iterator[tuple[int, int]]:
+def iban_spans(view: str) -> Iterator[tuple[int, int]]:
     for hit in IBAN_START.finditer(view):
         end = _iban_end(view, hit.start())
         if end >= 0:
@@ -286,12 +286,12 @@ def _example_iban(text: str) -> bool:
 
 def ibans(view: str, examples: bool = True) -> bool:
     """Check for a valid IBAN, optionally ignoring registry examples."""
-    return any(examples or not _example_iban(view[start:end]) for start, end in _iban_spans(view))
+    return any(examples or not _example_iban(view[start:end]) for start, end in iban_spans(view))
 
 
 def example_iban_spans(view: str) -> list[tuple[int, int]]:
     """Return the source spans of registry examples."""
-    return [(start, end) for start, end in _iban_spans(view) if _example_iban(view[start:end])]
+    return [(start, end) for start, end in iban_spans(view) if _example_iban(view[start:end])]
 
 
 ROUTING_NUMBER = re.compile(
@@ -310,7 +310,7 @@ def routing_numbers(view: str) -> Iterator[int]:
 
 
 _LETTER_RUN = re.compile(r"[A-Za-z]+", re.ASCII)
-_RUN_GAP = re.compile(r"(?:[\t\n\v\f\r ,;|+\x22\x27()\[\]{}-]|[0-9]{1,2}[.):]?)*", re.ASCII)
+_RUN_GAP = re.compile(r"(?:[\t\n\v\f\r ,;|+\x22\x27()\[\]{}-]|[0-9][.:]?)*", re.ASCII)
 PROSE_WORDS = frozenset(
     "about above across again all almost alone already also always among another any around"
     " away because before behind below between can come during either else enough few file"

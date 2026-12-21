@@ -27,7 +27,7 @@ from memoket_kite._durable import (
     stored_name,
     suffix_stem,
 )
-from memoket_kite.agent.hosts.shell import command_line, repair_command
+from memoket_kite.agent import diagnostics
 from memoket_kite.agent.storage import DamagedMemory, receipt_log, receipts, schema
 from memoket_kite.agent.storage import database as sql
 from memoket_kite.agent.storage.dates import valid_stamp
@@ -132,7 +132,7 @@ class MemorySidecar:
                 return None
         row = db.execute(f"SELECT value FROM main.meta WHERE key='{MIGRATION_BACKUP}'").fetchone()
         name = row[0] if row else None
-        if not isinstance(name, str) or not _BACKUP_NAME.fullmatch(name) or name in (".", ".."):
+        if not isinstance(name, str) or not _BACKUP_NAME.fullmatch(name):
             return None
         # Windows treats colons as stream separators and strips trailing dots and spaces.
         if not _platform.valid_name(name):
@@ -180,7 +180,7 @@ class MemorySidecar:
     @property
     def repair_command(self) -> str:
         """The repair command for this memory and KITE folder."""
-        return repair_command(self.path, self.home)
+        return diagnostics.repair_command(self.path, self.home)
 
     def repair_hint(self) -> str:
         """What the person can run to replace a damaged memory file."""
@@ -188,20 +188,12 @@ class MemorySidecar:
             kept = bool(self.versions())
         except StorageError:
             kept = False
-        if kept:
-            return f"To restore its newest good snapshot, run: {self.repair_command}"
-        return (
-            "KITE has no snapshot of it; restore it from a backup, "
-            "or from an export with kite memory import --replace"
-        )
+        return diagnostics.repair_hint(self.path, self.home, kept)
 
     def missing(self) -> None:
         """A missing file is an empty memory, unless KITE kept snapshots of it."""
         if self.versions():
-            raise DamagedMemory(
-                f"the memory file {self.path} is missing, but its snapshots remain. "
-                f"To restore the newest, run: {self.repair_command}"
-            )
+            raise DamagedMemory(diagnostics.missing_memory(self.path, self.home))
 
     def kept_salt(self, root: ET.Element) -> Path | None:
         """Find a matching backup when the active salt is missing or wrong."""
@@ -217,6 +209,10 @@ class MemorySidecar:
             if salt_problem(root, value, candidate) is None:
                 return None if candidate == candidates[0] else candidate
         return None
+
+    def check_pending_import(self) -> None:
+        if (pending := self.pending_import()) is not None:
+            raise StorageError(self.pending_message(pending))
 
     def pending_import(self) -> dict[str, object] | None:
         """Refuse writes if an interrupted import cannot be recovered safely."""
@@ -265,21 +261,7 @@ class MemorySidecar:
 
     def pending_message(self, record: Mapping[str, object]) -> str:
         """What to run to finish or undo an import that was cut short."""
-        source = [str(record["source"])]
-        options = ["--replace"] if record["replaces"] else []
-        if record["accepted_policy"] is not None:
-            options.append("--accept-policy")
-        target = ["--memory", str(self.path), "--home", str(self.home)]
-        finish = command_line(["kite", "memory", "import", *options, *source, *target])
-        message = (
-            f"an import into {self.path} was cut short, so KITE writes nothing to it until the "
-            f"import is finished or undone. To finish it, run: {finish}"
-        )
-        if record["rollback"] is None:
-            return f"{message}. To keep the memory as it is now, run: {self.repair_command}"
-        rollback = str(self.directory / str(record["rollback"]))
-        back = command_line(["kite", "memory", "import", "--replace", rollback, *target])
-        return f"{message}. To go back to the memory it replaced, run: {back}"
+        return diagnostics.pending_message(self.path, self.home, self.directory, record)
 
     def versions(self) -> list[Path]:
         """The snapshots of the memory file, newest first."""

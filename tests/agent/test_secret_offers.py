@@ -16,9 +16,6 @@ from memoket_kite.errors import StorageError
 from memoket_kite.governance.conformance import generated_key
 
 from .helpers import answer_with, assert_absent_from_files, read_receipts
-from .helpers import anyio_backend as anyio_backend
-from .helpers import backend as backend
-from .helpers import terminal as terminal
 
 Client = pytest.importorskip("mcp").Client
 
@@ -82,6 +79,14 @@ async def test_one_question_covers_secrets_in_text_source_and_topics(
     entries = secret_names.load(home)
     assert len(entries) == len(backend.values) == 3
     names = {value: name for name, value in backend.named.items()}
+    assert [row["title"] for row in data["stored"]] == [
+        '🔑 DB_PASSWORD="[secret]"',
+        "Publish the draft. [secret]",
+        PUBLIC["text"],
+    ]
+    assert set(data["stored"][0]["placeholders"]) == {names[PASSWORD], names[PIN]}
+    assert data["stored"][1]["placeholders"] == [names[KEY]]
+    assert "placeholders" not in data["stored"][2]
     for value, kind in ((PASSWORD, "password"), (PIN, "pin"), (KEY, "github")):
         assert re.fullmatch(f"codex-{kind}-[a-f0-9]{{4}}", names[value])
         assert_absent_from_files(home, value)
@@ -208,6 +213,7 @@ async def test_no_consent_refuses_the_secret_only(open_as, answer, backend, home
     questions, data = await _offer(open_as(), [{"text": KEY}, PUBLIC], answer=answer)
     assert len(questions) == int(answer is not None)
     assert data["refused"][0]["notice"] == SECRET_NOTICE
+    assert "title" not in data["refused"][0]
     assert [row["index"] for row in data["stored"]] == [1]
     assert not backend.values and not secret_names.load(home)
 
@@ -251,6 +257,7 @@ async def test_keychain_failure_keeps_ordinary_notes_and_rolls_back_values(
     memory = open_as()
     _, data = await _offer(memory, [PUBLIC, {"text": f"Stage {KEY} and ship {KEY}."}])
     assert "unavailable" in data["refused"][0]["notice"]
+    assert "placeholders" not in json.dumps(data)
     if failure == "second put":
         assert len(set(attempts)) == len(attempts) == 2
         assert backend.put_count == 1 and deleted == attempts[:1]

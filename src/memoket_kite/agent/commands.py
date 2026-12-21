@@ -8,6 +8,7 @@ import json
 import os
 import sys
 import warnings
+from argparse import ArgumentParser
 from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
@@ -22,8 +23,8 @@ from memoket_kite._terminal import (
 from memoket_kite.agent import PERSON, AgentMemory, NoteInput, open_memory
 from memoket_kite.agent.access import grants, keychain, secret_names
 from memoket_kite.agent.attached import attachment_memory
+from memoket_kite.agent.diagnostics import command_line
 from memoket_kite.agent.hosts.project import find_project
-from memoket_kite.agent.hosts.shell import command_line
 from memoket_kite.agent.notes import (
     DEFAULT_LIMIT,
     FORGET_REASONS,
@@ -32,16 +33,16 @@ from memoket_kite.agent.notes import (
     NOTE_KINDS,
     NOTE_SPEAKERS,
 )
-from memoket_kite.agent.storage import receipt_log, receipts
-from memoket_kite.agent.storage.files import memory_location
-from memoket_kite.agent.storage.maintenance.health import check_memory
-from memoket_kite.agent.storage.maintenance.recovery import (
+from memoket_kite.agent.operations.health import check_memory
+from memoket_kite.agent.operations.recovery import (
     export_memory,
     export_notes,
     import_memory,
     prune_fingerprints,
     repair_memory,
 )
+from memoket_kite.agent.storage import receipt_log, receipts
+from memoket_kite.agent.storage.files import memory_location
 from memoket_kite.agent.storage.notes.codebook import printable
 from memoket_kite.agent.storage.store import MemoryFile, open_file
 from memoket_kite.errors import ConfigurationError
@@ -69,13 +70,20 @@ REFUSED = {
 }
 
 
-def configure_memory(commands: argparse._SubParsersAction, files: argparse.ArgumentParser) -> None:
+def configure_memory(commands: argparse._SubParsersAction, files: ArgumentParser) -> None:
     """Register note, access and maintenance commands."""
-    location = argparse.ArgumentParser(add_help=False, parents=[files])
+    location = ArgumentParser(add_help=False, parents=[files])
     location.add_argument(
         "--project", type=Path, help="project folder (default: current directory)"
     )
+    _configure_notes(commands, location)
+    _configure_grants(commands, files)
+    _configure_secrets(commands, location)
+    _configure_receipts(commands, files)
+    _configure_maintenance(commands, files, location)
 
+
+def _configure_notes(commands: argparse._SubParsersAction, location: ArgumentParser) -> None:
     remember = commands.add_parser("remember", parents=[location], help="store a note")
     remember.add_argument("text", help="the note, or - to read it from standard input")
     remember.add_argument("--kind", choices=NOTE_KINDS, default="fact")
@@ -146,6 +154,8 @@ def configure_memory(commands: argparse._SubParsersAction, files: argparse.Argum
     overview.add_argument("--json", action="store_true", help="print the result as JSON")
     overview.set_defaults(run=_overview)
 
+
+def _configure_grants(commands: argparse._SubParsersAction, files: ArgumentParser) -> None:
     access = commands.add_parser(
         "grants", parents=[files], help="list live grants or change agent access"
     )
@@ -163,6 +173,8 @@ def configure_memory(commands: argparse._SubParsersAction, files: argparse.Argum
         for option in ("--home", "--memory"):
             command.add_argument(option, type=Path, default=argparse.SUPPRESS)
 
+
+def _configure_secrets(commands: argparse._SubParsersAction, location: ArgumentParser) -> None:
     secret = commands.add_parser("secret", help="manage secrets in the system keychain")
     secret.set_defaults(run=_secret)
     items = secret.add_subparsers(dest="action", required=True, metavar="ACTION")
@@ -184,6 +196,8 @@ def configure_memory(commands: argparse._SubParsersAction, files: argparse.Argum
                 help="remove only local records after verifying the keychain item is absent",
             )
 
+
+def _configure_receipts(commands: argparse._SubParsersAction, files: ArgumentParser) -> None:
     shown = commands.add_parser(
         "receipts", parents=[files], help="show a record of recent memory calls"
     )
@@ -192,6 +206,12 @@ def configure_memory(commands: argparse._SubParsersAction, files: argparse.Argum
     shown.add_argument("--json", action="store_true", help="print the receipts as JSON lines")
     shown.set_defaults(run=_receipts)
 
+
+def _configure_maintenance(
+    commands: argparse._SubParsersAction,
+    files: ArgumentParser,
+    location: ArgumentParser,
+) -> None:
     kept = commands.add_parser(
         "memory", help="attach, check, repair, back up, review or tidy shared memory"
     )
@@ -236,6 +256,12 @@ def configure_memory(commands: argparse._SubParsersAction, files: argparse.Argum
     )
     repair.add_argument("--json", action="store_true", help="print the result as JSON")
     repair.set_defaults(run=_memory_repair)
+    _configure_archives(upkeep, files)
+    _configure_attachments(upkeep, files, location)
+    _configure_projects(upkeep, location)
+
+
+def _configure_archives(upkeep: argparse._SubParsersAction, files: ArgumentParser) -> None:
     export = upkeep.add_parser(
         "export",
         parents=[files],
@@ -274,6 +300,11 @@ def configure_memory(commands: argparse._SubParsersAction, files: argparse.Argum
         help="accept a policy mismatch only. All local write checks still apply",
     )
     imported.set_defaults(run=_memory_import)
+
+
+def _configure_attachments(
+    upkeep: argparse._SubParsersAction, files: ArgumentParser, location: ArgumentParser
+) -> None:
     attach = upkeep.add_parser(
         "attach", parents=[files], help="attach memory for project reads and conversation writes"
     )
@@ -293,6 +324,9 @@ def configure_memory(commands: argparse._SubParsersAction, files: argparse.Argum
     )
     private.add_argument("path", type=Path, metavar="PATH")
     private.set_defaults(run=_memory_private)
+
+
+def _configure_projects(upkeep: argparse._SubParsersAction, location: ArgumentParser) -> None:
     due = upkeep.add_parser(
         "review", parents=[location], help="list old todos, near-duplicates and unused notes"
     )
@@ -588,9 +622,9 @@ def _forget(args: argparse.Namespace) -> int:
 
 def _receipts(args: argparse.Namespace) -> int:
     path = MemoryFile(memory_location(args.memory, args.home)).sidecar.receipts
-    records, incomplete = receipt_log.read(path, strict=True)
-    damaged = sum(not receipts.well_formed(record) for record in records)
-    records = [record for record in records if receipts.well_formed(record)]
+    rows, incomplete = receipt_log.read(path, strict=True)
+    records = [row for row in rows if receipts.well_formed(row)]
+    damaged = len(rows) - len(records)
     if damaged:
         print(
             f"kite: skipped {damaged} damaged receipts; kite memory check lists them",
@@ -893,7 +927,7 @@ def _receipt_row(record: dict) -> tuple[str, str, str, str, str]:
             done.append(f"{record[key]} {key}")
     if count := record.get("private_sentences"):
         done.append(f"{count} private {'entry' if count == 1 else 'entries'}")
-    if record.get("op") == "prune":
+    if record["op"] == "prune":
         done.extend(f"{record.get(key, 0)} {key}" for key in ("pruned", "deferred"))
     for key in ("forgot", "moved", "superseded", "merged", "withdrawn", "extended"):
         if record.get(key):
@@ -906,11 +940,11 @@ def _receipt_row(record: dict) -> tuple[str, str, str, str, str]:
         done.append(f"{record['grant']} ({record['how']}), {', '.join(record['classes'])}")
     if record.get("since"):
         done.append(f"use recorded since {record['since']}")
-    call = str(record.get("op", ""))
+    call = record["op"]
     if record.get("crossing"):
         call += " (all projects)"
     return (
-        str(record.get("at", "")),
+        record["at"],
         str(record.get("agent", "")),
         call,
         str(record.get("project") or "-"),

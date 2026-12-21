@@ -10,7 +10,6 @@ from memoket_kite.agent.access import grants
 from memoket_kite.agent.access.reader import SessionScopes
 
 from .helpers import answer_with, read_receipts, remember_id
-from .helpers import anyio_backend as anyio_backend
 
 VISIT = "My dentist appointment is on Friday."
 FOLLOW_UP = "My dentist appointment moved to Tuesday."

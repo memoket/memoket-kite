@@ -84,6 +84,22 @@ def budget(
         del payload["omitted"]
 
 
+def search_key(row: dict[str, Any]) -> tuple[object, ...]:
+    return (
+        row["id"],
+        row["kind"],
+        row["by"],
+        row.get("project"),
+        row.get("text"),
+        row.get("source"),
+        tuple((source["by"], source.get("source")) for source in row["sources"])
+        if "sources" in row
+        else (),
+        tuple(row.get("topics", ())),
+        tuple(row.get("classes", ())),
+    )
+
+
 def terms_for(row: dict[str, Any]) -> Counter[str]:
     plain = [row.get("project", ""), row["by"], row.get("text", ""), row.get("source", "")]
     for source in row.get("sources", ())[1:]:

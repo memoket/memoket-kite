@@ -308,8 +308,9 @@ return private conversation entries.
   the text. The agent can ask for notes marked `requestable` in this project. In Claude
   Code, shared memory calls that return notes show them below the tool row. Ordinary
   reads use a dim line. On desktop, a held note shows a mask and its class. Hover to see
-  the writer when available. The terminal uses one line. With trusted hooks, Codex can
-  show a notice counting the notes and held cards returned by a local memory call.
+  the writer when available. The terminal uses one line. With its hook trusted, Codex can
+  show up to three shared titles and counts of held notes by class for eligible
+  local memory calls.
 - **Asking for access.** On a client that supports questions, KITE can ask once for the
   eligible notes in a request. Expired and superseded notes are ineligible.
   A class request on a writable server normally offers
@@ -440,9 +441,8 @@ read another agent's note from another project: summary (kite.read.sensitive)
 
 An invalid policy stops recall, query, history, access requests and both write
 tools (`remember` and `remember_conversation`). Overview reports the error.
-You can still forget reachable notes. The memory server applies the read and
-write rules. The plugins also check tool output and can use extra word lists,
-so their alerts can differ.
+You can still forget reachable notes. Claude Code shows shared notes and held
+cards. The Codex notice gives held counts by class without identifying held notes.
 
 </details>
 
@@ -462,7 +462,12 @@ can use `kite mcp --agent NAME`.
 
 KITE uses MCP for the shared memory tools and an Agent Skill to explain when to use
 them. It applies the [rules above](#memory-governance) and keeps a [receipt](#receipts)
-for completed memory calls.
+for completed memory calls. Follow [one write and one read](https://github.com/memoket/memoket-kite/blob/main/docs/architecture.md)
+through the service. The standalone XML server `kite-mcp` is for engine evaluation.
+
+The [Claude Code plugin](https://github.com/memoket/memoket-kite/tree/main/plugins/kite#masking-tool-output)
+masks recognized secrets in tool output before the model reads it. Masking is on
+by default. Codex cannot mask tool output.
 
 <a id="switch-agents"></a>
 
@@ -471,11 +476,12 @@ for completed memory calls.
 <br>
 
 Type `/kite codex` in Claude Code to import the original conversation into Codex,
-including any key values. Check the transcript before you switch. When KITE flags items,
-it lists up to five and asks you to choose **Continue** or **Cancel**. A topic mention
-alone does not trigger a question. If KITE cannot finish checking the conversation, it
-asks you to try again. If the thread does not open, follow the command shown in Claude
-Code.
+including any key values. Check the transcript before you switch. Before sending to
+Codex, KITE waits for recent KITE reads as part of a 20-second snapshot check. Each
+CLI process has 120 seconds. In either direction, an incomplete check stops the
+handoff. If KITE flags items, it lists up to five and asks you to choose **Continue**
+or **Cancel**. A topic mention alone does not trigger a question. If the thread
+does not open, follow the command shown in Claude Code.
 
 Use `/kite continue THREAD` to bring a copy back to Claude Code with recognized keys
 masked and tool output left out. Earlier turns may be omitted. KITE tries to save a
@@ -518,7 +524,7 @@ can refresh KITE's skill and the saved path to the `kite` command.
 When it finishes:
 
 1. Restart the agents it connected.
-2. In Codex, review and trust KITE's hooks in the hook settings. Review them again after
+2. In Codex, review and trust KITE's hook in the hook settings. Review it again after
    plugin updates. Workspaces that allow only managed hooks cannot run these notices.
 3. Ask one agent to save a decision, then open the same project in another and ask it to
    recall that decision. `kite receipts` shows the latest 20 receipts by default,

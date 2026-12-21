@@ -2,73 +2,8 @@
 
 import pytest
 
-from memoket_kite.core.algebra import (
-    FactRecord,
-    Store,
-    Unit,
-)
-from memoket_kite.core.vocab import Vocab
-
-
-def _fact(store, fid, unit, text, topics=(), who="a", kind="event", t=""):
-    store.units.setdefault(unit, Unit(unit, "2026-01-01", "", "", 0, 0))
-    record = FactRecord(
-        id=fid,
-        unit=unit,
-        unit_date="2026-01-01",
-        t=t,
-        kind=kind,
-        who=who,
-        conf="med",
-        topics=tuple(topics),
-        entities=(),
-        src=(),
-        text=text,
-    )
-    if store.add_fact(record):
-        store._index_text(record.text, key=("F", fid))
-
-
-def _vocab_with_branches(children=6):
-    vocab = Vocab()
-    vocab.define_root("hobby")
-    for index in range(children):
-        code = f"branch_{index}"
-        vocab.topics[code] = type(vocab.topics["hobby"])(code, parents={"hobby"})
-        vocab.topics[code].status = "canonical"
-    return vocab
-
-
-# ---------------------------------------------------------------------------
-# A store whose two facts share a topic and differ only in wording.
-
-
-def _grep_store():
-    store = Store()
-    vocab = Vocab()
-    vocab.define_root("hobby")
-    _fact(store, "f_gold", "u1", "Melanie went camping at Yosemite", topics=("hobby",))
-    _fact(store, "f_other", "u2", "Melanie mentioned her painting hobby", topics=("hobby",))
-    return store, vocab
-
-
-# ---------------------------------------------------------------------------
-# A store wide enough that a topic closure has to choose between sibling
-# branches: six branches, each spread over many units.
-
-
-def _wide_store(vocab, per_branch=70):
-    store = Store()
-    for branch in range(6):
-        for index in range(per_branch):
-            _fact(
-                store,
-                f"f{branch}_{index}",
-                f"u{branch}_{index % 35}",
-                f"branch {branch} item {index}",
-                topics=(f"branch_{branch}",),
-            )
-    return store
+from memoket_kite.core.algebra import Store
+from tests.unit.facts import add_indexed_fact
 
 
 def test_keywords_extra_emits_short_and_inflected_forms():
@@ -87,9 +22,9 @@ def test_lexical_extra_df_guard_only_admits_rare_stems():
     from memoket_kite.pipeline.retrieve import _retrieve_lexically
 
     store = Store()
-    _fact(store, "f_gold", "u1", "Max is 8 years old")
+    add_indexed_fact(store, "f_gold", "u1", "Max is 8 years old")
     for index in range(30):  # make 'dog' a high-df stem
-        _fact(store, f"f{index}", f"u{index + 2}", f"a dog story number {index}")
+        add_indexed_fact(store, f"f{index}", f"u{index + 2}", f"a dog story number {index}")
 
     class _P:
         LEXICAL_EXTRA = True

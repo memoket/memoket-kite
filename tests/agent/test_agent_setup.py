@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import ast
 import hashlib
 import io
 import json
@@ -713,21 +712,27 @@ def test_setup_stops_before_any_change_with_an_sdk_too_old_for_the_server(tmp_pa
     assert 'pip install "memoket-kite[mcp]", then kite setup zed again' in out
 
 
-def _imports_in(module: types.ModuleType, function: str) -> set[tuple[str | None, str]]:
-    tree = ast.parse(Path(module.__file__).read_text("utf-8"))
-    body = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == function)
-    return {
-        (node.module, alias.name)
-        for node in ast.walk(body)
-        if isinstance(node, ast.ImportFrom)
-        for alias in node.names
-    }
+def test_missing_anyio_stops_setup_and_propagates_from_server(home, monkeypatch, open_as):
+    from memoket_kite.agent.mcp import create_server
+
+    monkeypatch.setitem(sys.modules, "anyio", None)
+    ok, out = _connect(home, ["zed"])
+    assert not ok and not home.exists()
+    assert 'pip install "memoket-kite[mcp]", then kite setup zed again' in out
+    with pytest.raises(ModuleNotFoundError) as caught:
+        create_server(open_as())
+    assert caught.value.name == "anyio"
 
 
-def test_the_sdk_check_imports_exactly_what_the_server_imports():
-    from memoket_kite.agent import mcp
+def test_server_without_the_mcp_extra_reports_the_install_command(monkeypatch, open_as):
+    from memoket_kite.agent.mcp import INSTALL_HINT, create_server
+    from memoket_kite.errors import ConfigurationError
 
-    assert _imports_in(agents, "_mcp_missing") == _imports_in(mcp, "create_server")
+    monkeypatch.setitem(sys.modules, "mcp", None)
+    monkeypatch.setitem(sys.modules, "anyio", None)
+    with pytest.raises(ConfigurationError) as caught:
+        create_server(open_as())
+    assert str(caught.value) == INSTALL_HINT
 
 
 def test_the_packaged_skill_is_listed_as_shipped():
@@ -825,7 +830,7 @@ def test_claude_code_and_codex_get_the_server_the_skill_and_the_plugin(tmp_path)
     assert (tmp_path / ".agents/skills/kite-memory/SKILL.md").exists()
     assert not (tmp_path / ".codex").exists()
     assert "Claude Code memory server, plugin kite@memoket" in _flat(out)
-    assert "trust KITE's hooks" in out
+    assert "trust KITE's hook in" in out
 
 
 def test_codex_runs_from_the_home_folder_and_claude_from_the_current_one(tmp_path):

@@ -22,7 +22,7 @@ from memoket_kite.errors import (
 from memoket_kite.fact import Answer, Fact, fact_from_stored
 from memoket_kite.providers.llm import ensure_configured
 from memoket_kite.remember import build_session, extract_facts
-from memoket_kite.research.codebook import Codebook, Reasoner
+from memoket_kite.research.codebook import Codebook, Reasoner, validate_reference_date
 from memoket_kite.storage import (
     PathInput,
     VocabularyConflict,
@@ -34,24 +34,11 @@ from memoket_kite.storage import (
 
 
 def _reference_date(value: str | date | datetime | None) -> str:
-    if value is None:
-        return ""
     if isinstance(value, datetime):
         return value.date().isoformat()
     if isinstance(value, date):
         return value.isoformat()
-    if not isinstance(value, str):
-        raise ConfigurationError("reference_date must be an ISO date (YYYY-MM-DD)")
-    resolved = value.strip()
-    if not resolved:
-        return ""
-    try:
-        parsed = date.fromisoformat(resolved)
-    except ValueError as exc:
-        raise ConfigurationError("reference_date must be a valid ISO date (YYYY-MM-DD)") from exc
-    if parsed.isoformat() != resolved:
-        raise ConfigurationError("reference_date must be an ISO date (YYYY-MM-DD)")
-    return resolved
+    return validate_reference_date(value, ConfigurationError)
 
 
 def _raise_public_error(exc: Exception, message: str) -> "typing.NoReturn":

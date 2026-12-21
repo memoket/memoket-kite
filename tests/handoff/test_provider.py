@@ -12,14 +12,9 @@ from memoket_kite.governance.policy import default_policy
 from memoket_kite.handoff import check_to_codex, to_codex
 from memoket_kite.handoff.provider import provider_name
 
-from .test_to_codex import THREAD, found, write_session
+from .helpers import THREAD, found
 
 CASES = Path(__file__).parents[1] / "fixtures" / "provider-names.json"
-
-
-@pytest.fixture
-def transcript(tmp_path) -> Path:
-    return write_session(tmp_path / "home/.claude/projects/-project")
 
 
 def configure(codex_home: Path, text: str) -> None:

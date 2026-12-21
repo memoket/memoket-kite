@@ -14,7 +14,7 @@ from memoket_kite.agent.hosts.project import Project
 from memoket_kite.agent.storage import receipt_log
 from memoket_kite.agent.storage.maintenance.health import check_memory
 
-from .helpers import fail_grant_save, read_receipts
+from .helpers import contend_with_writer, fail_grant_save, pause, read_receipts
 
 NOW = datetime(2026, 12, 5, tzinfo=timezone.utc)
 
@@ -223,34 +223,34 @@ def test_a_failed_pending_file_flush_rolls_back_the_grant(home, monkeypatch):
     assert not check_memory(home=home)["problems"]
 
 
-def _paused_issue(home, paused, proceed):
+def _paused_issue(home, channel):
     append = receipt_log.append
 
-    def pause(*args):
-        paused.set()
-        assert proceed.wait(15)
+    def paused_append(*args):
+        pause(channel)
         append(*args)
 
-    with patch.object(receipt_log, "append", pause):
+    with patch.object(receipt_log, "append", paused_append):
         _owner(home).add_grant("reader", ["health"])
 
 
-def _revoke(home, grant_id, started, done):
-    started.set()
+def _revoke(home, grant_id):
     assert len(_owner(home).revoke_grants(grant_id)) == 1
-    done.set()
 
 
 def _cycle_grant(home, barrier, rounds):
-    owner = _owner(home)
-    # Paired waits let the reader check access before, during and after revocation.
-    for _ in range(rounds):
-        grant = owner.add_grant("codex", ["health"])
-        barrier.wait()
-        barrier.wait()
-        assert owner.revoke_grants(grant.id) == [grant]
-        barrier.wait()
-        barrier.wait()
+    try:
+        owner = _owner(home)
+        for _ in range(rounds):
+            grant = owner.add_grant("codex", ["health"])
+            barrier.wait()
+            barrier.wait()
+            assert owner.revoke_grants(grant.id) == [grant]
+            barrier.wait()
+            barrier.wait()
+    except BaseException:
+        barrier.abort()
+        raise
 
 
 def test_open_reader_stops_sharing_after_each_revoke(home, open_as):
@@ -261,7 +261,7 @@ def test_open_reader_stops_sharing_after_each_revoke(home, open_as):
     assert held["held"] == "ask" and "text" not in held
 
     ctx = multiprocessing.get_context("spawn")
-    barrier = ctx.Barrier(2, timeout=5)
+    barrier = ctx.Barrier(2)
     rounds = 24
     writer = ctx.Process(target=_cycle_grant, args=(home, barrier, rounds))
     writer.start()
@@ -276,31 +276,17 @@ def test_open_reader_stops_sharing_after_each_revoke(home, open_as):
             for _ in range(4):
                 assert reader.overview()["notes"] == [held]
             barrier.wait()
-        writer.join(2)
+        writer.join()
         assert writer.exitcode == 0
     finally:
         if writer.is_alive():
             writer.terminate()
-            writer.join(1)
+            writer.join()
 
 
 def test_merge_keeps_a_grant_before_its_revocation_in_the_same_second(home, tmp_path):
-    ctx = multiprocessing.get_context("spawn")
-    paused, proceed, started, done = (ctx.Event() for _ in range(4))
-    issue = ctx.Process(target=_paused_issue, args=(home, paused, proceed))
-    revoke = ctx.Process(target=_revoke, args=(home, None, started, done))
-    issue.start()
-    try:
-        assert paused.wait(15)
-        revoke.start()
-        assert started.wait(15)
-        done.wait(0.5)
-    finally:
-        proceed.set()
-        issue.join(15)
-        if revoke.pid:
-            revoke.join(15)
-    assert issue.exitcode == revoke.exitcode == 0
+    with contend_with_writer(_paused_issue, home):
+        _revoke(home, None)
     owner = _owner(home)
     _assert_grant_then_revoke(owner)
     merged = tmp_path / "merged.jsonl"
@@ -313,17 +299,15 @@ def test_revocation_is_visible_outside_an_open_snapshot(home, memory_file, obser
     keep = owner.add_grant("keep", ["health"])
     removed = owner.add_grant("remove", ["salary"])
     ctx = multiprocessing.get_context("spawn")
-    started, done = ctx.Event(), ctx.Event()
-    writer = ctx.Process(target=_revoke, args=(home, removed.id, started, done))
+    writer = ctx.Process(target=_revoke, args=(home, removed.id))
     with observer(memory_file) as db:
         db.execute("BEGIN")
         assert db.execute("SELECT count(*) FROM grants").fetchone() == (2,)
         writer.start()
         try:
-            assert done.wait(15)
+            writer.join()
+            assert writer.exitcode == 0
             assert db.execute("SELECT count(*) FROM grants").fetchone() == (2,)
             assert grants.load(home) == [keep]
         finally:
             db.execute("ROLLBACK")
-            writer.join(15)
-    assert writer.exitcode == 0

@@ -10,14 +10,15 @@ from functools import cached_property
 from typing import Any
 
 from memoket_kite.agent.access import grants
-from memoket_kite.agent.attached import AttachedNote
+from memoket_kite.agent.attached_rows import AttachedNote
 from memoket_kite.agent.hosts.project import Project
 from memoket_kite.agent.notes import NO_DEADLINE, PERSON, Caller, Deadline, QueryTimeout
 from memoket_kite.agent.operations.screening import classify
 from memoket_kite.agent.storage.dates import utc_stamp
 from memoket_kite.agent.storage.notes.records import Note, expired, note_problem
 from memoket_kite.agent.storage.receipts import Receipt
-from memoket_kite.governance import Decision, NoteFacts, Policy, Request
+from memoket_kite.governance import Decision, Policy, Request
+from memoket_kite.governance import NoteFacts as PolicyInputs
 from memoket_kite.governance.policy import place_of
 
 # Treat oversized notes as secrets because recognition reads only a bounded prefix.
@@ -169,7 +170,7 @@ class Reader:
         self._grants: list[grants.Grant] | None = None
 
     def _policy_result(
-        self, facts: NoteFacts, groups: ReadGroups, request: Request
+        self, facts: PolicyInputs, groups: ReadGroups, request: Request
     ) -> tuple[Decision, tuple[Decision, ...]]:
         first = self.policy.decide_read(facts, request)
         if len(groups) <= 1:
@@ -189,7 +190,7 @@ class Reader:
         return replace(asks[0], decided_by=classes), tuple(results)
 
     def decide(
-        self, facts: NoteFacts, note: Note | None = None, groups: ReadGroups = ()
+        self, facts: PolicyInputs, note: Note | None = None, groups: ReadGroups = ()
     ) -> Decision:
         decision, results = self._policy_result(facts, groups, self.request)
         if self.person:
@@ -268,7 +269,7 @@ class Reader:
             decision = decisions.get(inputs)
             if decision is None:
                 classes, trust, by = groups[0]
-                facts = NoteFacts(classes, place, note.speaker, note.origin, trust, by=by)
+                facts = PolicyInputs(classes, place, note.speaker, note.origin, trust, by=by)
                 decision = self.decide(facts, note, groups)
                 if not decision.asked and note.id not in self.covered:
                     decisions[inputs] = decision

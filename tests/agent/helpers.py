@@ -1,16 +1,17 @@
-"""Shared fixtures and fakes for memory access tests."""
+"""Shared helpers and fakes for memory access tests."""
 
 import json
+import multiprocessing
 import os
 import stat
-import sys
 from collections.abc import Sequence
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 from itertools import count
 from pathlib import Path
+from unittest.mock import patch
 
-import pytest
-
+from memoket_kite import _platform
 from memoket_kite.agent import AgentMemory, NoteInput
 from memoket_kite.agent.access import grants, keychain
 from memoket_kite.agent.operations.writes import SECRET_NOTICE
@@ -18,7 +19,6 @@ from memoket_kite.agent.storage import receipt_log, receipts
 from memoket_kite.agent.storage.accounts.index import IndexNotFlushed
 from memoket_kite.agent.storage.maintenance.archive import read_export
 from memoket_kite.agent.storage.store import MemoryFile
-from memoket_kite.cli import main
 from memoket_kite.errors import StorageError
 
 
@@ -51,20 +51,6 @@ class FakeKeychain:
         if name not in self.values:
             raise keychain.ItemNotFound("missing item")
         del self.values[name]
-
-
-@pytest.fixture
-def terminal(monkeypatch, capsys, demo, home):
-    monkeypatch.chdir(demo.root)
-
-    def run(*args, stdin=True, stdout=True):
-        monkeypatch.setattr(sys.stdin, "isatty", lambda: stdin)
-        monkeypatch.setattr(sys.stdout, "isatty", lambda: stdout)
-        code = main(args)
-        result = capsys.readouterr()
-        return code, result.out, result.err
-
-    return run
 
 
 def secret_refusal(index=0, field="text"):
@@ -125,18 +111,6 @@ def hold_health_notes(write_policy):
     write_policy({"rules": {"read": [hold]}})
 
 
-@pytest.fixture
-def anyio_backend():
-    return "asyncio"
-
-
-@pytest.fixture
-def backend(monkeypatch):
-    fake = FakeKeychain()
-    monkeypatch.setattr(keychain, "backend", lambda memory: fake)
-    return fake
-
-
 def answer_with(questions, answer):
     """Record each question and give the same reply on every call."""
     from mcp import types
@@ -178,6 +152,51 @@ def stored_ids(result: dict) -> list[str]:
 def remember_id(memory, text, **fields):
     (entry,) = memory.remember([NoteInput(text, **fields)])["stored"]
     return entry["id"]
+
+
+def pause(channel):
+    channel.send("paused")
+    assert channel.recv() == "resume"
+
+
+@contextmanager
+def paused_process(target, *args):
+    ctx = multiprocessing.get_context("spawn")
+    parent, child = ctx.Pipe()
+    with parent, child:
+        process = ctx.Process(target=target, args=(*args, child))
+        process.start()
+        child.close()
+        try:
+            assert parent.recv() == "paused"
+            yield process, parent
+        finally:
+            if process.is_alive():
+                process.kill()
+            process.join()
+
+
+def on_lock_contention(action):
+    lock = _platform.lock
+
+    def observe(fd, *, wait=None):
+        lock(fd, wait=action)
+
+    return patch.object(_platform, "lock", observe)
+
+
+@contextmanager
+def contend_with_writer(target, *args):
+    with paused_process(target, *args) as (writer, channel):
+
+        def release():
+            channel.send("resume")
+            writer.join()
+            assert writer.exitcode == 0
+
+        with on_lock_contention(release):
+            yield
+        assert writer.exitcode == 0, "second writer did not contend for the lock"
 
 
 def join_children(children, expected=0, timeout=45):

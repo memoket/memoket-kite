@@ -3,7 +3,6 @@
 import os
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
-from time import sleep
 
 import pytest
 
@@ -14,7 +13,14 @@ from memoket_kite.agent.storage import receipt_log, receipts
 from memoket_kite.core.vocab import Vocab
 from tests.fake_windows import windows_environment
 
-from .helpers import fail_receipt, read_receipts, receipt_ops, remember_id, write_book
+from .helpers import (
+    fail_receipt,
+    on_lock_contention,
+    read_receipts,
+    receipt_ops,
+    remember_id,
+    write_book,
+)
 
 
 @pytest.fixture
@@ -28,7 +34,7 @@ def test_windows_codebook_read_allows_engine_replacement(meeting, demo, home, mo
     owner.attach(path, "team", lambda _: None)
     session = {"id": "second", "speakers": [], "date": "2026-02-02", "utterances": []}
     opened, waiting = Event(), Event()
-    original, lock = attached.open_regular, _platform.lock
+    original = attached.open_regular
 
     def pause_read(target, **kwargs):
         fd = original(target, **kwargs)
@@ -36,26 +42,28 @@ def test_windows_codebook_read_allows_engine_replacement(meeting, demo, home, mo
             try:
                 assert not _platform.in_use(target)
                 opened.set()
-                assert waiting.wait(timeout=3)
+                waiting.wait()
             except BaseException:
                 os.close(fd)
                 raise
         return fd
 
-    def observe_lock(fd, *, wait=None):
-        def contended():
-            waiting.set()
-            sleep(0.01)
-
-        lock(fd, wait=wait or contended)
+    def contended():
+        waiting.set()
+        read.result()
 
     with windows_environment(monkeypatch), ThreadPoolExecutor(max_workers=1) as pool:
         monkeypatch.setattr(attached, "open_regular", pause_read)
-        monkeypatch.setattr(_platform, "lock", observe_lock)
         read = pool.submit(attached.AttachedSources(home).notes, demo, False)
-        assert opened.wait(timeout=3)
-        storage.append_session(path, session, [], Vocab())
-        (note,) = read.result(timeout=3)
+        read.add_done_callback(lambda _: opened.set())
+        try:
+            opened.wait()
+            with on_lock_contention(contended):
+                storage.append_session(path, session, [], Vocab())
+            assert waiting.is_set()
+        finally:
+            waiting.set()
+        (note,) = read.result()
         assert note.text == "Meet at 9:00."
         assert b'session id="second"' in path.read_bytes()
 
@@ -233,35 +241,32 @@ def test_attachment_failure_keeps_registry_and_log_in_sync(meeting, open_as, mon
 def test_owner_listing_excludes_uncommitted_attachment(meeting, open_as, monkeypatch):
     owner, path, _ = meeting
     observer = open_as(caller=PERSON)
-    pending, finish, attempted = Event(), Event(), Event()
-    lock = _platform.lock
-
-    def observe(fd, **kwargs):
-        if pending.is_set():
-            attempted.set()
-        return lock(fd, **kwargs)
-
-    monkeypatch.setattr(_platform, "lock", observe)
+    pending, finish = Event(), Event()
 
     def fail(receipt):
         pending.set()
-        assert finish.wait(timeout=5)
+        finish.wait()
         raise StorageError("receipt unavailable")
+
+    def contended():
+        finish.set()
+        with pytest.raises(StorageError, match="receipt unavailable"):
+            writer.result()
 
     monkeypatch.setattr(owner, "_record", fail)
     assert not observer.list_attached()
-    with ThreadPoolExecutor(max_workers=2) as pool:
+    with ThreadPoolExecutor(max_workers=1) as pool:
         writer = pool.submit(owner.attach, path, "team", lambda _: None)
+        writer.add_done_callback(lambda _: pending.set())
         try:
-            assert pending.wait(timeout=3)
-            listing = pool.submit(observer.list_attached)
-            listing.add_done_callback(lambda _: attempted.set())
-            assert attempted.wait(timeout=2)
+            pending.wait()
+            if writer.done():
+                writer.result()
+            with on_lock_contention(contended):
+                assert not observer.list_attached()
+            assert finish.is_set()
         finally:
             finish.set()
-        with pytest.raises(StorageError, match="receipt unavailable"):
-            writer.result(timeout=2)
-        assert not listing.result(timeout=2)
     assert not observer.list_attached()
 
 

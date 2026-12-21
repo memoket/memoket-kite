@@ -3,11 +3,11 @@ import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import { importSource } from './source.mjs'
 
-const { recognize } = await importSource('../../kite/hooks/sensitivity.ts')
-const { DEFAULT_POLICY } = await importSource('../../kite/hooks/policy-data.ts')
+const { recognize } = await importSource('../../kite/hooks/fixtures/recognition/index.ts')
+const { DEFAULT_POLICY } = await importSource('../../kite/hooks/fixtures/policy-data.ts')
 
 const matrix = JSON.parse(await readFile(new URL('../../../governance/cases/variants.json', import.meta.url), 'utf8'))
-const classes = text => recognize(text, DEFAULT_POLICY, 'note', false).classes
+const classes = text => recognize(text, DEFAULT_POLICY, false).classes
 
 test('sensitive variants and developer notes match their recorded classes', t => {
   assert.equal(matrix.version, '0.1')

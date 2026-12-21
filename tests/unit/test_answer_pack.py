@@ -1,72 +1,7 @@
 """Offline unit tests for evidence packing and the answer-stage retries."""
 
-from memoket_kite.core.algebra import (
-    FactRecord,
-    Store,
-    Unit,
-)
-from memoket_kite.core.vocab import Vocab
-
-
-def _fact(store, fid, unit, text, topics=(), who="a", kind="event", t=""):
-    store.units.setdefault(unit, Unit(unit, "2026-01-01", "", "", 0, 0))
-    record = FactRecord(
-        id=fid,
-        unit=unit,
-        unit_date="2026-01-01",
-        t=t,
-        kind=kind,
-        who=who,
-        conf="med",
-        topics=tuple(topics),
-        entities=(),
-        src=(),
-        text=text,
-    )
-    if store.add_fact(record):
-        store._index_text(record.text, key=("F", fid))
-
-
-def _vocab_with_branches(children=6):
-    vocab = Vocab()
-    vocab.define_root("hobby")
-    for index in range(children):
-        code = f"branch_{index}"
-        vocab.topics[code] = type(vocab.topics["hobby"])(code, parents={"hobby"})
-        vocab.topics[code].status = "canonical"
-    return vocab
-
-
-# ---------------------------------------------------------------------------
-# A store whose two facts share a topic and differ only in wording.
-
-
-def _grep_store():
-    store = Store()
-    vocab = Vocab()
-    vocab.define_root("hobby")
-    _fact(store, "f_gold", "u1", "Melanie went camping at Yosemite", topics=("hobby",))
-    _fact(store, "f_other", "u2", "Melanie mentioned her painting hobby", topics=("hobby",))
-    return store, vocab
-
-
-# ---------------------------------------------------------------------------
-# A store wide enough that a topic closure has to choose between sibling
-# branches: six branches, each spread over many units.
-
-
-def _wide_store(vocab, per_branch=70):
-    store = Store()
-    for branch in range(6):
-        for index in range(per_branch):
-            _fact(
-                store,
-                f"f{branch}_{index}",
-                f"u{branch}_{index % 35}",
-                f"branch {branch} item {index}",
-                topics=(f"branch_{branch}",),
-            )
-    return store
+from memoket_kite.core.algebra import FactRecord, Store, Unit
+from tests.unit.facts import add_indexed_fact
 
 
 def _line(store, lid, unit, who, text, date="2026-01-01"):
@@ -308,8 +243,8 @@ def test_round2_appends_and_reanswers(monkeypatch):
     )
 
     store = Store()
-    _fact(store, "f_gold", "u1", "Dave found the car at a scrapyard near Boston")
-    _fact(store, "f_noise", "u2", "Dave enjoys fixing cars on weekends")
+    add_indexed_fact(store, "f_gold", "u1", "Dave found the car at a scrapyard near Boston")
+    add_indexed_fact(store, "f_noise", "u2", "Dave enjoys fixing cars on weekends")
 
     calls = []
 

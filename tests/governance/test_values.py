@@ -433,11 +433,12 @@ def test_value_patterns_match_typescript_and_the_specification():
 
 
 def _assert_value_patterns_match_typescript():
-    hooks = ROOT / "plugins" / "kite" / "hooks"
+    hooks = ROOT / "plugins" / "kite" / "hooks" / "fixtures" / "recognition"
     sources = {
         name: (hooks / f"{name}.ts").read_text("utf-8")
         for name in ("secrets", "values", "sensitivity")
     }
+    sources["secret_values"] = (hooks.parents[1] / "secret-values.ts").read_text("utf-8")
     shared = {
         ("secrets", "LABEL_PASSWORD"): (secrets._LABEL_PASSWORD, "gi"),
         ("secrets", "LABEL_DIGITS"): (secrets._LABEL_DIGITS, "gi"),
@@ -446,27 +447,27 @@ def _assert_value_patterns_match_typescript():
         ("secrets", "LABEL_ANSWER"): (secrets._LABEL_ANSWER, "gi"),
         ("secrets", "LABEL_QUESTION"): (secrets._LABEL_QUESTION, "gi"),
         ("secrets", "ANSWER_AFTER"): (secrets._ANSWER_AFTER, "gi"),
-        ("secrets", "LABEL_PHRASE"): (secrets._LABEL_PHRASE, "gi"),
-        ("secrets", "LABEL_KEY"): (secrets._LABEL_KEY, "gi"),
+        ("secret_values", "LABEL_PHRASE"): (secrets._LABEL_PHRASE, "gi"),
+        ("secret_values", "LABEL_KEY"): (secrets._LABEL_KEY, "gi"),
         ("secrets", "LABEL_LOGIN"): (secrets._LABEL_LOGIN, "gi"),
         ("secrets", "LABEL_USER_PASS"): (secrets._LABEL_USER_PASS, "gi"),
         ("secrets", "LABEL_CODES"): (secrets._LABEL_CODES, "gi"),
         ("secrets", "LABEL_TOTP"): (secrets._LABEL_TOTP, "gi"),
-        ("secrets", "EXPLICIT"): (secrets._EXPLICIT, "iy"),
-        ("secrets", "IMPLICIT"): (secrets._IMPLICIT, "y"),
+        ("secret_values", "EXPLICIT"): (secrets._EXPLICIT, "iy"),
+        ("secret_values", "IMPLICIT"): (secrets._IMPLICIT, "y"),
         ("secrets", "SPOKEN_LEAD"): (secrets._SPOKEN_LEAD, "iy"),
         ("secrets", "SPOKEN_DIGIT"): (secrets._SPOKEN_DIGIT, "y"),
-        ("secrets", "FOR_WORDS"): (secrets._FOR_WORDS, "iy"),
+        ("secret_values", "FOR_WORDS"): (secrets._FOR_WORDS, "iy"),
         ("secrets", "CREDENTIAL_TOKEN"): (secrets._CREDENTIAL_TOKEN, "y"),
         ("secrets", "CREDENTIAL_END"): (secrets._CREDENTIAL_END, "y"),
         ("secrets", "SPACED_END"): (secrets._SPACED_END, "y"),
         ("secrets", "ANSWER_VALUE"): (secrets._ANSWER_VALUE, "y"),
         ("secrets", "NOT_AN_ANSWER_CJK_WORDS"): (secrets._NOT_AN_ANSWER_CJK_WORDS, "y"),
-        ("secrets", "PHRASE_GAP"): (secrets._PHRASE_GAP, "y"),
-        ("secrets", "PHRASE_WORD"): (secrets._PHRASE_WORD, "y"),
-        ("secrets", "KEY_HEX"): (secrets._KEY_HEX, "y"),
-        ("secrets", "KEY_BYTES"): (secrets._KEY_BYTES, "y"),
-        ("secrets", "WALLET_KEY"): (secrets._WALLET_KEY, "g"),
+        ("secret_values", "PHRASE_GAP"): (secrets._PHRASE_GAP, "y"),
+        ("secret_values", "PHRASE_WORD"): (secrets._PHRASE_WORD, "y"),
+        ("secret_values", "KEY_HEX"): (secrets._KEY_HEX, "y"),
+        ("secret_values", "KEY_BYTES"): (secrets._KEY_BYTES, "y"),
+        ("secret_values", "WALLET_KEY"): (secrets._WALLET_KEY, "g"),
         ("secrets", "LOGIN_PAIR"): (secrets._LOGIN_PAIR, "iy"),
         ("secrets", "PASSWORD_VARIABLE"): (secrets._PASSWORD_VARIABLE, "g"),
         ("secrets", "EMPTY_USERINFO"): (secrets._EMPTY_USERINFO, "i"),
@@ -478,8 +479,8 @@ def _assert_value_patterns_match_typescript():
         ("secrets", "TEST_CARD_WORDS"): (secrets._TEST_CARD_WORDS, "i"),
         ("values", "SQL_INSERT"): (values.SQL_INSERT, "gi"),
         ("secrets", "SAID_VALUE"): (secrets._SAID_VALUE, "y"),
-        ("values", "CARD_NUMBER"): (values.CARD_NUMBER, "g"),
-        ("values", "CARD_WORD"): (values.CARD_WORD, "i"),
+        ("secret_values", "CARD_NUMBER"): (values.CARD_NUMBER, "g"),
+        ("secret_values", "CARD_WORD"): (values.CARD_WORD, "i"),
         ("values", "TEST_CONTEXT"): (values.TEST_CONTEXT, "i"),
         ("values", "RESIDENT_ID"): (values.RESIDENT_ID, "g"),
         ("values", "IBAN_START"): (values.IBAN_START, "g"),
@@ -495,9 +496,9 @@ def _assert_value_patterns_match_typescript():
     }
     for name, pattern in whole.items():
         assert _js_re(pattern.pattern) in sources["secrets"], name
-    assert f"const RUN_GAP = /^(?:{values._RUN_GAP.pattern})$/\n" in sources["values"]
+    assert f"const RUN_GAP = /^(?:{values._RUN_GAP.pattern})$/\n" in sources["secret_values"]
     words = " ".join(sorted(values.PROSE_WORDS))
-    assert f"const PROSE_WORDS = new Set('{words}'.split(' '))\n" in sources["values"]
+    assert f"const PROSE_WORDS = new Set('{words}'.split(' '))\n" in sources["secret_values"]
     for entries in recognize_module._NOTE_LABELS.values():
         for pattern, kind in entries:
             flags = "gi" if pattern.flags & re.IGNORECASE else "g"
@@ -515,7 +516,7 @@ def _assert_value_patterns_match_typescript():
     lengths = "".join(f"{country}{size}" for country, size in values._IBAN_LENGTHS.items())
     assert lengths in sources["values"].replace("' +\n    '", "").replace(" ", "")
     regions = " ".join(sorted(values._REGIONS))
-    assert f"const REGIONS = new Set('{regions}'.split(' '))\n" in sources["values"]
+    assert f"const REGIONS = new Set('{regions}'.split(' '))\n" in sources["secret_values"]
 
 
 def _assert_value_patterns_match_the_specification():

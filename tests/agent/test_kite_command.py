@@ -12,6 +12,8 @@ import pytest
 from memoket_kite.agent import NoteInput
 from memoket_kite.governance.conformance import generated_key
 
+from .helpers import receipt_ops
+
 
 def test_remember_reads_stdin_and_treats_a_blank_source_as_absent(kite):
     code, out, _ = kite(
@@ -419,3 +421,19 @@ def test_memory_review_keeps_the_project_flag_in_its_forget_command(kite, demo, 
     kite("remember", text + " today.", "--project", str(other.root))
     code, out, _ = kite("memory", "review", "--project", str(other.root))
     assert code == 0 and f"--project {other.root}" in out.splitlines()[-1]
+
+
+def test_invalid_policy_diagnostics_and_receipts(kite, owner, write_policy):
+    _, saved, _ = kite("remember", "Release on Thursday.")
+    key = saved.split()[1]
+    write_policy("[]")
+    warning = "kite: policy file has errors; run kite policy check\n"
+    for args in [("remember", "Release on Friday."), ("recall", "release"), ("history", key)]:
+        assert kite(*args) == (1, "", warning)
+    for args in [("show",), ("explain", "release")]:
+        code, out, err = kite("policy", *args)
+        assert code == 0 and out and "default profile" in err
+    code, out, err = kite("overview")
+    assert code == 0 and "error" in out and err == warning
+    assert kite("forget", key) == (0, f"forgot {key}\n", "")
+    assert receipt_ops(owner) == ["remember", "overview", "forget"]

@@ -2,14 +2,12 @@
 
 from __future__ import annotations
 
-import multiprocessing
 import os
 import shutil
 import sqlite3
 import subprocess
 import sys
-import threading
-from contextlib import closing, suppress
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -29,7 +27,7 @@ from memoket_kite.agent.storage.notes.edit import Edit
 from memoket_kite.agent.storage.store import MemoryFile
 from memoket_kite.cli import main
 
-from .helpers import join_children, receipt_ops
+from .helpers import contend_with_writer, pause, paused_process, receipt_ops
 from .sqlite_helpers import (
     FOLDS,
     damage_an_index,
@@ -105,14 +103,13 @@ def test_linked_database_files_block_reads_and_writes(open_as, memory_file, tmp_
     assert outside.read_bytes() == before and path.samefile(outside)
 
 
-def _interrupt_write(path, home, project, ready, stop):
+def _interrupt_write(path, home, project, channel):
     original = Edit.commit
 
     def pause_on_commit(edit):
         def trace(sql):
             if sql.strip().upper() == "COMMIT":
-                ready.set()
-                stop.wait(timeout=60)
+                pause(channel)
 
         edit.db.set_trace_callback(trace)
         return original(edit)
@@ -126,16 +123,9 @@ def test_interrupted_write_preserves_commits_and_releases_lock(open_as, memory_f
     memory = open_as()
     first = NoteInput("The lighthouse is lit at dusk.")
     memory.remember([first])
-    ctx = multiprocessing.get_context("spawn")
-    ready, stop = ctx.Event(), ctx.Event()
-    writer = ctx.Process(target=_interrupt_write, args=(memory_file, home, demo, ready, stop))
-    writer.start()
-    try:
-        assert ready.wait(timeout=30), "write did not reach COMMIT"
-    finally:
-        if writer.is_alive():
-            writer.kill()
-        writer.join(timeout=30)
+    with paused_process(_interrupt_write, memory_file, home, demo) as (writer, _):
+        writer.kill()
+        writer.join()
     assert writer.exitcode
     assert receipt_ops(memory) == ["remember"]
     assert [row["text"] for row in open_as().overview()["notes"]] == [first.text]
@@ -353,19 +343,16 @@ def test_suffix_matching_respects_filesystem_case_rules(tmp_path, monkeypatch, f
     assert (exact.path.name, exact.legacy.name) == ("Team.sqlite3", "Team.xml")
 
 
-def _first_writer(path, home, project, start, publishing, number):
+def _first_writer(path, home, project, channel):
     original = MemoryFile._publish
 
     def publish(self, staged, **options):
-        # With a shared lock only one writer can reach publication.
-        with suppress(threading.BrokenBarrierError):
-            publishing.wait(timeout=3)
+        pause(channel)
         return original(self, staged, **options)
 
     MemoryFile._publish = publish
-    start.wait(timeout=30)
     memory = AgentMemory(path, caller=Caller.agent("codex"), project=project, home=home)
-    memory.remember([NoteInput(f"Writer {number} saved this note.")])
+    memory.remember([NoteInput("Writer 0 saved this note.")])
 
 
 @FOLDS
@@ -373,15 +360,11 @@ def _first_writer(path, home, project, start, publishing, number):
 def test_concurrent_writers_using_case_aliases_share_one_lock(tmp_path, home, demo):
     folder = tmp_path / "team"
     folder.mkdir()
-    ctx = multiprocessing.get_context("spawn")
-    start, publishing = ctx.Barrier(2), ctx.Barrier(2)
-    writers = [
-        ctx.Process(target=_first_writer, args=(folder / name, home, demo, start, publishing, n))
-        for n, name in enumerate(["team.sqlite3", "team.SQLITE3"])
-    ]
-    for writer in writers:
-        writer.start()
-    join_children(writers, timeout=60)
+    with contend_with_writer(_first_writer, folder / "team.sqlite3", home, demo):
+        other = AgentMemory(
+            folder / "team.SQLITE3", caller=Caller.agent("codex"), project=demo, home=home
+        )
+        other.remember([NoteInput("Writer 1 saved this note.")])
     memory = AgentMemory(folder / "team.sqlite3", caller=PERSON, project=demo, home=home)
     texts = sorted(row["text"] for row in memory.overview()["notes"])
     assert texts == ["Writer 0 saved this note.", "Writer 1 saved this note."]

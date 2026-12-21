@@ -27,7 +27,6 @@ from .helpers import (
     secret_refusal,
     write_book,
 )
-from .helpers import anyio_backend as anyio_backend
 
 pytest.importorskip("mcp")
 from mcp import Client  # noqa: E402
@@ -50,10 +49,43 @@ def _json(result) -> dict:
     return json.loads(content.text)
 
 
+def _plugin_example():
+    source = (ROOT / "plugins/kite/hooks/fixtures/agent.ts").read_text("utf-8")
+    return json.loads(source[source.index("{") :])
+
+
+async def test_plugin_review_and_access_fields_match_the_server(memory_as, clock):
+    example = _plugin_example()
+    shared, held = example["overview"]["review"]["notes"]
+    memory_as(shared["by"]).remember([NoteInput(shared["text"], kind="todo")])
+    memory_as(held["by"]).remember([NoteInput("My dentist visit is Friday.", kind="todo")])
+    clock.advance(days=40)
+    questions = []
+    server = create_server(memory_as("claude-code"))
+    card = example["schema"]["properties"]["answer"]["x-kite-access"]
+    (access,) = memory_as("cursor").remember([NoteInput("My dentist visit is Monday.")])["stored"]
+    key = access["id"]
+    async with Client(
+        server, mode="legacy", elicitation_callback=answer_with(questions, "no")
+    ) as reader:
+        await reader.call_tool("request_access", {"ids": [key], "reason": card["reason"]})
+    answer = questions[0].requested_schema["properties"]["answer"]
+    assert answer["x-kite-access"] == {
+        "reason": card["reason"],
+        "notes": {key: card["notes"][held["id"]]},
+    }
+    overview = memory_as("cursor").overview()
+    assert overview["review"]["count"] == example["overview"]["review"]["count"]
+    for sample, row in zip((shared, held), overview["review"]["notes"], strict=True):
+        assert sample.items() <= (row | {"id": sample["id"]}).items()
+    assert "text" not in overview["review"]["notes"][1]
+
+
 async def test_read_only_servers_offer_access_requests_but_no_writes(open_as, client):
     tools = {tool.name: tool for tool in (await client.list_tools()).tools}
     reads = {"overview", "recall", "query", "history", "request_access"}
     assert set(tools) == reads | {"remember", "remember_conversation", "forget"}
+    assert set(tools) == set(_plugin_example()["tools"])
     assert tools["recall"].annotations.read_only_hint is True
     assert tools["history"].annotations.read_only_hint is True
     conversation = tools["remember_conversation"]
@@ -109,6 +141,24 @@ async def test_read_only_history_applies_policy_before_chain_forget(client, open
         assert old not in json.dumps(result)
     result = _json(await client.call_tool("forget", {"ids": [new], "chain": True}))
     assert set(result["forgot"]) == {old, new}
+
+
+async def test_write_titles_use_only_the_first_line_of_each_accepted_contribution(client, open_as):
+    first = "Review the release notes"
+    long = "Send invitations " * 10
+    notes = [
+        {"text": first + ".\r\nBodyCanary", "source": "SourceCanary"},
+        {"text": first + "!\nBodyCanary"},
+        {"text": long},
+        {"text": "RefusedCanary", "replaces": ["team.~1234567890abcdef"]},
+    ]
+    saved = _json(await client.call_tool("remember", {"notes": notes}))
+    assert [row["title"] for row in saved["stored"]] == [first + ".", first + "!", long[:79] + "…"]
+    assert saved["refused"][0]["code"] == "read_only"
+    assert "Canary" not in json.dumps(saved)
+    retry = _json(await client.call_tool("remember", {"notes": [notes[0]]}))
+    assert retry["stored"][0]["existing"] and retry["stored"][0]["title"] == first + "."
+    assert first not in json.dumps(read_receipts(open_as()))
 
 
 async def test_mcp_forget_preserves_other_contributors(client, open_as):

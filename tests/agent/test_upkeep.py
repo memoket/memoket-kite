@@ -35,7 +35,7 @@ def _one(result: dict) -> dict:
 def test_an_agent_repeating_a_note_it_can_read_gets_the_existing_id(memory_as):
     first = _one(memory_as("claude-code").remember([NoteInput("Releases ship on Thursdays.")]))
     again = _one(memory_as("codex").remember([NoteInput("Releases ship  on thursdays.")]))
-    assert again == {"index": 0, "id": first["id"], "existing": True}
+    assert again == {"index": 0, "id": first["id"], "existing": True, "merged": True}
 
 
 def test_repeat_with_another_source_merges(memory_as):
@@ -43,7 +43,7 @@ def test_repeat_with_another_source_merges(memory_as):
     again = _one(
         memory_as("codex").remember([NoteInput("Releases ship on Thursdays.", source="file:x.md")])
     )
-    assert again == {"index": 0, "id": first["id"], "existing": True}
+    assert again == {"index": 0, "id": first["id"], "existing": True, "merged": True}
     (row,) = memory_as().recall("thursdays")["notes"]
     assert row["sources"] == [
         {"by": "claude-code", "at": "2026-01-05T09:00:01Z"},
@@ -281,7 +281,7 @@ def test_another_writers_note_with_a_differently_spelled_source_is_kept(memory_a
     text = "Build docs before release."
     first = _one(memory_as("claude-code").remember([NoteInput(text, source="file:docs/a-b.md")]))
     again = _one(memory_as("codex").remember([NoteInput(text, source="file:docs/a/b.md")]))
-    assert again == {"index": 0, "id": first["id"], "existing": True}
+    assert again == {"index": 0, "id": first["id"], "existing": True, "merged": True}
     (row,) = memory_as().recall("release")["notes"]
     assert [source["source"] for source in row["sources"]] == [
         "file:docs/a-b.md",
@@ -303,9 +303,9 @@ def test_a_long_running_memory_forgets_cached_details_of_forgotten_notes(memory_
     memory.overview()
     memory.forget([note], reason="wrong")
     memory.recall("beacon")
-    caches = (memory._recognized, memory._prints, memory._keys)
+    caches = (memory._cache.recognized, memory._cache._fingerprints, memory._cache._keys)
     assert all(not any(key.id == note for key in cache) for cache in caches)
-    assert not any(key[0] == note for key in memory._bags)
+    assert not any(key[0] == note for key in memory._cache._bags)
 
 
 def test_a_hand_edited_note_is_judged_on_its_new_text(memory_as, memory_file):
@@ -511,9 +511,9 @@ def test_a_bulk_forget_leaves_nothing_cached_about_the_forgotten_notes(memory_as
     ]
     memory.recall("beacon port")
     memory.forget(ids, reason="outdated")
-    caches = (memory._recognized, memory._prints, memory._keys)
+    caches = (memory._cache.recognized, memory._cache._fingerprints, memory._cache._keys)
     assert not any(note.id in ids for cache in caches for note in cache)
-    assert not any(key[0] in ids for key in memory._bags)
+    assert not any(key[0] in ids for key in memory._cache._bags)
 
 
 def test_editing_a_note_by_hand_drops_its_earlier_search_words(memory_as, memory_file):
@@ -525,7 +525,7 @@ def test_editing_a_note_by_hand_drops_its_earlier_search_words(memory_as, memory
             db.execute("UPDATE notes SET text=?", (f"Beacon uses port {port}.",))
         assert memory.recall("beacon")["notes"][0]["text"] == f"Beacon uses port {port}."
     memory.recall("beacon")
-    assert len([key for key in memory._bags if key[0] == note]) == 1
+    assert len([key for key in memory._cache._bags if key[0] == note]) == 1
 
 
 def test_a_held_note_in_the_same_write_is_not_named_as_similar(memory_as, write_policy):
@@ -558,9 +558,9 @@ def test_after_a_forget_no_copy_of_the_forgotten_text_stays_in_memory(memory_as)
     memory = memory_as()
     note = _one(memory.remember([NoteInput("Beacon uses port 7070.")]))["id"]
     memory.recall("beacon")
-    cached = weakref.ref(memory._live[note])
+    cached = weakref.ref(memory._cache.live[note])
     memory.forget([note], reason="outdated")
-    assert note not in memory._live and memory._seen is None
+    assert note not in memory._cache.live and memory._cache._seen is None
     gc.collect()
     assert cached() is None
     assert memory.recall("beacon")["notes"] == []

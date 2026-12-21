@@ -353,7 +353,9 @@ def test_the_plugin_and_the_specification_use_the_same_note_patterns():
 
 def _assert_note_patterns_match_the_plugin():
     root = Path(__file__).resolve().parents[2]
-    plugin = (root / "plugins" / "kite" / "hooks" / "sensitivity.ts").read_text(encoding="utf-8")
+    hooks = root / "plugins" / "kite" / "hooks"
+    plugin = (hooks / "fixtures/recognition/sensitivity.ts").read_text("utf-8")
+    matcher = (hooks / "sensitivity.ts").read_text("utf-8")
     shared = {
         "DESCRIPTION": ("y", ""),
         "WEB_HOST": ("i", "full"),
@@ -416,7 +418,7 @@ def _assert_note_patterns_match_the_plugin():
         assert f"const {name} = /{pattern}/{flags}\n" in plugin, name
     doctor = module._NOTE_TITLE_PATTERNS["health"].pattern
     assert f"const NOTE_DOCTOR = /{doctor}/g\n" in plugin
-    assert f"const FOLD_RUNS = '{module._FOLD_RUNS}'\n" in plugin
+    assert f"const FOLD_RUNS = '{module._FOLD_RUNS}'\n" in matcher
     assert f"const CODE_TAIL = '{module._CODE_TAIL}'\n" in plugin
     assert f"const COMPOUND_GAP = /^(?:{_note_pattern('_COMPOUND_GAP')})$/\n" in plugin
     function_words = " ".join(sorted(module._FUNCTION_WORDS))

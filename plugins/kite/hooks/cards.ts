@@ -1,22 +1,30 @@
+import { atom, memberOf, read, update } from 'claude-code'
 import type { ClassicHookInputs, EngineInterface } from 'claude-code'
+import type { Chip } from '../types'
 
-import { oneLine, sharedNotes } from './items'
+import { memoryResult, oneLine, sharedMemoryOp } from './items'
+import { CLASS_NAME } from './labels'
 import { isHeldNote, type MemoryItem } from './model'
-import { CLASS_NAME } from './policy'
-import { countError, readChip, setChip } from './store'
-import type { TaskHold } from './task'
 import { classWord } from './view'
+import { writeResult, type WriteLine, type WriteStatus } from './writes'
+
+const chipFamily = atom({ plugin: 'kite', key: 'chip' } as const, null as Chip | null, { shape: 'chip-2' })
 
 type Origin = { writer?: string; recording?: boolean }
-type Held = Origin & { held: string; name?: never }
-export type Note = Held | (Origin & { name: string; held?: never })
+type Held = Origin & { held: string; name?: never; status?: never }
+export type Note = Held | (Origin & { name: string; held?: never; status?: WriteStatus })
 type Question = { reason: string; notes: Held[] }
 
 type AccessSchema = {
   properties?: { answer?: { 'x-kite-access'?: { reason?: unknown; notes?: unknown } } }
 }
 type Pending = { sessionId: string; agentId?: string; ids: string[]; reason: string }
-type Calls = Pick<TaskHold, 'sessionId' | 'calls'>
+type Calls = {
+  sessionId: string
+  calls: Map<string, MemoryItem[] | undefined>
+  writes: Map<string, WriteLine[]>
+  history?: Promise<void>
+}
 
 const pending = new Map<string, Pending>()
 let active: { id: string; labels: Map<string, string[]>; visible: boolean } | undefined
@@ -29,30 +37,68 @@ function heldNote(item: MemoryItem): Held {
 
 /** Each row reflects only that call, even after another read releases a held note. */
 export function cardNotes(items: readonly MemoryItem[]): Note[] {
-  return sharedNotes(items).map(item => isHeldNote(item)
+  return items.map(item => isHeldNote(item)
     ? heldNote(item)
     : { writer: item.writer, recording: item.recording, name: item.title || 'Note' })
 }
 
 function redraw($: EngineInterface): void {
-  try { $.ui.invalidate('ui.render') } catch { void countError($, 'cards.redraw') }
+  try { $.ui.invalidate('ui.render') } catch {}
 }
 
-/** The state family wakes just this tool row. Only the count leaves module memory. */
-export async function noteCards($: EngineInterface, task: Calls, id: string): Promise<void> {
-  const items = sharedNotes(task.calls.get(id) ?? []).length
-  if (!items) return
-  session = task
-  if (active) redraw($)
-  try { await setChip($, id, { items }) } catch { await countError($, 'cards') }
+function callsFor(sessionId: string): Calls {
+  if (session?.sessionId !== sessionId) session = { sessionId, calls: new Map(), writes: new Map() }
+  return session
 }
 
-export async function readCards($: EngineInterface, id: string): Promise<Note[] | undefined> {
-  const chip = await readChip($, id)
-  if (!chip?.items) return undefined
-  const sessionId = await $.session.id()
-  if (session?.sessionId === sessionId) return cardNotes(session.calls.get(id) ?? [])
-  return undefined
+export function memoryCalls(sessionId: string): ReadonlyMap<string, MemoryItem[] | undefined> | undefined {
+  return session?.sessionId === sessionId ? session.calls : undefined
+}
+
+async function restoreCards($: EngineInterface, current: Calls): Promise<void> {
+  const saved = new Map<string, MemoryItem[] | undefined>()
+  for (const row of await $.session.messages()) {
+    for (const use of row.toolUses) {
+      const op = sharedMemoryOp(use.tool)
+      if (use.isError || !op || !use.text) continue
+      if (op !== 'read') {
+        const write = writeResult(use.tool, use.text)
+        if (write && !current.writes.has(use.tool_use_id)) current.writes.set(use.tool_use_id, write.lines)
+        continue
+      }
+      const notes = memoryResult(use.tool, use.text)
+      if (notes === undefined || notes.length) saved.set(use.tool_use_id, notes)
+    }
+  }
+  current.calls = new Map([...saved, ...current.calls])
+}
+
+/** Only the count leaves module memory. */
+export async function noteCards($: EngineInterface, id: string, tool: string, text?: string, agentId?: string): Promise<void> {
+  const current = callsFor(await $.session.id())
+  let items: number
+  if (sharedMemoryOp(tool) === 'read') {
+    const notes = memoryResult(tool, text, agentId)
+    current.calls.set(id, notes)
+    if (!notes?.length) return
+    if (active) redraw($)
+    items = notes.length
+  } else {
+    const lines = writeResult(tool, text)?.lines ?? []
+    current.writes.set(id, lines)
+    if (!lines.length) return
+    items = lines.length
+  }
+  await update($, memberOf(chipFamily, { requestId: id }), () => ({ items }))
+}
+
+export async function readCards($: EngineInterface, id: string, write: boolean): Promise<Note[]> {
+  await read($, memberOf(chipFamily, { requestId: id }))
+  const current = callsFor(await $.session.id())
+  const calls = write ? current.writes : current.calls
+  if (!calls.has(id)) await (current.history ??= restoreCards($, current).catch(() => {}))
+  if (write) return current.writes.get(id) ?? []
+  return cardNotes(current.calls.get(id) ?? [])
 }
 
 export async function beginQuestion($: EngineInterface, e: { tool_use_id: string; agentId?: string; [key: string]: unknown }): Promise<void> {
@@ -60,6 +106,15 @@ export async function beginQuestion($: EngineInterface, e: { tool_use_id: string
   const ids = [...new Set(e.ids.filter((id): id is string => typeof id === 'string'))]
   if (!ids.length) return
   const sessionId = await $.session.id()
+  const current = callsFor(sessionId)
+  if (!current.history) {
+    const known = new Set<string>()
+    for (const notes of current.calls.values()) {
+      for (const note of notes ?? []) if (note.agentId === e.agentId && note.ref) known.add(note.ref)
+    }
+    if (ids.some(id => !known.has(id))) current.history = restoreCards($, current).catch(() => {})
+  }
+  await current.history
   pending.set(e.tool_use_id, { sessionId, agentId: e.agentId, ids, reason: oneLine(e.reason, 300) })
 }
 
@@ -114,7 +169,7 @@ export function questionFor(sessionId: string, hasSurvey: boolean): Question | u
   if (session?.sessionId !== sessionId) return undefined
   const held = new Map<string, Held>()
   for (const items of session.calls.values()) {
-    for (const item of sharedNotes(items)) {
+    for (const item of items ?? []) {
       if (item.agentId !== ask.agentId || !item.ref) continue
       const classes = active.labels.get(item.ref)
       if (!classes) continue

@@ -8,6 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import asdict, replace
 from datetime import datetime, timezone
+from threading import Barrier
 
 import pytest
 
@@ -22,7 +23,7 @@ from memoket_kite.agent.storage.maintenance.recovery import repair_memory
 from memoket_kite.agent.storage.store import MemoryFile
 from tests.fake_windows import FAKES, LOOSE, assert_private, simulated
 
-from .helpers import read_receipts
+from .helpers import on_lock_contention, read_receipts
 
 NOW = datetime(2026, 12, 5, 8, tzinfo=timezone.utc)
 PRIVATE = "My dentist moved the visit to Friday."
@@ -61,7 +62,10 @@ def test_access_index_migration_keeps_private_backups_and_receipts(
         if os.name == "posix":
             path.chmod(0o644)
 
+    start = Barrier(2)
+
     def read():
+        start.wait()
         assert open_as().recall("dentist")["notes"][0]["rule"] == "kite.read.granted"
         assert grants.load(home) == [grant]
         assert secret_names.list_secrets(home, MemoryFile(memory_file)) == [(secret, False)]
@@ -69,7 +73,7 @@ def test_access_index_migration_keeps_private_backups_and_receipts(
     with ThreadPoolExecutor(max_workers=2) as pool:
         readers = [pool.submit(read) for _ in range(2)]
         for future in readers:
-            future.result(timeout=10)
+            future.result()
     for path, data in files.items():
         assert not path.exists()
         (backup,) = folder.glob(f"{path.name}.migrated-*")
@@ -135,7 +139,8 @@ def test_readers_see_committed_access_during_a_write(
         with file.edit() as edit:
             edit.db.execute("DELETE FROM grants")
             edit.db.execute("DELETE FROM secret_names")
-            pool.submit(read).result(timeout=2)
+            with on_lock_contention(lambda: pytest.fail("read waited for the writer")):
+                pool.submit(read).result()
 
 
 @pytest.mark.parametrize(

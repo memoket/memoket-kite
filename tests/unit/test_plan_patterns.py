@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import cProfile
 import json
 import random
 import re
@@ -317,22 +318,43 @@ HOSTILE = [
 ]
 
 
-def _within_budget(run, seconds: float = 0.5):
-    """Check the fastest uncached run to discount scheduling delays."""
-    times = []
-    for _ in range(3):
-        safe_regex._verdict.cache_clear()
-        started = time.perf_counter()
-        result = run()
-        times.append(time.perf_counter() - started)
-    assert min(times) < seconds
+def _within_budget(run):
+    """Bound work in the screen per uncached pattern, including nested groups."""
+    safe_regex._verdict.cache_clear()
+    profile = cProfile.Profile(timer=lambda: 0)
+    result = profile.runcall(run)
+    calls = sum(
+        entry.callcount
+        for entry in profile.getstats()
+        if getattr(entry.code, "co_filename", None) == safe_regex.__file__
+    )
+    patterns = safe_regex._verdict.cache_info().misses
+    assert 0 < calls <= 64 * safe_regex.MAX_PATTERN_LENGTH * patterns
     return result
+
+
+def _search_cost(matcher, text):
+    """Average CPU cost over three clock ticks, even on coarse Windows clocks."""
+    start = last = time.thread_time_ns()
+    searches = 0
+    for _ in range(3):
+        while True:
+            assert not matcher.search(text)
+            searches += 1
+            now = time.thread_time_ns()
+            if now > last:
+                last = now
+                break
+    return (last - start) / searches
 
 
 @pytest.mark.parametrize(("pattern", "text"), HOSTILE, ids=lambda value: str(value)[:24])
 def test_an_accepted_pattern_stays_bounded_on_hostile_text(pattern, text):
     matcher = compile_pattern(pattern)
-    _within_budget(lambda: matcher.search(text), seconds=1.0)
+    short = text[-len(text) // 8 :]
+    scale = len(text) / len(short)
+    baseline = _search_cost(matcher, short)
+    assert _search_cost(matcher, text) < 4 * scale**2 * baseline
 
 
 def test_a_pattern_that_matches_ascii_only_runs_as_the_expression_does():
@@ -371,7 +393,8 @@ def test_counted_repeats_cannot_stall_the_executor(tmp_path, pattern, text):
     tree.write(path, encoding="utf-8", xml_declaration=True)
     store, vocab = Store.load([str(path)])
     plan = {"queries": [{"select": "facts", "where": {"grep": pattern}}]}
-    _within_budget(lambda: execute_plan(store, vocab, plan, speakers=store.speakers))
+    rows, _ = _within_budget(lambda: execute_plan(store, vocab, plan, speakers=store.speakers))
+    assert rows
 
 
 @pytest.mark.parametrize(("pattern", "reason"), UNSAFE.items())
@@ -394,7 +417,7 @@ def test_the_screen_stays_quick_on_patterns_near_the_length_limit(pattern):
         except UnsafePatternError:
             pass
 
-    _within_budget(check, seconds=0.25)
+    _within_budget(check)
 
 
 def test_a_plan_at_the_pattern_limit_validates_quickly_and_one_past_it_is_refused():

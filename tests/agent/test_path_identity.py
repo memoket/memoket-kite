@@ -14,7 +14,6 @@ from memoket_kite.agent.storage.accounts import index as access_index
 from memoket_kite.agent.storage.store import MemoryFile
 
 from .helpers import FakeKeychain
-from .helpers import terminal as terminal
 
 
 @pytest.fixture(params=["atlasCafé", "AtlasCafe\u0301"], ids=["case", "nfd"])

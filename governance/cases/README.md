@@ -4,10 +4,10 @@ These cases define the expected results for [KITE Memory Policy 0.2](../README.m
 
 | File | Input | Expected | Run by |
 | --- | --- | --- | --- |
-| `recognition.json` | a text, a mode, whether it is talk | classes and matched strings | the Python implementation and the plugins |
+| `recognition.json` | a text, a mode, whether it is talk | classes and matched strings | Python for each mode and TypeScript tests for note mode |
 | `decisions.json` | a note, a request, an optional override | action, rule id and optional `asked` flag | the Python implementation |
-| `policies.json` | an override file | valid or not, and where the errors are | every implementation that reads `policy.json` |
-| `variants.json` | sensitive examples grouped by concept and developer notes | classes in note mode | Python and plugin tests |
+| `policies.json` | an override file | valid or not, and where the errors are | the Python implementation |
+| `variants.json` | sensitive examples grouped by concept and developer notes | classes in note mode | Python and TypeScript recognition tests |
 
 Each file except `variants.json` uses `{"version": "0.1", "cases": [...]}`. Give each case a descriptive `id` of lowercase words joined by hyphens, unique across the three files. Runners reject unknown versions, empty case lists, missing or extra fields and incorrect types before running any cases.
 
@@ -43,7 +43,7 @@ Use `{{key:FORMAT}}` in recognition `text` and decision `note.text` or `note.top
 
 Worked example: the seed `readme-example#0` has a digest that starts with the bytes `cc 1d 78 df 31 cc`, which `generic` turns into `Sd6lxS`. The next block begins at byte 33 with `8d`.
 
-The format ids come from the [secret detector](../../plugins/kite/hooks/secrets.ts). The generated value must also pass its randomness check. If a new case happens to generate a placeholder word or a run of five characters, choose another id.
+The format ids come from the [secret detector](../../src/memoket_kite/governance/secrets.py). The generated value must also pass its randomness check. If a new case happens to generate a placeholder word or a run of five characters, choose another id.
 
 Keep the literal escapes in the JSON files. `PRIVATE\u0020KEY` and `xoxb\u002d` keep non-key examples from tripping scanners. Other Unicode escapes make invisible or confusable characters explicit.
 

@@ -1,13 +1,13 @@
 import type { ElementTable, EngineInterface, RenderChildren, RenderElement, RenderInput } from 'claude-code'
 
-import { type Note, readCards } from '../cards'
-import { sharedMemoryOp } from '../classify'
-import { countError } from '../store'
+import { type Note, questionFor, readCards } from '../cards'
+import { sharedMemoryOp } from '../items'
+import { maskingNotice } from '../mask'
 
 export const RED = '#E4002B'
 type Table = Pick<ElementTable, 'Box' | 'Text'> & Partial<Pick<ElementTable<'desktop'>, 'Svg'>>
 
-export function cardElements($: EngineInterface, e: RenderInput<'ToolUse'> | RenderInput<'AbovePrompt'>): Table {
+function cardElements($: EngineInterface, e: RenderInput<'ToolUse'> | RenderInput<'AbovePrompt'>): Table {
   const E = $.ui.resolve(e)
   return e.surface === 'terminal' ? { Box: E.Box, Text: E.Text } : E
 }
@@ -53,7 +53,8 @@ function line(E: Table, note: Note, index: number, mode: 'quiet' | 'read' | 'ask
   const kids = [mark(E, note, delay, quiet)]
   const name = mode === 'ask' ? note.writer : note.name
   if (note.held && mode === 'read') kids.push(mask(E, delay))
-  else if (name) kids.push(E.Box({ flexShrink: 1, minWidth: 0, children: E.Text({ wrap: 'truncate-end', maxLines: 1, dimColor: quiet, children: name }) }))
+  else if (name) kids.push(E.Box({ flexShrink: 1, minWidth: 0, children: E.Text({ wrap: 'truncate-end', maxLines: 1, dimColor: quiet && !note.status, children: name }) }))
+  if (note.status) kids.push(E.Box({ flexShrink: 0, children: E.Text({ size: 'caption', dimColor: true, maxLines: 1, children: note.status }) }))
   if (!quiet) kids.push(E.Box({ flexGrow: 1 }))
   if (note.writer && mode !== 'ask') {
     kids.push(E.Box({ flexShrink: 1, minWidth: 0, display: 'none', hover: { display: 'flex' }, children: E.Text({ size: 'caption', dimColor: true, wrap: 'truncate-end', maxLines: 1, children: note.writer }) }))
@@ -70,17 +71,20 @@ function textLine(E: Table, notes: Note[], reason?: string): RenderElement {
     if (note.held !== undefined) {
       parts.push(E.Text({ color: RED, children: `■ ${note.held}` }))
       if (reason && note.writer) parts.push(` ${note.writer}`)
-    } else parts.push(`□ ${note.name}`)
+    } else {
+      parts.push(`□ ${note.name}`)
+      if (note.status) parts.push(E.Text({ dimColor: true, children: ` ${note.status}` }))
+    }
   }
   return E.Text({ wrap: 'truncate-end', maxLines: 1, children: parts })
 }
 
-export function cardTree(E: Table, notes: Note[], reason?: string): RenderElement {
+function cardTree(E: Table, notes: Note[], { reason, write }: { reason?: string; write?: boolean }): RenderElement {
   const passed = notes.filter(note => note.held === undefined)
   const held = notes.filter(note => note.held !== undefined)
   if (!E.Svg) return textLine(E, [...passed, ...held], reason)
   if (!held.length) return E.Box({
-    flexDirection: 'row', flexWrap: 'wrap', columnGap: 'md', rowGap: 'xs', paddingBottom: 'xs',
+    flexDirection: write ? 'column' : 'row', flexWrap: 'wrap', columnGap: 'md', rowGap: 'xs', paddingBottom: 'xs',
     children: passed.map((note, i) => line(E, note, i, 'quiet')),
   })
   const children: RenderElement[] = []
@@ -95,14 +99,24 @@ export function cardTree(E: Table, notes: Note[], reason?: string): RenderElemen
 
 export async function renderCard($: EngineInterface, e: RenderInput<'ToolUse'>, row: RenderElement): Promise<RenderElement> {
   try {
-    if (sharedMemoryOp(e.props.tool) !== 'read') return row
-    const notes = await readCards($, e.requestId)
-    if (notes?.length) {
-      const E = cardElements($, e)
-      return E.Box({ flexDirection: 'column', children: [row, cardTree(E, notes)] })
-    }
-  } catch {
-    await countError($, 'cards.render')
-  }
+    const notice = maskingNotice(e.requestId)
+    const op = sharedMemoryOp(e.props.tool)
+    const write = op === 'store' || op === 'forget'
+    const notes = op ? await readCards($, e.requestId, write) : undefined
+    if (!notes?.length && !notice) return row
+    const E = cardElements($, e)
+    const children = [row]
+    if (notes?.length) children.push(cardTree(E, notes, { write }))
+    if (notice) children.push(E.Text({ dimColor: true, wrap: 'truncate-end', maxLines: 1, children: notice }))
+    return E.Box({ flexDirection: 'column', children })
+  } catch {}
   return row
+}
+
+export async function renderQuestion($: EngineInterface, e: RenderInput<'AbovePrompt'>, pass: () => Promise<RenderElement>): Promise<RenderElement> {
+  try {
+    const ask = questionFor(await $.session.id(), e.props.hasSurvey)
+    if (ask) return cardTree(cardElements($, e), ask.notes, { reason: ask.reason })
+  } catch {}
+  return pass()
 }

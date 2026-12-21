@@ -18,6 +18,27 @@ from .helpers import (
 )
 
 
+def test_remember_reports_each_merge_retry_and_revision_separately(memory_as):
+    writer = memory_as()
+    shared = "Use the west gate."
+    key = remember_id(memory_as("cursor"), shared)
+    old = [remember_id(writer, text) for text in ("Pack maps.", "Pack a compass.")]
+    result = writer.remember(
+        [
+            NoteInput(shared),
+            NoteInput(shared),
+            NoteInput("Pack a GPS device.", supersedes=old),
+            NoteInput("My dentist saw CedarCanary."),
+        ]
+    )
+    merged, retry, revision, new = result["stored"]
+    assert merged == {"index": 0, "id": key, "existing": True, "merged": True}
+    assert retry == {"index": 1, "id": key, "existing": True}
+    assert revision["superseded"] == 2 and result["superseded"] == old
+    assert set(new) == {"index", "id"}
+    assert "CedarCanary" not in json.dumps(result)
+
+
 def test_history_and_receipts_include_superseded_decisions(memory_as):
     codex, claude, person = memory_as(), memory_as("claude-code"), memory_as(caller=PERSON)
     old = remember_id(codex, "Ship the beacon on Sunday.")

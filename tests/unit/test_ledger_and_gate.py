@@ -1,27 +1,8 @@
 """Offline unit tests (no LLM) for the channel ledger and the premise gate."""
 
-from memoket_kite.core.algebra import FactRecord, Store, Unit
+from memoket_kite.core.algebra import Store
 from memoket_kite.pipeline import ledger, verdicts
-
-
-def _fact(store, fid, unit, text, who="a"):
-    store.units.setdefault(unit, Unit(unit, "2026-01-01", "", "", 0, 0))
-    record = FactRecord(
-        id=fid,
-        unit=unit,
-        unit_date="2026-01-01",
-        t="",
-        kind="event",
-        who=who,
-        conf="med",
-        topics=(),
-        entities=(),
-        src=(),
-        text=text,
-    )
-    if store.add_fact(record):
-        store._index_text(record.text, key=("F", fid))
-
+from tests.unit.facts import add_indexed_fact
 
 # ---------------------------------------------------------------------------
 # The channel ledger
@@ -76,7 +57,7 @@ def test_subjects_come_from_the_question_alone():
 
 def test_premise_risk_fires_only_on_zero_df_subjects():
     store = Store()
-    _fact(store, "f1", "u1", "moved into the Harajuku apartment in March")
+    add_indexed_fact(store, "f1", "u1", "moved into the Harajuku apartment in March")
     known = verdicts.GateContext.build("When did I move into Harajuku's apartment?", store)
     assert not known.premise_risk
     absent = verdicts.GateContext.build("How long have I lived in Shinjuku's apartment?", store)

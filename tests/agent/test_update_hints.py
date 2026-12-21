@@ -31,7 +31,7 @@ def test_short_update_hints_and_retry_link_without_duplicate(open_as, old, updat
         "rule": "kite.read.default",
     }
     retry = writer.remember([NoteInput(update, supersedes=[target])])
-    assert retry["stored"] == [{"index": 0, "id": new["id"], "existing": True}]
+    assert retry["stored"] == [{"index": 0, "id": new["id"], "existing": True, "superseded": 1}]
     assert retry["superseded"] == [target]
     assert note_ids(writer.history(target)) == [target, new["id"]]
 
