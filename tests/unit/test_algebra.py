@@ -1,6 +1,7 @@
 """Offline unit tests for the symbolic retrieval core (no LLM)."""
 
 import xml.etree.ElementTree as ET
+from unittest.mock import Mock
 
 import pytest
 
@@ -14,6 +15,7 @@ from memoket_kite.core.algebra import (
     parse_plan,
 )
 from memoket_kite.core.vocab import Vocab, VocabError
+from tests.unit.facts import fact_record
 
 
 def check(name, cond, info=""):
@@ -362,18 +364,11 @@ def _facet_store():
     store = Store()
     for fact_id, object_code in (("dog", "dog"), ("cat", "cat")):
         store.add_fact(
-            FactRecord(
+            fact_record(
                 fact_id,
-                "session",
-                "2026-01-01",
-                "",
-                "event",
-                "alice",
-                "high",
-                ("pets",),
-                (),
-                (),
                 f"Alice mentioned a {object_code}.",
+                unit="session",
+                topics=("pets",),
                 obj=(object_code,),
             )
         )
@@ -420,35 +415,11 @@ def test_dead_value_pruning_preserves_grep_all_and_entity_kind():
     vocab.register_entity("paris", etype="place.city")
     store = Store()
     store.add_fact(
-        FactRecord(
-            "paris",
-            "u1",
-            "2026-01-01",
-            "",
-            "event",
-            "alice",
-            "high",
-            ("travel",),
-            ("paris",),
-            (),
-            "Alice booked a train to Paris.",
+        fact_record(
+            "paris", "Alice booked a train to Paris.", topics=("travel",), entities=("paris",)
         )
     )
-    store.add_fact(
-        FactRecord(
-            "laptop",
-            "u1",
-            "2026-01-01",
-            "",
-            "event",
-            "alice",
-            "high",
-            ("travel",),
-            (),
-            (),
-            "Alice booked a laptop repair.",
-        )
-    )
+    store.add_fact(fact_record("laptop", "Alice booked a laptop repair.", topics=("travel",)))
 
     rows, _ = execute(
         store,
@@ -473,21 +444,7 @@ def test_candidate_descendants_are_live_during_topic_pruning():
     vocab.define_root("root")
     vocab.propose_topic("candidate_child", "root", unit="seed")
     store = Store()
-    store.add_fact(
-        FactRecord(
-            "f1",
-            "u1",
-            "2026-01-01",
-            "",
-            "event",
-            "alice",
-            "high",
-            ("candidate_child",),
-            (),
-            (),
-            "candidate topic fact",
-        )
-    )
+    store.add_fact(fact_record("f1", "candidate topic fact", topics=("candidate_child",)))
 
     rows, _ = execute(
         store,
@@ -503,21 +460,7 @@ def test_canonical_entity_query_can_reach_legacy_alias_postings():
     vocab.register_entity("canonical")
     vocab.alias_entity("legacy", "canonical")
     store = Store()
-    store.add_fact(
-        FactRecord(
-            "f1",
-            "u1",
-            "2026-01-01",
-            "",
-            "event",
-            "alice",
-            "high",
-            (),
-            ("legacy",),
-            (),
-            "legacy-coded entity",
-        )
-    )
+    store.add_fact(fact_record("f1", "legacy-coded entity", entities=("legacy",)))
 
     rows, _ = execute(
         store,
@@ -537,21 +480,7 @@ def test_equal_scoring_facts_prefer_intrinsically_specific_evidence():
         ("m", "common words"),
     )
     for fact_id, text in facts:
-        store.add_fact(
-            FactRecord(
-                fact_id,
-                fact_id,
-                "2026-01-01",
-                "",
-                "event",
-                "alice",
-                "high",
-                (),
-                (),
-                (),
-                text,
-            )
-        )
+        store.add_fact(fact_record(fact_id, text, unit=fact_id))
         store._index_text(text)
 
     rows, _ = execute(
@@ -571,21 +500,7 @@ def test_equal_score_order_is_invariant_to_fact_id_assignment():
     def ranked_texts(assignments):
         store = Store()
         for fact_id, text in assignments:
-            store.add_fact(
-                FactRecord(
-                    fact_id,
-                    "session",
-                    "2026-01-01",
-                    "",
-                    "event",
-                    "alice",
-                    "high",
-                    (),
-                    (),
-                    (),
-                    text,
-                )
-            )
+            store.add_fact(fact_record(fact_id, text, unit="session"))
             store._index_text(text)
         rows, _ = execute(
             store,
@@ -603,6 +518,11 @@ def test_equal_score_order_is_invariant_to_fact_id_assignment():
     assert set(first) == set(second)
 
 
+def _watch_downset(vocab):
+    vocab.downset = Mock(wraps=vocab.downset)
+    return vocab.downset
+
+
 def test_topic_closure_is_computed_once_per_ranking_pass():
     vocab = Vocab()
     vocab.define_root("root")
@@ -611,30 +531,10 @@ def test_topic_closure_is_computed_once_per_ranking_pass():
     store = Store()
     for index in range(10):
         store.add_fact(
-            FactRecord(
-                f"f{index}",
-                f"u{index}",
-                "2026-01-01",
-                "",
-                "event",
-                "alice",
-                "high",
-                ("child",),
-                (),
-                (),
-                f"fact {index}",
-            )
+            fact_record(f"f{index}", f"fact {index}", unit=f"u{index}", topics=("child",))
         )
 
-    calls = 0
-    original_downset = vocab.downset
-
-    def counted_downset(*args, **kwargs):
-        nonlocal calls
-        calls += 1
-        return original_downset(*args, **kwargs)
-
-    vocab.downset = counted_downset
+    downset = _watch_downset(vocab)
     rows, _ = execute(
         store,
         vocab,
@@ -644,38 +544,16 @@ def test_topic_closure_is_computed_once_per_ranking_pass():
     )
 
     assert len(rows) == 10
-    assert calls == 3
+    assert downset.call_count == 3
 
 
 def test_exact_topic_ranking_does_not_compute_an_unused_closure():
     vocab = Vocab()
     vocab.define_root("root")
     store = Store()
-    store.add_fact(
-        FactRecord(
-            "f1",
-            "u1",
-            "2026-01-01",
-            "",
-            "event",
-            "alice",
-            "high",
-            ("root",),
-            (),
-            (),
-            "exact topic",
-        )
-    )
+    store.add_fact(fact_record("f1", "exact topic", topics=("root",)))
 
-    calls = 0
-    original_downset = vocab.downset
-
-    def counted_downset(*args, **kwargs):
-        nonlocal calls
-        calls += 1
-        return original_downset(*args, **kwargs)
-
-    vocab.downset = counted_downset
+    downset = _watch_downset(vocab)
     rows, _ = execute(
         store,
         vocab,
@@ -684,27 +562,12 @@ def test_exact_topic_ranking_does_not_compute_an_unused_closure():
 
     assert [row["id"] for row in rows] == ["f1"]
     # Dead-value pruning and matching each need one closure. Ranking does not.
-    assert calls == 2
+    assert downset.call_count == 2
 
 
 def test_entity_rewrite_moves_object_class_bridges():
     store = Store()
-    store.add_fact(
-        FactRecord(
-            "f1",
-            "u1",
-            "2026-01-01",
-            "",
-            "event",
-            "alice",
-            "high",
-            (),
-            ("old",),
-            (),
-            "device mention",
-            obj=("device",),
-        )
-    )
+    store.add_fact(fact_record("f1", "device mention", entities=("old",), obj=("device",)))
 
     store.apply_rewrite(entity_map={"old": "new"})
 
@@ -715,32 +578,8 @@ def test_entity_rewrite_moves_object_class_bridges():
 
 def test_store_deduplicates_identical_facts_and_rejects_conflicting_ids():
     store = Store()
-    first = FactRecord(
-        "f1",
-        "u1",
-        "2026-01-01",
-        "",
-        "event",
-        "alice",
-        "high",
-        ("first",),
-        (),
-        (),
-        "first",
-    )
-    replacement = FactRecord(
-        "f1",
-        "u1",
-        "2026-01-01",
-        "",
-        "event",
-        "alice",
-        "high",
-        ("replacement",),
-        (),
-        (),
-        "replacement",
-    )
+    first = fact_record("f1", "first", topics=("first",))
+    replacement = fact_record("f1", "replacement", topics=("replacement",))
     store.add_fact(first)
     assert store.add_fact(first) is False
 

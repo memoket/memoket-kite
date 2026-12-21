@@ -477,7 +477,7 @@ def create_server(memory: AgentMemory, *, read_only: bool = False) -> "MCPServer
         offer = memory.secret_offer(inputs)
         if offer is None or _offer_digest(memory, offer) != question.offered:
             raise ToolError("the keychain offer changed while waiting for approval")
-        return memory.remember_offer(inputs, offer, once=question.once)
+        return memory.remember_offer(inputs, offer, once=question.once, include_titles=True)
 
     async def remember(
         ctx: Context,
@@ -508,7 +508,9 @@ def create_server(memory: AgentMemory, *, read_only: bool = False) -> "MCPServer
                     return answer
             if answer == "keep":
                 return as_json(await run(keep, inputs, question))
-            return as_json(await run(memory.remember, inputs, once=question.once))
+            return as_json(
+                await run(memory.remember, inputs, once=question.once, include_titles=True)
+            )
 
     write_conversation = memory.remember_conversation
 

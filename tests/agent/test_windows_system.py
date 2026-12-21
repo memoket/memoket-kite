@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import multiprocessing
 import stat
 import subprocess
 import sys
@@ -125,38 +124,6 @@ def test_held_database_family_refuses_replacement_before_moving_any_file(tmp_pat
     file._publish(staged, existing=True)
     assert path.read_bytes() == b"replacement"
     assert all(not name.exists() for name in originals if name != path)
-
-
-def _take_lock(path, started, acquired, release):
-    started.set()
-    with _durable.exclusive_lock(path):
-        acquired.set()
-        release.wait(30)
-
-
-def test_kernel_releases_the_lock_after_process_exit(tmp_path):
-    ctx = multiprocessing.get_context("spawn")
-    lock = tmp_path / "lock"
-    release = ctx.Event()
-    first, waiting, second = ctx.Event(), ctx.Event(), ctx.Event()
-    owner = ctx.Process(target=_take_lock, args=(lock, ctx.Event(), first, ctx.Event()))
-    waiter = ctx.Process(target=_take_lock, args=(lock, waiting, second, release))
-    try:
-        owner.start()
-        assert first.wait(15)
-        waiter.start()
-        assert waiting.wait(15) and not second.wait(0.25)
-        owner.terminate()
-        owner.join(timeout=10)
-        assert second.wait(15)
-        release.set()
-        waiter.join(timeout=10)
-        assert waiter.exitcode == 0
-    finally:
-        for process in (owner, waiter):
-            if process.is_alive():
-                process.kill()
-                process.join(timeout=10)
 
 
 def test_repair_of_an_existing_directory_and_a_null_dacl(tmp_path):

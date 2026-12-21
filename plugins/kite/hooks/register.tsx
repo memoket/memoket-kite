@@ -1,37 +1,36 @@
-import type { EngineInterface, On, Register } from 'claude-code'
+import type { Register } from 'claude-code'
 
-import { askCwd, ensureTaskLoaded, nextCallOrder, readProvider, noteCall, noteTurn, requestTaskLoad, takeContextMemory } from './capture'
-import { beginQuestion, clearQuestion, endQuestion, showQuestion } from './cards'
-import { installCommand, registerCommands, registerPrompts } from './commands'
-import { countError, userRulesOf } from './store'
-import { renderBand } from './ui/band'
-import { renderCard } from './ui/card'
+import { beginQuestion, clearQuestion, endQuestion, noteCards, showQuestion } from './cards'
+import { registerCommands } from './commands'
+import { beginMemoryRead, textOf } from './handoff-check'
+import { READ_TOOLS, sharedMemoryOp, WRITE_TOOLS } from './items'
+import { registerMasking } from './mask'
+import { renderCard, renderQuestion } from './ui/card'
 
 export { continueLineOf } from './commands'
 
-export const register: Register = on => {
-  observeCalls(on)
-  registerPrompts(on)
-  observeSession(on)
+export const register: Register = (on, options) => {
   registerCommands(on)
-  render(on)
-}
+  for (const tool of [...READ_TOOLS, ...WRITE_TOOLS]) {
+    on('tool.call', { tool }, async ($, e, next) => {
+      const done = sharedMemoryOp(tool) === 'read' ? beginMemoryRead() : undefined
+      const asking = e.tool === 'mcp__kite_memory__request_access'
+      if (asking) await beginQuestion($, e).catch(() => {})
+      try {
+        const ran = await next(e)
+        if (ran.deny === undefined && !ran.isError) {
+          const text = ran.text ?? (textOf(ran.result) || JSON.stringify(ran.result))
+          await noteCards($, e.tool_use_id, e.tool, text, e.agentId).catch(() => {})
+        }
+        return ran
+      } finally {
+        done?.()
+        if (asking) endQuestion($, e.tool_use_id)
+      }
+    })
+  }
 
-function observeCalls(on: On): void {
-  on('tool.call', async ($, e, next) => {
-    const at = Date.now()
-    const startOrder = nextCallOrder()
-    const cwd = askCwd($)
-    const asking = e.tool === 'mcp__kite_memory__request_access'
-    if (asking) await beginQuestion($, e).catch(() => countError($, 'cards.ask'))
-    try {
-      const ran = await next(e)
-      noteCall($, e, ran, at, cwd, startOrder)
-      return ran
-    } finally {
-      if (asking) endQuestion($, e.tool_use_id)
-    }
-  })
+  if (options.maskSecrets !== false) registerMasking(on)
 
   on('classic.Elicitation', async ($, e, next) => {
     const result = await next(e)
@@ -44,44 +43,6 @@ function observeCalls(on: On): void {
     return next(e)
   })
 
-  on('turn.start', async ($, e, next) => {
-    const ran = await next(e)
-    if (e.agentId === undefined) await noteTurn($)
-    return ran
-  })
-}
-
-function observeSession(on: On): void {
-  on('session.measure', async ($, e, next) => {
-    const ran = await next(e)
-    void takeContextMemory($)
-    return ran
-  })
-
-  on('session.attach', { surface: 'desktop' }, async ($, e, next) => {
-    const ran = await next(e)
-    try { ensureTaskLoaded($) } catch { void countError($, 'task.attach') }
-    return ran
-  })
-
-  on('session.start', async ($, e, next) => {
-    try {
-      await startUp($)
-    } catch {
-      await countError($, 'start')
-    }
-    return next(e)
-  })
-}
-
-function render(on: On): void {
   on('ui.render', { component: 'ToolUse' }, async ($, e, next) => renderCard($, e, await next(e)))
-  on('ui.render', { component: 'AbovePrompt' }, ($, e, next) => renderBand($, e, () => next(e)))
-}
-
-async function startUp($: EngineInterface): Promise<void> {
-  await readProvider($)
-  await installCommand($)
-  requestTaskLoad($)
-  void userRulesOf($)
+  on('ui.render', { component: 'AbovePrompt' }, ($, e, next) => renderQuestion($, e, () => next(e)))
 }

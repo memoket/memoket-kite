@@ -15,8 +15,6 @@ from memoket_kite.agent.notes import MAX_IDS
 from memoket_kite.agent.storage import receipt_log, receipts
 
 from .helpers import answer_with, fail_grant_save, read_receipts, remember_id, write_book
-from .helpers import anyio_backend as anyio_backend
-from .helpers import backend as backend
 
 sdk = pytest.importorskip("mcp")
 Client, types = sdk.Client, sdk.types
@@ -655,7 +653,9 @@ async def test_classless_session_consent_covers_only_the_specific_notes(
         assert {row["id"] for row in rows if row.get("held")} == {two}
         retry = {"text": "Use a stable compiler.", "source": "private calendar"}
         result = await _call(client, "remember", notes=[retry])
-        assert result["stored"] == [{"index": 0, "id": one, "existing": True}]
+        assert result["stored"] == [
+            {"index": 0, "id": one, "existing": True, "title": retry["text"]}
+        ]
         assert (await _request(client, [one]))["granted"]
         assert len(questions) == 1
 
@@ -738,7 +738,10 @@ async def test_both_approvals_allow_retries_but_only_saved_grants_allow_removal(
         assert row["text"] == note["text"] and row["source"] == note["source"]
         if operation == "retry":
             result = await _call(client, "remember", notes=[note])
-            assert result["stored"] == [{"index": 0, "id": original, "existing": True}]
+            expected = {"index": 0, "id": original, "existing": True, "title": note["text"]}
+            if answer == "always":
+                expected["merged"] = True
+            assert result["stored"] == [expected]
             assert not result["refused"] and not result["forgot"]
             assert len((await _call(client, "overview"))["notes"]) == 1
         else:
@@ -782,7 +785,7 @@ async def test_session_approval_covers_duplicates_and_similar_notes_in_keep_batc
             notes.append({"text": "PIN: 4831"})
         result = await _call(client, "remember", notes=notes)
         assert not result["refused"] and len(result["stored"]) == len(notes)
-        assert result["stored"][0] == {"index": 0, "id": original, "existing": True}
+        assert result["stored"][0] == {"index": 0, "id": original, "existing": True, "title": VISIT}
         assert result["stored"][1]["similar"] == [original]
         assert len(backend.values) == int(offer)
     records = read_receipts(reader)

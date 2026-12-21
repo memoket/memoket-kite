@@ -5,12 +5,44 @@ from __future__ import annotations
 import json
 import shlex
 import sys
+import threading
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
+from memoket_kite.handoff import codex as handoff_codex
+from memoket_kite.handoff import server
+
+from .helpers import write_session
+
 FAKE = Path(__file__).with_name("fake_app_server.py")
+
+
+@pytest.fixture
+def handoff_clock(monkeypatch):
+    clock = SimpleNamespace(now=0)
+    clock.monotonic = lambda: clock.now
+
+    def timer(interval, callback):
+        deadline = clock.now + interval
+        watchdog = Mock()
+
+        def expire():
+            watchdog.start.assert_called_once_with()
+            watchdog.cancel.assert_not_called()
+            clock.now = deadline
+            callback()
+
+        clock.expire = expire
+        return watchdog
+
+    monkeypatch.setattr(handoff_codex, "time", clock)
+    monkeypatch.setattr(server, "time", clock)
+    monkeypatch.setattr(server, "threading", SimpleNamespace(Thread=threading.Thread, Timer=timer))
+    return clock
 
 
 @dataclass
@@ -75,3 +107,8 @@ def codex(tmp_path, monkeypatch, kite_home, project) -> FakeCodex:
     monkeypatch.setenv("FAKE_CODEX_STATE", str(fake.state))
     monkeypatch.setenv("FAKE_CODEX_LOG", str(fake.log))
     return fake
+
+
+@pytest.fixture
+def transcript(tmp_path) -> Path:
+    return write_session(tmp_path / "home/.claude/projects/-project")

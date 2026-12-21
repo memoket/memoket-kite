@@ -9,7 +9,6 @@ from memoket_kite._durable import sidecar_folder
 from memoket_kite.agent import PERSON, AgentMemory, attached_rows
 
 from .helpers import read_receipts, write_book
-from .helpers import terminal as terminal
 
 
 def _write(agent):

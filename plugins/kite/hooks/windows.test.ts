@@ -3,7 +3,7 @@ import { expect, test } from 'claude-code/testing'
 import { fakeDollar } from './fixtures/task-host'
 import { NOW } from './fixtures/transcripts'
 import { kiteCommandOf } from './handoff'
-import { homeOf } from './store'
+import { homeOf } from './handoff-check'
 
 const windowsSession = async () => ({ platform: 'windows' as const, transcriptPath: '', isHosted: false })
 

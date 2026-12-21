@@ -11,12 +11,13 @@ import os
 import sqlite3
 import sys
 import xml.etree.ElementTree as ET
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
 
 import pytest
 
-from memoket_kite import ConfigurationError, StorageError, _platform
+from memoket_kite import ConfigurationError, StorageError, _durable, _platform
 from memoket_kite.agent import PERSON, AgentMemory, Caller, NoteInput, open_memory
 from memoket_kite.agent import memory as memory_module
 from memoket_kite.agent.storage.files import memory_location
@@ -25,7 +26,15 @@ from memoket_kite.agent.storage.store import MemoryFile
 from memoket_kite.core.algebra import Store
 from tests.fake_windows import FAKES, simulated
 
-from .helpers import file_mode, memory_sidecar, receipt_ops, track_fsync
+from .helpers import (
+    file_mode,
+    memory_sidecar,
+    on_lock_contention,
+    pause,
+    paused_process,
+    receipt_ops,
+    track_fsync,
+)
 
 POSIX = pytest.mark.skipif(sys.platform == "win32", reason="POSIX file modes")
 
@@ -647,27 +656,19 @@ def test_writes_append_receipts_under_the_writer_lock_and_reads_do_not(
 
 
 def test_a_read_completes_while_a_writer_holds_the_lock(open_as, memory_file):
-    import threading
-
     memory = open_as()
     memory.remember([NoteInput("The beacon service listens on port 7070.")])
-    answers = []
-    reader = threading.Thread(target=lambda: answers.append(memory.recall("beacon")))
     with (
+        ThreadPoolExecutor(max_workers=1) as pool,
         MemoryFile(memory_file).locked(),
         closing(sqlite3.connect(memory_file, isolation_level=None)) as writer,
+        on_lock_contention(lambda: pytest.fail("recall waited for the writer lock")),
     ):
         writer.execute("BEGIN IMMEDIATE")
         writer.execute("UPDATE notes SET text = 'An uncommitted change.'")
-        reader.start()
-        reader.join(timeout=5)
-        finished = not reader.is_alive()
+        answer = pool.submit(memory.recall, "beacon").result()
         writer.execute("ROLLBACK")
-    reader.join()
-    assert finished, "recall waited for the writer lock"
-    assert [row["text"] for row in answers[0]["notes"]] == [
-        "The beacon service listens on port 7070."
-    ]
+    assert [row["text"] for row in answer["notes"]] == ["The beacon service listens on port 7070."]
     assert receipt_ops(memory) == ["remember", "recall"]
 
 
@@ -693,6 +694,23 @@ def test_windows_locks_wait_for_byte_zero_then_release_it(tmp_path, monkeypatch)
         assert released == handle and freed == [0, 1, 0, 0, 0]
         lock = tmp_path / "shared.xml.kite" / "lock"
         assert fake.dacl(lock) == f"D:P(A;;FA;;;{fake.user})"
+
+
+def _take_lock(path, channel):
+    with _durable.exclusive_lock(path):
+        pause(channel)
+
+
+def test_kernel_releases_the_lock_after_process_exit(tmp_path):
+    lock = tmp_path / "lock"
+    with paused_process(_take_lock, lock) as (owner, _):
+
+        def stop_owner():
+            owner.terminate()
+            owner.join()
+
+        with _durable.exclusive_lock(lock, wait=stop_owner):
+            assert owner.exitcode
 
 
 def _write_notes(memory_file, home, project, agent, start):

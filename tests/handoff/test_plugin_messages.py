@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import re
+import json
 from pathlib import Path
 
 from memoket_kite.handoff.server import (
@@ -32,10 +32,6 @@ HANDOFF_ERRORS = {
 
 
 def test_claude_code_recognizes_only_prepare_and_execute_errors():
-    path = ROOT / "plugins/kite/hooks/handoff.ts"
+    path = ROOT / "plugins/kite/hooks/fixtures/handoff.ts"
     text = path.read_text("utf-8")
-    found = re.search(r"\bconst ERRORS = \[(.*?)\]", text, re.DOTALL)
-    assert found, f"no ERRORS list in {path.name}"
-    constants = dict(re.findall(r"\bconst ([A-Z][A-Z0-9_]*) = '([^']*)'", text))
-    items = re.findall(r"'([^']*)'|\"([^\"]*)\"|\b([A-Z][A-Z0-9_]*)\b", found[1])
-    assert {single or double or constants[name] for single, double, name in items} == HANDOFF_ERRORS
+    assert set(json.loads(text[text.index("[") :])) == HANDOFF_ERRORS

@@ -230,7 +230,7 @@ class AgentMemory:
                         hidden.update(note.topic_labels)
                         hidden.update(note.entity_labels)
                 receipt = Receipt(op, self.caller.name, self.project.id, attached=row["name"])
-                return remember_dialogue(
+                result = remember_dialogue(
                     Memory.load(path),
                     path,
                     messages,
@@ -246,6 +246,7 @@ class AgentMemory:
                     tombstones=edit.snapshot.tombstones,
                     salt=edit.salt,
                 )
+                return result | {"facts": len(receipt.notes)}
         except Exception as error:
             self.record_refusal(op)
             if isinstance(error, (NoteError, PolicyFileError, DamagedMemory)):
@@ -355,6 +356,7 @@ class AgentMemory:
         offer: secret_offers.Offer,
         *,
         once: SessionScopes | None = None,
+        include_titles: bool = False,
     ) -> dict[str, list[object]]:
         """Screen the approved placeholders under the current policy before storing them."""
         backend = keychain.backend(self.path)
@@ -375,21 +377,31 @@ class AgentMemory:
                     )
                 try:
                     return self._remember(
-                        redacted, values, backend, before, offer.copies, once=once
+                        redacted,
+                        values,
+                        backend,
+                        before,
+                        offer.copies,
+                        once=once,
+                        include_titles=include_titles,
                     )
                 except secret_offers.StoreFailed as error:
                     reason = str(error)
-        result = self.remember(notes, once=once)
+        result = self.remember(notes, once=once, include_titles=include_titles)
         for row in result["refused"]:
             if isinstance(row, dict) and row.get("code") == "secret":
                 row["notice"] = f"KITE did not store a secret. {reason}"
         return result
 
     def remember(
-        self, notes: Sequence[NoteInput], *, once: SessionScopes | None = None
+        self,
+        notes: Sequence[NoteInput],
+        *,
+        once: SessionScopes | None = None,
+        include_titles: bool = False,
     ) -> dict[str, list[object]]:
         """Screen each note separately. Commit accepted notes and replacements together."""
-        return self._remember(notes, {}, None, [], once=once)
+        return self._remember(notes, {}, None, [], once=once, include_titles=include_titles)
 
     def _remember(
         self,
@@ -400,6 +412,7 @@ class AgentMemory:
         copies: dict[int, str] | None = None,
         *,
         once: SessionScopes | None = None,
+        include_titles: bool = False,
     ) -> dict[str, list[object]]:
         if not notes:
             raise NoteError("give at least one note")
@@ -416,7 +429,12 @@ class AgentMemory:
         with self._file.edit(policy=policy) as edit:
             candidates = list(self._candidates(self._cache.refresh(edit.snapshot).notes, False))
             result = batch.apply(
-                edit, candidates, at, self._cache.match_key, self._cache.comparison_fingerprint
+                edit,
+                candidates,
+                at,
+                self._cache.match_key,
+                self._cache.comparison_fingerprint,
+                include_titles=include_titles,
             )
             self._cache.drop(set(receipt.forgot) | set(receipt.withdrawn))
             writes.commit_batch(self._account, edit, receipt, at, backend, before, batch.items)

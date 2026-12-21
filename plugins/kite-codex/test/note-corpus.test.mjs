@@ -3,12 +3,12 @@ import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import { importSource } from './source.mjs'
 
-const { recognize } = await importSource('../../kite/hooks/sensitivity.ts')
-const { DEFAULT_POLICY } = await importSource('../../kite/hooks/policy-data.ts')
+const { recognize } = await importSource('../../kite/hooks/fixtures/recognition/index.ts')
+const { DEFAULT_POLICY } = await importSource('../../kite/hooks/fixtures/policy-data.ts')
 
 const corpus = new URL('../../../tests/governance/fixtures/note-corpus.json', import.meta.url)
 const { notes } = JSON.parse(await readFile(corpus, 'utf8'))
-const noteClasses = text => recognize(text, DEFAULT_POLICY, 'note', false).classes.filter(name => name !== 'secret')
+const noteClasses = text => recognize(text, DEFAULT_POLICY, false).classes.filter(name => name !== 'secret')
 
 test('every note matches its recorded classes in the labeled corpus', () => {
   assert.ok(notes.length > 0)

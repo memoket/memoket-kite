@@ -20,6 +20,7 @@ from memoket_kite.agent.notes import (
 from memoket_kite.agent.operations import recall
 from memoket_kite.agent.operations.screening import FieldClasses, ScreenedNote, screen_batch
 from memoket_kite.agent.storage.accounts import index as access_index
+from memoket_kite.agent.storage.accounts.rows import placeholder
 from memoket_kite.agent.storage.erasure.fingerprint import Fingerprint, canonical
 from memoket_kite.agent.storage.notes.edit import Edit
 from memoket_kite.agent.storage.notes.records import (
@@ -149,8 +150,19 @@ class _Stored:
     id: str
     rule: str
     existing: bool
+    merged: bool
+    superseded: int
+    placeholders: tuple[str, ...]
     readable: bool
     eligible_for_update_hint: bool
+
+
+def _title(item: _Stored) -> str:
+    text = item.draft.text.splitlines()[0]
+    for name in item.placeholders:
+        text = text.replace(placeholder(name), "[secret]")
+    title = " ".join(text.split())
+    return title if len(title) <= 80 else title[:79] + "…"
 
 
 def _suggestions(
@@ -165,6 +177,12 @@ def _suggestions(
     batch: list[tuple[str, Draft]] = []
     for item in stored:
         row: dict[str, object] = {"index": item.index, "id": item.id}
+        if item.merged:
+            row["merged"] = True
+        if item.superseded:
+            row["superseded"] = item.superseded
+        if item.placeholders:
+            row["placeholders"] = list(item.placeholders)
         rows.append(row)
         if item.existing:
             row["existing"] = True
@@ -304,16 +322,21 @@ class Batch:
                     context.known.own[match_key(note)] = note_id
                 facts = _draft_facts(caller, self.reader.project_id, note, by=caller.name)
                 readable = self.reader.decide(facts).action == "share"
+        superseded = 0
         for old in note.supersedes:
             if old != note_id:
                 edit.supersede(context.predecessors[old], note_id, by=caller.name, at=at)
                 self.receipt.superseded.append(old)
+                superseded += 1
         return _Stored(
             index,
             note,
             note_id,
             rule,
             existing=found is not None,
+            merged=existing is not None,
+            superseded=superseded,
+            placeholders=tuple(self.values.get(index, {})),
             readable=readable,
             eligible_for_update_hint=eligible_for_update_hint,
         )
@@ -355,6 +378,8 @@ class Batch:
         at: str,
         key: Callable[[StoredNote], Key],
         fingerprint: Callable[[StoredNote], Fingerprint],
+        *,
+        include_titles: bool,
     ) -> dict[str, list[object]]:
         today = at[:10]
         reader, receipt = self.reader, self.receipt
@@ -397,7 +422,11 @@ class Batch:
         gone = [n for ident, n in context.removable.items() if ident in replaced]
         retired = remove(edit, gone, reader.caller, "replaced", at, receipt)
         retired.update(receipt.superseded)
-        return self.result(_suggestions(stored, receipt, context.readable, fingerprint, retired))
+        rows = _suggestions(stored, receipt, context.readable, fingerprint, retired)
+        if include_titles:
+            for row, item in zip(rows, stored, strict=True):
+                row["title"] = _title(item)
+        return self.result(rows)
 
     def result(self, stored: list[dict[str, object]]) -> dict[str, list[object]]:
         receipt = self.receipt

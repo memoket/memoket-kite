@@ -18,7 +18,6 @@ from memoket_kite.agent.storage.maintenance.recovery import export_memory, impor
 from memoket_kite.cli import main
 
 from .helpers import read_receipts
-from .helpers import terminal as terminal
 
 NOW = datetime(2026, 12, 5, tzinfo=timezone.utc)
 PRIVATE = "My dentist moved the visit to Friday."

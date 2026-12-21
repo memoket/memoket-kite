@@ -8,9 +8,10 @@ import os
 import pickle
 import stat
 import sys
-import threading
 import xml.etree.ElementTree as ET
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Event
 
 import pytest
 
@@ -496,11 +497,12 @@ def test_shipped_codebooks_without_a_format_load_unchanged(path):
 
 
 def test_threads_sharing_one_memory_never_drop_each_others_vocabulary(memory_path, monkeypatch):
-    other_wrote = threading.Event()
+    extracting, other_wrote = Event(), Event()
 
     def extract(vocab, session, model, include_facets):
         if session["id"] == "slow":
-            other_wrote.wait(10)  # extraction runs while the other thread writes
+            extracting.set()
+            other_wrote.wait()
             return fake_extract(vocab, session, model, include_facets)
         vocab.propose_topic("topic_fast", "activities", session["id"], "2026-07")
         facts = fake_extract(vocab, session, model, include_facets)
@@ -509,22 +511,18 @@ def test_threads_sharing_one_memory_never_drop_each_others_vocabulary(memory_pat
 
     _offline(monkeypatch, extract)
     memory = Memory.load(memory_path, model="test:model")
-    errors: dict[str, Exception] = {}
-
-    def write(session_id: str) -> None:
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        slow = pool.submit(_remember, memory, "slow")
+        slow.add_done_callback(lambda _: extracting.set())
         try:
-            _remember(memory, session_id)
-        except Exception as error:  # noqa: BLE001 - the test reports what each thread saw
-            errors[session_id] = error
+            extracting.wait()
+            if slow.done():
+                slow.result()
+            _remember(memory, "fast")
         finally:
-            if session_id == "fast":
-                other_wrote.set()
-
-    slow = threading.Thread(target=write, args=("slow",))
-    slow.start()
-    write("fast")
-    slow.join(30)
-    assert set(errors) == {"slow"} and isinstance(errors["slow"], storage.VocabularyConflict)
+            other_wrote.set()
+        with pytest.raises(storage.VocabularyConflict):
+            slow.result()
     Store.load([str(memory_path)], strict=True)
     _remember(memory, "slow")  # the conflict reloaded the shared memory
     _, vocab = Store.load([str(memory_path)], strict=True)

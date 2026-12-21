@@ -4,43 +4,14 @@ from __future__ import annotations
 
 import json
 
-from memoket_kite.cli import main
 from memoket_kite.governance.conformance import generated_key
 from memoket_kite.governance.policy import default_policy
 from memoket_kite.handoff import check_from_codex, from_codex
 from memoket_kite.handoff.crossing import MASK
 
-THREAD = "7a7a7a7a-0000-4000-8000-000000000003"
+from .helpers import THREAD, agent, run, thread, turn, user
+
 KEY = generated_key("anthropic", "from-codex#0")
-
-
-def user(text: str) -> dict:
-    return {"type": "userMessage", "content": [{"type": "text", "text": text}]}
-
-
-def agent(text: str) -> dict:
-    return {"type": "agentMessage", "text": text}
-
-
-def turn(number: int, *items: dict) -> dict:
-    return {
-        "id": f"turn-{number}",
-        "items": [{"id": f"item-{i + 1}"} | item for i, item in enumerate(items)],
-    }
-
-
-def thread(cwd: str, *turns: dict, **fields: object) -> dict:
-    return (
-        {"id": THREAD, "cwd": cwd, "updatedAt": 1_796_600_000, "name": None, "preview": ""}
-        | {"turns": list(turns)}
-        | fields
-    )
-
-
-def run(*arguments: str, capsys) -> tuple[int, str, str]:
-    code = main(["handoff", *arguments])
-    out, err = capsys.readouterr()
-    return code, out, err
 
 
 def test_the_packet_keeps_speech_and_typed_tool_inputs_without_output(

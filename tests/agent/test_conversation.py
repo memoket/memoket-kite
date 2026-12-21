@@ -13,7 +13,6 @@ from memoket_kite.agent.memory import POLICY_BROKEN
 from memoket_kite.agent.storage.private import read_private
 from memoket_kite.governance.conformance import generated_key
 
-from .helpers import anyio_backend as anyio_backend
 from .helpers import read_receipts, write_book
 
 mcp = pytest.importorskip("mcp")
@@ -52,6 +51,7 @@ async def test_conversation_screens_every_field_before_extraction(
     )
     assert not result.is_error, result.content
     data = json.loads(result.content[0].text)
+    assert data["facts"] == 0
     assert data["screened"] == {"values": 2, "private_sentences": 3}
     extraction_provider.assert_called_once()
     prompt = extraction_provider.call_args.args[0]
@@ -158,6 +158,7 @@ async def test_extracted_facts_are_governed_before_append_and_again_on_read(
     args = {"messages": [{"role": "Alice", "time": "09:30", "content": "Review the schedule."}]}
     result = await writer.call_tool(TOOL, args)
     assert not result.is_error, result.content
+    assert json.loads(result.content[0].text)["facts"] == 2
     root = ET.parse(minutes)
     assert root.find(".//line").get("t") == "09:30"
     assert [fact.text for fact in root.iter("fact")] == [public, held]

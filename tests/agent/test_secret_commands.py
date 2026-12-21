@@ -19,7 +19,6 @@ from memoket_kite.errors import StorageError
 from memoket_kite.governance.conformance import generated_key
 
 from .helpers import FakeKeychain, assert_absent_from_files
-from .helpers import terminal as terminal
 
 VALUE = generated_key("github", "terminal#0")
 

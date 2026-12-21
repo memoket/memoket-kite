@@ -310,7 +310,7 @@ def routing_numbers(view: str) -> Iterator[int]:
 
 
 _LETTER_RUN = re.compile(r"[A-Za-z]+", re.ASCII)
-_RUN_GAP = re.compile(r"(?:[\t\n\v\f\r ,;|+\x22\x27()\[\]{}-]|[0-9]{1,2}[.):]?)*", re.ASCII)
+_RUN_GAP = re.compile(r"(?:[\t\n\v\f\r ,;|+\x22\x27()\[\]{}-]|[0-9][.:]?)*", re.ASCII)
 PROSE_WORDS = frozenset(
     "about above across again all almost alone already also always among another any around"
     " away because before behind below between can come during either else enough few file"

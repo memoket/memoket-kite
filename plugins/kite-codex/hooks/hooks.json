@@ -1,61 +1,14 @@
 {
   "hooks": {
-    "SessionStart": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node \"${PLUGIN_ROOT}/dist/hook.mjs\"",
-            "commandWindows": "node -e \"import(require('node:url').pathToFileURL(process.env.PLUGIN_ROOT+'/dist/hook.mjs').href)\"",
-            "async": true
-          }
-        ]
-      }
-    ],
-    "UserPromptSubmit": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node \"${PLUGIN_ROOT}/dist/hook.mjs\"",
-            "commandWindows": "node -e \"import(require('node:url').pathToFileURL(process.env.PLUGIN_ROOT+'/dist/hook.mjs').href)\"",
-            "async": true
-          }
-        ]
-      }
-    ],
-    "PreToolUse": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node \"${PLUGIN_ROOT}/dist/hook.mjs\"",
-            "commandWindows": "node -e \"import(require('node:url').pathToFileURL(process.env.PLUGIN_ROOT+'/dist/hook.mjs').href)\"",
-            "async": true
-          }
-        ]
-      }
-    ],
     "PostToolUse": [
       {
+        "matcher": "^(functions\\.)?mcp__kite_memory__(overview|recall|query|history|request_access|remember|remember_conversation|forget)$",
         "hooks": [
           {
             "type": "command",
             "command": "node \"${PLUGIN_ROOT}/dist/hook.mjs\"",
             "commandWindows": "node -e \"import(require('node:url').pathToFileURL(process.env.PLUGIN_ROOT+'/dist/hook.mjs').href)\"",
             "async": false
-          }
-        ]
-      }
-    ],
-    "Stop": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node \"${PLUGIN_ROOT}/dist/hook.mjs\"",
-            "commandWindows": "node -e \"import(require('node:url').pathToFileURL(process.env.PLUGIN_ROOT+'/dist/hook.mjs').href)\"",
-            "async": true
           }
         ]
       }

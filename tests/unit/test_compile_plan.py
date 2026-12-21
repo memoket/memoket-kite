@@ -2,11 +2,11 @@
 
 import json
 from concurrent.futures import ThreadPoolExecutor
-from threading import Event
 
-from memoket_kite.core.algebra import FactRecord, Store, Unit
+from memoket_kite.core.algebra import Store, Unit
 from memoket_kite.core.vocab import Vocab
 from memoket_kite.pipeline import compile_plan as compilation
+from tests.unit.facts import fact_record
 
 
 class Profile:
@@ -144,21 +144,7 @@ def test_scored_cache_fingerprint_includes_symbolic_store_content(tmp_path, monk
 
     def store_with_fact(text: str) -> Store:
         store = _store("s1")
-        store.add_fact(
-            FactRecord(
-                "s1F1",
-                "s1",
-                "2026-01-01",
-                "",
-                "event",
-                "alice",
-                "high",
-                (),
-                (),
-                (),
-                text,
-            )
-        )
+        store.add_fact(fact_record("s1F1", text, unit="s1"))
         return store
 
     def scorer(plan: dict) -> float:
@@ -190,20 +176,7 @@ def test_scored_cache_fingerprint_includes_entity_object_bridges(tmp_path, monke
     def store_with_bridge(entity_code: str) -> Store:
         store = _store("s1")
         store.add_fact(
-            FactRecord(
-                "s1F1",
-                "s1",
-                "2026-01-01",
-                "",
-                "event",
-                "alice",
-                "high",
-                (),
-                ("new",),
-                (),
-                "same fact",
-                obj=("device",),
-            )
+            fact_record("s1F1", "same fact", unit="s1", entities=("new",), obj=("device",))
         )
         store.obj_of = {entity_code: {"device"}}
         return store
@@ -282,27 +255,18 @@ def test_cache_publish_keeps_the_previous_complete_entry_visible(tmp_path, monke
     }
     compilation._write_cached_plan(str(cache_path), old_plan)
 
-    write_started = Event()
-    finish_write = Event()
     real_dump = compilation.json.dump
 
     def paused_dump(plan, stream, **kwargs):
         stream.write('{"partial":')
         stream.flush()
-        write_started.set()
-        assert finish_write.wait(timeout=2)
+        assert executor.submit(compilation._read_cached_plan, str(cache_path)).result() == old_plan
         stream.seek(0)
         stream.truncate()
         real_dump(plan, stream, **kwargs)
 
     monkeypatch.setattr(compilation.json, "dump", paused_dump)
     with ThreadPoolExecutor(max_workers=1) as executor:
-        future = executor.submit(compilation._write_cached_plan, str(cache_path), new_plan)
-        assert write_started.wait(timeout=2)
-        try:
-            assert compilation._read_cached_plan(str(cache_path)) == old_plan
-        finally:
-            finish_write.set()
-        future.result(timeout=2)
+        compilation._write_cached_plan(str(cache_path), new_plan)
 
     assert compilation._read_cached_plan(str(cache_path)) == new_plan

@@ -27,7 +27,6 @@ from .helpers import (
     secret_refusal,
     write_book,
 )
-from .helpers import anyio_backend as anyio_backend
 
 pytest.importorskip("mcp")
 from mcp import Client  # noqa: E402
@@ -142,6 +141,24 @@ async def test_read_only_history_applies_policy_before_chain_forget(client, open
         assert old not in json.dumps(result)
     result = _json(await client.call_tool("forget", {"ids": [new], "chain": True}))
     assert set(result["forgot"]) == {old, new}
+
+
+async def test_write_titles_use_only_the_first_line_of_each_accepted_contribution(client, open_as):
+    first = "Review the release notes"
+    long = "Send invitations " * 10
+    notes = [
+        {"text": first + ".\r\nBodyCanary", "source": "SourceCanary"},
+        {"text": first + "!\nBodyCanary"},
+        {"text": long},
+        {"text": "RefusedCanary", "replaces": ["team.~1234567890abcdef"]},
+    ]
+    saved = _json(await client.call_tool("remember", {"notes": notes}))
+    assert [row["title"] for row in saved["stored"]] == [first + ".", first + "!", long[:79] + "…"]
+    assert saved["refused"][0]["code"] == "read_only"
+    assert "Canary" not in json.dumps(saved)
+    retry = _json(await client.call_tool("remember", {"notes": [notes[0]]}))
+    assert retry["stored"][0]["existing"] and retry["stored"][0]["title"] == first + "."
+    assert first not in json.dumps(read_receipts(open_as()))
 
 
 async def test_mcp_forget_preserves_other_contributors(client, open_as):

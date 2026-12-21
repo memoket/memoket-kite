@@ -1,23 +1,32 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
+import { event, importSource } from './source.mjs'
 
 const pluginRoot = new URL('../', import.meta.url)
 const WINDOWS_HOOK = "node -e \"import(require('node:url').pathToFileURL(process.env.PLUGIN_ROOT+'/dist/hook.mjs').href)\""
 const json = async path => JSON.parse(await readFile(new URL(path, pluginRoot), 'utf8'))
 
-test('the installed plugin waits for post-tool messages and runs other hooks in the background', async () => {
+test('the installed plugin waits only for completed local memory calls', async () => {
   const manifest = await json('.codex-plugin/plugin.json')
   const { hooks } = await json(manifest.hooks)
-  assert.deepEqual(Object.keys(hooks).sort(), ['PostToolUse', 'PreToolUse', 'SessionStart', 'Stop', 'UserPromptSubmit'])
-  for (const [event, groups] of Object.entries(hooks)) {
-    const command = groups[0].hooks[0]
-    assert.equal(command.type, 'command')
-    assert.equal(command.async, event !== 'PostToolUse')
-    assert.equal(command.command, 'node "${PLUGIN_ROOT}/dist/hook.mjs"')
-    assert.equal(command.commandWindows, WINDOWS_HOOK)
-    assert.doesNotMatch(command.commandWindows, /[%$`&|<>^]/)
+  assert.deepEqual(Object.keys(hooks), ['PostToolUse'])
+  assert.equal(hooks.PostToolUse.length, 1)
+  const [{ matcher, hooks: commands }] = hooks.PostToolUse
+  const pattern = new RegExp(matcher)
+  const { agent } = await importSource('../../kite/hooks/fixtures/agent.ts')
+  for (const name of Object.keys(agent.tools)) {
+    assert.match('mcp__kite_memory__' + name, pattern)
+    assert.match('functions.mcp__kite_memory__' + name, pattern)
   }
+  for (const tool of [...agent.aliases, 'Bash', 'mcp__kite_memory__overview_v2']) assert.doesNotMatch(tool, pattern)
+  assert.equal(commands.length, 1)
+  const [command] = commands
+  assert.equal(command.type, 'command')
+  assert.equal(command.async, false)
+  assert.equal(command.command, 'node "${PLUGIN_ROOT}/dist/hook.mjs"')
+  assert.equal(command.commandWindows, WINDOWS_HOOK)
+  assert.doesNotMatch(command.commandWindows, /[%$`&|<>^]/)
   assert.equal(manifest.mcpServers, undefined)
 })
 
@@ -28,7 +37,7 @@ test('the lockfile names the version it locks', async () => {
 
 test('the Windows hook reads PLUGIN_ROOT and stdin verbatim', async t => {
   const { execFileSync, execSync } = await import('node:child_process')
-  const { copyFileSync, mkdtempSync, mkdirSync, readdirSync, writeFileSync, rmSync } = await import('node:fs')
+  const { copyFileSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import('node:fs')
   const { tmpdir } = await import('node:os')
   const { join } = await import('node:path')
   const base = mkdtempSync(join(tmpdir(), 'kite-hooks-'))
@@ -47,12 +56,12 @@ test('the Windows hook reads PLUGIN_ROOT and stdin verbatim', async t => {
       options => execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', WINDOWS_HOOK], options),
     )
   }
-  const input = JSON.stringify({ hook_event_name: 'SessionStart', session_id: 'fixture' })
+  const input = JSON.stringify(event('call', 'mcp__kite_memory__overview', {}, { notes: [{ id: 'n1', text: 'Sprint goals' }] }))
   for (const run of runs) assert.equal(run({ env, input, encoding: 'utf8' }).trim(), input)
   copyFileSync(new URL('dist/hook.mjs', pluginRoot), join(root, 'dist', 'hook.mjs'))
   for (const [i, run] of runs.entries()) {
     const data = join(base, 'data-' + i)
-    assert.equal(run({ env: { ...env, PLUGIN_DATA: data }, input, encoding: 'utf8' }).trim(), '')
-    assert.ok(readdirSync(data).some(file => /^thread-[a-f0-9]{64}$/.test(file)))
+    const result = run({ env: { ...env, PLUGIN_DATA: data }, input, encoding: 'utf8' })
+    assert.deepEqual(JSON.parse(result), { systemMessage: 'KITE: 1 note read (Sprint goals). 0 held.' })
   }
 })

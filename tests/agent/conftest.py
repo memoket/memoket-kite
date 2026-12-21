@@ -6,6 +6,7 @@ import io
 import json
 import os
 import sqlite3
+import sys
 from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
 from datetime import datetime, timedelta, timezone
@@ -15,12 +16,13 @@ from pathlib import Path
 import pytest
 
 from memoket_kite.agent import PERSON, AgentMemory, Caller
+from memoket_kite.agent.access import keychain
 from memoket_kite.agent.hosts.project import Project
 from memoket_kite.agent.storage.maintenance.archive import NOTES_FILE, read_export
 from memoket_kite.agent.storage.maintenance.recovery import export_memory
 from memoket_kite.cli import main
 
-from .helpers import minute_clock
+from .helpers import FakeKeychain, minute_clock
 
 
 @pytest.fixture
@@ -46,6 +48,32 @@ def kite(home, demo, capsys, monkeypatch):
         return code, captured.out, captured.err
 
     return run
+
+
+@pytest.fixture
+def terminal(monkeypatch, capsys, demo, home):
+    monkeypatch.chdir(demo.root)
+
+    def run(*args, stdin=True, stdout=True):
+        monkeypatch.setattr(sys.stdin, "isatty", lambda: stdin)
+        monkeypatch.setattr(sys.stdout, "isatty", lambda: stdout)
+        code = main(args)
+        result = capsys.readouterr()
+        return code, result.out, result.err
+
+    return run
+
+
+@pytest.fixture
+def anyio_backend():
+    return "asyncio"
+
+
+@pytest.fixture
+def backend(monkeypatch):
+    fake = FakeKeychain()
+    monkeypatch.setattr(keychain, "backend", lambda memory: fake)
+    return fake
 
 
 @pytest.fixture

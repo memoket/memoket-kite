@@ -61,7 +61,7 @@ the agents themselves, setup ignores a relative `XDG_CONFIG_HOME` or
 `GOOSE_PATH_ROOT`, and a `KIRO_HOME` that is relative or at or above your home
 folder. Any other relative location stops that agent. Restart an
 agent that is open so it loads the server. In Codex, review and trust KITE's
-hooks in the hook settings to get alerts.
+hook in the hook settings to see memory notices.
 
 To preview the changes or make them by hand, use `--print`. For example,
 with the default directories:
@@ -442,7 +442,13 @@ the second note contains a secret in its source and the person declines.
 }
 ```
 
-Indices start at zero. A memory refusal names the index, deciding field,
+Indices start at zero. The MCP server also includes a short `title` in
+each stored row. It uses up to 80 characters from the first line of the
+screened draft. A keychain save replaces the value with `[secret]` and
+lists the generated names in `placeholders`. The title comes from the
+current submission, even on a retry or a merge.
+
+A memory refusal names the index, deciding field,
 code (`invalid`, `secret`, `never`, `forgotten`, `policy` or `read_only`) and rule.
 The `read_only` code applies to [ids of read-only notes](#attach-existing-memory).
 For a secret, the notice suggests `kite secret add NAME` or reports a
@@ -973,15 +979,17 @@ The receipts command skips an incomplete final line and reports it.
 KITE accepts only regular, single-link receipt logs. The same check applies
 to reads, appends, rotation, merges and exports.
 
-The [Claude Code plugin](../plugins/kite/README.md) shows the notes a call
-read under its tool row. Held notes have a mask and a class label. When
-the plugin can match an access question, it can show the agent's reason,
-the classes still awaiting approval and previously disclosed writers.
-The note text stays hidden.
-With trusted hooks, the [Codex plugin](../plugins/kite-codex/README.md)
-can show one line with the number of notes returned, up to three short
-titles and the number held by class. Long lists of classes show how many
-more classes were omitted.
+The [Claude Code plugin](../plugins/kite/README.md) shows each note below
+the tool row. Held notes have a mask and a class label. Hover to see the
+writer or attachment name. The terminal uses one line. When the plugin
+matches a `request_access` question to held notes, a card above the choices
+shows the reason, the classes awaiting approval and any writers already
+disclosed. Held text and titles stay hidden.
+
+After you trust its hook, the [Codex plugin](../plugins/kite-codex/README.md)
+can show one line for eligible local `kite_memory` calls. It lists up to three
+shared titles and counts held notes by class. Duplicate or oversized events
+can be skipped. Long lists show how many classes were omitted.
 
 ## Files, backups and limits
 
@@ -992,7 +1000,6 @@ starting with `~/`. The memory commands and `kite mcp` accept `--home DIR`,
 | Default path under `$KITE_HOME` | Contents |
 | --- | --- |
 | `policy.json` | Optional policy changes. |
-| `rules.json` | Optional plugin word lists and recognition settings. |
 | `attached.json` | Attachment names, paths, projects, notes database paths and keys for note ids. |
 | `attached.json.lock` | Readers and writers need write access to the KITE home to lock an existing registry or pending change. |
 | `attached.pending.json` | Local operation id, attachment details and receipt log path needed to finish an interrupted change. |
@@ -1465,8 +1472,8 @@ snapshots, salt and receipts. Remove `grants.json.kite/`, `grants.json.lock`
 and `secrets.json.lock` if no other memory uses them. Remove `policy.json`,
 `kite.json`, `kite-memory.zip` and every `handoffs*.jsonl` file with
 `handoffs.jsonl.lock` separately if you also want
-to discard your rules, the plugins' link to `kite`, the packed skill and the
-handoff receipts.
+to discard your rules, the Claude Code plugin's link to `kite`, the packed
+skill and the handoff receipts.
 
 ## Code layout
 

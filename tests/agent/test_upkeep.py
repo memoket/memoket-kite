@@ -35,7 +35,7 @@ def _one(result: dict) -> dict:
 def test_an_agent_repeating_a_note_it_can_read_gets_the_existing_id(memory_as):
     first = _one(memory_as("claude-code").remember([NoteInput("Releases ship on Thursdays.")]))
     again = _one(memory_as("codex").remember([NoteInput("Releases ship  on thursdays.")]))
-    assert again == {"index": 0, "id": first["id"], "existing": True}
+    assert again == {"index": 0, "id": first["id"], "existing": True, "merged": True}
 
 
 def test_repeat_with_another_source_merges(memory_as):
@@ -43,7 +43,7 @@ def test_repeat_with_another_source_merges(memory_as):
     again = _one(
         memory_as("codex").remember([NoteInput("Releases ship on Thursdays.", source="file:x.md")])
     )
-    assert again == {"index": 0, "id": first["id"], "existing": True}
+    assert again == {"index": 0, "id": first["id"], "existing": True, "merged": True}
     (row,) = memory_as().recall("thursdays")["notes"]
     assert row["sources"] == [
         {"by": "claude-code", "at": "2026-01-05T09:00:01Z"},
@@ -281,7 +281,7 @@ def test_another_writers_note_with_a_differently_spelled_source_is_kept(memory_a
     text = "Build docs before release."
     first = _one(memory_as("claude-code").remember([NoteInput(text, source="file:docs/a-b.md")]))
     again = _one(memory_as("codex").remember([NoteInput(text, source="file:docs/a/b.md")]))
-    assert again == {"index": 0, "id": first["id"], "existing": True}
+    assert again == {"index": 0, "id": first["id"], "existing": True, "merged": True}
     (row,) = memory_as().recall("release")["notes"]
     assert [source["source"] for source in row["sources"]] == [
         "file:docs/a-b.md",

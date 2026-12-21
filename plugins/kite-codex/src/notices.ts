@@ -1,11 +1,25 @@
 import { isHeldNote, type MemoryItem } from '../../kite/hooks/model'
-import { oneLine, sharedNotes } from '../../kite/hooks/items'
+import { oneLine } from '../../kite/hooks/items'
 import { classWord, reasonWord } from '../../kite/hooks/view'
+import type { WriteResult } from '../../kite/hooks/writes'
 
 const NOTICE_LIMIT = 256
 
-export function memoryNotice(items: readonly MemoryItem[]): string {
-  const notes = sharedNotes(items)
+export function writeNotice(result: WriteResult | undefined): string {
+  if (!result) return 'KITE: Write result unavailable.'
+  const totals = `KITE: ${result.summary}.`
+  const names = result.placeholders ?? []
+  let notice = totals
+  for (let n = 1; n <= names.length; n++) {
+    const more = n < names.length ? `, +${names.length - n} more` : ''
+    const full = `${totals} Keychain (${names.slice(0, n).join(', ')}${more}).`
+    if (full.length > NOTICE_LIMIT) break
+    notice = full
+  }
+  return notice
+}
+
+export function memoryNotice(notes: readonly MemoryItem[]): string {
   const read = notes.filter(note => !isHeldNote(note))
   const held = notes.filter(isHeldNote)
   const classes = new Map<string, number>()
@@ -33,18 +47,4 @@ export function memoryNotice(items: readonly MemoryItem[]): string {
     if (shortened.length <= NOTICE_LIMIT) notice = shortened
   }
   return notice
-}
-
-export function readNotice(item: MemoryItem): string {
-  const reason = reasonWord(item)
-  return oneLine(item.title || item.kind) + ' read' + (reason ? ' (' + reason + ')' : '')
-}
-
-export function sendNotice(name: string, place: string): string {
-  return oneLine(name) + ' sent to ' + oneLine(place)
-}
-
-export function alertNotice(reads: string[], sends: string[]): string | undefined {
-  const alerts = sends.length ? sends : reads
-  if (alerts.length) return 'KITE: ' + alerts[alerts.length - 1] + (alerts.length > 1 ? ' +' + (alerts.length - 1) + ' more' : '')
 }

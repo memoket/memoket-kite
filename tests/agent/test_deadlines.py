@@ -5,20 +5,21 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing
 from dataclasses import replace
 from threading import Event
-from time import monotonic
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
 from memoket_kite import _platform
 from memoket_kite.agent import PERSON, attached, attached_rows
+from memoket_kite.agent.deadline import reading
 from memoket_kite.agent.mcp import create_server
 from memoket_kite.agent.notes import Deadline, QueryTimeout
+from memoket_kite.agent.operations import plan
 from memoket_kite.agent.storage import locks, receipt_log, receipts
 from memoket_kite.agent.storage.notes.records import Snapshot
 from tests.fake_windows import windows_environment
 
-from .helpers import anyio_backend as anyio_backend
 from .helpers import read_receipts, remember_id, write_book
 
 
@@ -188,13 +189,15 @@ def test_timeout_resumes_inside_one_attached_note(
 def test_deadline_bounds_screened_slow_grep(open_as, monkeypatch):
     reader = open_as()
     _snapshot(reader, monkeypatch, 2000, "a" * 2000)
-    reader.query_seconds = 120
-    assert reader.query({"select": "count"})["count"] == 2000
-    reader.query_seconds = 0.3
-    started = monotonic()
-    with pytest.raises(QueryTimeout):
-        reader.query({"where": {"grep": "[a-z]+q"}})
-    assert monotonic() - started < 2
+    with reading(Deadline(1, lambda: 0)):
+        assert reader.query({"select": "count"})["count"] == 2000
+
+    pattern = "[a-z]+q"
+    matcher = Mock(wraps=plan.compile_pattern(pattern))
+    monkeypatch.setattr(plan, "compile_pattern", lambda value: matcher)
+    with reading(Deadline(1, lambda: matcher.search.call_count)), pytest.raises(QueryTimeout):
+        reader.query({"where": {"grep": pattern}})
+    matcher.search.assert_called_once_with("a" * 2000)
     last = read_receipts(reader)[-1]
     assert last["stopped"] == 1 and not last["notes"] and not last["rules"]
 
@@ -250,76 +253,100 @@ def test_review_uses_one_usage_snapshot_before_receipt(memory_as, clock, monkeyp
     assert memory._cache.usage_snapshot()[1] != since
 
 
-def test_query_times_out_before_attachment_writer_finishes(open_as, owner, tmp_path, monkeypatch):
+@pytest.fixture
+def contention_deadline(monkeypatch):
+    expired = Event()
+    lock = _platform.lock
+
+    def queued(fd, *, wait=None):
+        def contended():
+            assert wait is not None
+            expired.set()
+            wait()
+
+        lock(fd, wait=contended)
+
+    monkeypatch.setattr(_platform, "lock", queued)
+    return Deadline(1, expired.is_set)
+
+
+def test_query_times_out_before_attachment_writer_finishes(
+    open_as, owner, tmp_path, monkeypatch, contention_deadline
+):
     path = write_book(tmp_path / "team.xml", '<fact id="1">Meet at noon.</fact>')
     pending, finish = Event(), Event()
     record = owner._record
 
     def paused(receipt):
         pending.set()
-        assert finish.wait(timeout=5)
+        finish.wait()
         record(receipt)
 
     monkeypatch.setattr(owner, "_record", paused)
     reader = open_as()
-    reader.query_seconds = 0.1
-    with ThreadPoolExecutor(max_workers=2) as pool:
+    with ThreadPoolExecutor(max_workers=1) as pool:
         writer = pool.submit(owner.attach, path, "team", lambda _: None)
+        writer.add_done_callback(lambda _: pending.set())
         try:
-            assert pending.wait(timeout=2)
-            query = pool.submit(reader.query, {"select": "count"})
-            with pytest.raises(QueryTimeout):
-                query.result(timeout=1)
+            pending.wait()
+            if writer.done():
+                writer.result()
+            with reading(contention_deadline), pytest.raises(QueryTimeout):
+                reader.query({"select": "count"})
+            assert not writer.done()
             (event,) = read_receipts(reader)
             assert event["stopped"] == 1 and not event["notes"] and not event["rules"]
         finally:
             finish.set()
-        writer.result(timeout=2)
+        writer.result()
     assert reader.query({"select": "count"})["count"] == 1
 
 
-def test_busy_receipt_lock_retains_one_stopped_read(open_as):
+def test_busy_receipt_lock_retains_one_stopped_read(open_as, contention_deadline):
     reader = open_as()
     remember_id(reader, "The team meets at noon.")
-    reader.query_seconds = 0.1
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        with receipt_log._log_lock(reader.receipts_path):
-            query = pool.submit(reader.query, {"select": "notes"})
-            with pytest.raises(QueryTimeout):
-                query.result(timeout=1)
-            stopped = read_receipts(reader)[-1]
-            assert stopped["op"] == "query" and stopped["stopped"] == 1
-            assert not stopped["notes"] and not stopped["rules"]
+    with receipt_log._log_lock(reader.receipts_path):
+        with reading(contention_deadline), pytest.raises(QueryTimeout):
+            reader.query({"select": "notes"})
+        stopped = read_receipts(reader)[-1]
+        assert stopped["op"] == "query" and stopped["stopped"] == 1
+        assert not stopped["notes"] and not stopped["rules"]
     assert reader.query({"select": "count"})["count"] == 1
     _, saved, success = read_receipts(reader)
     assert saved == stopped and not success.get("stopped")
 
 
-def test_sqlite_exclusive_lock_obeys_read_deadline(open_as):
+def test_sqlite_exclusive_lock_obeys_read_deadline(open_as, monkeypatch):
     reader = open_as()
     remember_id(reader, "The team meets at noon.")
-    reader.query_seconds = 0.1
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        with closing(sqlite3.connect(reader.path, isolation_level=None)) as owner:
-            owner.execute("PRAGMA locking_mode=EXCLUSIVE")
-            owner.execute("BEGIN EXCLUSIVE")
-            query = pool.submit(reader.query, {"select": "count"})
-            with pytest.raises(QueryTimeout):
-                query.result(timeout=1)
-            event = read_receipts(reader)[-1]
-            assert event["stopped"] == 1 and not event["notes"]
+    expired = Event()
+    deadline = Deadline(1, expired.is_set)
+
+    def busy_budget():
+        expired.set()
+        return 0
+
+    monkeypatch.setattr(deadline, "remaining", busy_budget)
+    with closing(sqlite3.connect(reader.path, isolation_level=None)) as owner:
+        owner.execute("PRAGMA locking_mode=EXCLUSIVE")
+        owner.execute("BEGIN EXCLUSIVE")
+        with reading(deadline), pytest.raises(QueryTimeout) as timeout:
+            reader.query({"select": "count"})
+        assert isinstance(timeout.value.__context__, sqlite3.OperationalError)
+        event = read_receipts(reader)[-1]
+        assert event["stopped"] == 1 and not event["notes"]
     assert reader.query({"select": "count"})["count"] == 1
 
 
-def test_windows_engine_lock_obeys_source_deadline(owner, tmp_path, demo, monkeypatch):
+def test_windows_engine_lock_obeys_source_deadline(
+    owner, tmp_path, demo, monkeypatch, contention_deadline
+):
     from memoket_kite._durable import exclusive_lock, sidecar_folder
 
     path = write_book(tmp_path / "team.xml", '<fact id="1">Meet at noon.</fact>')
     owner.attach(path, "team", lambda _: None)
     sources = attached.AttachedSources(owner.home)
-    with windows_environment(monkeypatch), ThreadPoolExecutor(max_workers=1) as pool:
-        with exclusive_lock(sidecar_folder(path) / "lock"):
-            read = pool.submit(sources.notes, demo, False, Deadline(0.1))
-            with pytest.raises(QueryTimeout):
-                read.result(timeout=1)
+    with windows_environment(monkeypatch):
+        with exclusive_lock(sidecar_folder(path) / "lock"), pytest.raises(QueryTimeout):
+            sources.notes(demo, False, contention_deadline)
         assert sources.notes(demo, False)[0].text == "Meet at noon."

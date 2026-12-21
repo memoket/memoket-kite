@@ -13,8 +13,6 @@ from memoket_kite.agent.mcp import create_server
 from memoket_kite.agent.operations import plan, recall
 
 from .helpers import answer_with, note_ids, remember_id, write_book
-from .helpers import anyio_backend as anyio_backend
-from .helpers import backend as backend
 
 sdk = pytest.importorskip("mcp")
 pytestmark = pytest.mark.anyio
@@ -280,7 +278,8 @@ async def _mutations(call, first_held, public, local):
     for draft in DRAFTS:
         reply = await call("remember", {"notes": [{"text": draft}]})
         (stored,) = reply["stored"]
-        assert stored.keys() == {"index", "id"}
+        assert stored.keys() == {"index", "id", "title"}
+        assert stored["title"] == draft
 
 
 async def _approvals(memory, request, held, local, event_date, capture):
