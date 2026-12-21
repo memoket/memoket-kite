@@ -731,8 +731,9 @@ def test_the_sdk_check_imports_exactly_what_the_server_imports():
 
 
 def test_the_packaged_skill_is_listed_as_shipped():
-    digest = hashlib.sha256(skill_text().encode("utf-8")).hexdigest()
-    assert digest in SHIPPED_SKILLS
+    skill = skill_text()
+    assert "`remember_conversation`" in skill and "kite-mcp" not in skill
+    assert hashlib.sha256(skill.encode("utf-8")).hexdigest() in SHIPPED_SKILLS
 
 
 def _marketplace(host: str, name: str, source: str) -> dict[str, object]:
@@ -1043,6 +1044,13 @@ def test_codex_bundled_in_either_applications_folder_is_found(tmp_path, folder):
     m = catalog.Machine(tmp_path, {}, "darwin", _which(), tmp_path / "system")
     assert catalog.host_command(m, "codex") == str(bundled)
     assert catalog.found_agents(m) == ["codex"]
+
+
+def test_setup_only_registers_the_agent_server(tmp_path):
+    ok, out = _connect(tmp_path, list(NAMES), print_only=True)
+    assert ok, out
+    assert "kite-mcp" not in out
+    assert out.count("--agent") == len(NAMES)
 
 
 def test_print_changes_nothing_and_reads_as_manual_steps(tmp_path):

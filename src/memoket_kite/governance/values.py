@@ -16,9 +16,15 @@ VALUE_CHARS = {code: code - 0xFEE0 for code in range(0xFF01, 0xFF5F)} | dict.fro
 
 
 class _ValueData(TypedDict):
+    credentialDigits: dict[str, str]
     bip39English: list[str]
     testCards: dict[str, list[str]]
+    noteTerms: dict[str, list[str]]
+    personRules: dict[str, list[str]]
     givenNames: list[str]
+    financialPhrases: list[str]
+    kinship: list[str]
+    purchaseCues: list[str]
     exampleIbans: list[str]
 
 
@@ -26,6 +32,10 @@ class _ValueData(TypedDict):
 def _data() -> _ValueData:
     path = resources.files(__package__) / "data" / "values.json"
     return json.loads(path.read_text(encoding="utf-8"))
+
+
+def credential_digits() -> dict[str, str]:
+    return _data()["credentialDigits"]
 
 
 @functools.cache
@@ -45,6 +55,31 @@ def test_cards() -> frozenset[str]:
 def given_names() -> frozenset[str]:
     """Return capitalized given names used as personal cues."""
     return frozenset(_data()["givenNames"])
+
+
+@functools.cache
+def note_terms(name: str) -> tuple[str, ...]:
+    return tuple(_data()["noteTerms"].get(name, ()))
+
+
+@functools.cache
+def person_rules() -> dict[str, tuple[str, ...]]:
+    return {key: tuple(words) for key, words in _data()["personRules"].items()}
+
+
+@functools.cache
+def financial_phrases() -> tuple[str, ...]:
+    return tuple(_data()["financialPhrases"])
+
+
+@functools.cache
+def kinship() -> tuple[str, ...]:
+    return tuple(_data()["kinship"])
+
+
+@functools.cache
+def purchase_cues() -> tuple[str, ...]:
+    return tuple(_data()["purchaseCues"])
 
 
 @functools.cache

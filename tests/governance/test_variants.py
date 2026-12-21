@@ -46,7 +46,7 @@ MIN_MET = {
     "card-pin": 45,
     "card-security-code": 23,
     "payment-password": 23,
-    "login-password": 41,
+    "login-password": 44,
     "one-time-code": 32,
     "security-answer": 31,
     "seed-phrase": 28,

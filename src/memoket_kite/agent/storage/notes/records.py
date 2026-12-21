@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 
-from memoket_kite.agent.storage.erasure.fingerprint import Fingerprint, same_text
+from memoket_kite.agent.storage.erasure.fingerprint import Fingerprint, note_fingerprints, same_text
 from memoket_kite.governance._jstext import utf16_length
 from memoket_kite.governance.recognize import NOTE_FIELD_LIMIT
 
@@ -107,6 +108,17 @@ class Tombstone:
             if any(same_text(new, previous) for previous in self.fingerprints):
                 return name
         return None
+
+
+def repeated_field(
+    text: str, source: str | None, tombstones: Sequence[Tombstone], salt: bytes
+) -> str | None:
+    if tombstones:
+        prints = note_fingerprints(text, source, salt)
+        for tombstone in tombstones:
+            if repeated := tombstone.repeated_in(prints):
+                return repeated
+    return None
 
 
 @dataclass(frozen=True)

@@ -9,6 +9,7 @@ import re
 import shutil
 import sqlite3
 import stat
+import xml.etree.ElementTree as ET
 from contextlib import closing
 from pathlib import Path
 
@@ -204,6 +205,46 @@ def test_legacy_xml_with_wrong_suffix_prompts_rename(tmp_path, home, demo, capsy
     assert main([*args, "--json"]) == 0
     (note,) = json.loads(capsys.readouterr().out)["notes"]
     assert note["text"] == LEGACY_TEXT
+
+
+@pytest.mark.parametrize("recoverable", [True, False])
+def test_repair_checks_forgotten_notes_before_migration(
+    moved, home, memory_file, open_as, recoverable
+):
+    writer = moved()
+    phrase = "The cobalt field team relocates to a garden in July."
+    forgotten = remember_id(writer, phrase)
+    remember_id(writer, "Some other ordinary fact.")
+    writer.forget([forgotten])
+    root = ET.fromstring(MemoryFile(moved.path).sidecar.xml_bytes())
+    root.find("timeline/session/fact").text = phrase
+    file = MemoryFile(memory_file)
+    file.sidecar.prepare()
+    original = ET.tostring(root)
+    file.legacy.write_bytes(original)
+    salt = file.sidecar.directory / "salt"
+    salt.write_bytes((writer.receipts_path.parent / "salt").read_bytes())
+    with pytest.raises(StorageError, match="kite.write.forgotten"):
+        open_as().overview()
+    if recoverable:
+        salt.rename(salt.with_name("replaced-20261215T114501Z.salt"))
+        with pytest.raises(StorageError, match="kite.write.forgotten"):
+            repair_memory(memory_file, home)
+    else:
+        salt.unlink()
+        assert repair_memory(memory_file, home)["state"] == "unrepaired"
+    assert not memory_file.exists() and file.legacy.read_bytes() == original
+
+
+def test_migration_screens_the_end_of_oversized_sources(open_as, memory_file, demo):
+    legacy = memory_file.with_suffix(".xml")
+    original = write_legacy(legacy, demo).replace(b"file:design.md", b"text " * 500 + b"pin: 9831")
+    legacy.write_bytes(original)
+    with pytest.raises(StorageError, match="kite.write.secret") as refusal:
+        open_as().overview()
+    assert "9831" not in str(refusal.value)
+    assert not memory_file.exists() and legacy.read_bytes() == original
+    assert not list(legacy.parent.glob("*.migrated-*"))
 
 
 def test_migration_keeps_oversized_notes_hidden_but_forgettable(open_as, memory_file, demo):

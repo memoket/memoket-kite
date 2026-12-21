@@ -318,10 +318,11 @@ def test_label_phrases_with_spaces_and_hyphens_take_linear_time(assert_linear):
     )
 
 
-def test_a_conversation_counts_every_word_without_note_cues():
-    found = conversation_words("Decided to keep the invoice service on Postgres.", POLICY)
-    assert found.matched == {"money": ("invoice",)}
-    assert classes("Decided to keep the invoice service on Postgres.", "note") == set()
+def test_conversation_and_note_recognition_apply_the_same_context():
+    service = "Decided to keep the invoice service on Postgres."
+    assert conversation_words(service, POLICY, handoff=True).matched == {"money": ("invoice",)}
+    for text in (service, "The medical records importer is ready.", "My medical records arrived."):
+        assert conversation_words(text, POLICY).classes == classes(text, "note")
 
 
 def test_overrides_can_remove_context_terms_and_define_custom_ones():
@@ -390,6 +391,19 @@ def _assert_note_patterns_match_the_plugin():
         "LAST_DIGITS_VALUE": ("g", ""),
         "CARD_MENTION": ("i", ""),
         "TIMES": ("gi", ""),
+        "CJK_PATH": ("g", ""),
+        "CJK_NICKNAME": ("", ""),
+        "OWNED_WORD": ("y", ""),
+        "RELATION_LEAD": ("", ""),
+        "INJURY": ("gi", ""),
+        "DEBT": ("gi", ""),
+        "PAY": ("gi", ""),
+        "EARNER": ("", ""),
+        "INCOME": ("gi", ""),
+        "CJK_INCOME": ("g", ""),
+        "JOIN": ("gi", ""),
+        "PRODUCT_MODIFIERS": ("", "full"),
+        "MEMBER": ("i", "start"),
         "CODE_MARK": ("", ""),
         "CODE_SHAPE": ("", ""),
         "CODE_HOST": ("i", ""),
@@ -440,3 +454,59 @@ def _assert_note_patterns_match_the_specification():
     )
     for name in names:
         assert f"`{_note_pattern(name)}`" in spec, name
+
+
+def test_personal_events_and_software_phrases_take_linear_time(assert_linear):
+    def read(text: str) -> None:
+        conversation_words(text, POLICY)
+
+    for fragment in (
+        "Rae's younger sister, their parents, ",
+        "my oldest " * 3 + "uncle ",
+        "hospital billing worker and receipt log ",
+        "my receipt for lunch, ",
+        "she twisted her left wrist ",
+        "pay him nine dollars a month ",
+        "Sam earns approximately sixty five thousand per year ",
+        "They take home roughly twenty nine hundred points ",
+        "She makes " + " " * 60 + "nothing ",
+        "每个月税后能拿" + "一" * 60,
+        "他们刚做完手术所以我部署了更新。",
+        "We deployed the patch and they went in for surgery. ",
+        "Their work permit application form has a validation bug. ",
+        "他们在给工作许可申请接口加参数校验。",
+        "owe a friend about " + " " * 60,
+        "/api/医院/查询/ data.salary.amount 老林的医院 ",
+        "broke my right " + " " * 60,
+    ):
+        assert_linear(read, fragment * 24, fragment * 96)
+
+
+def test_person_signals_take_linear_time_in_long_conversations(assert_linear):
+    def read(text: str) -> None:
+        conversation_words(text, POLICY, spans={})
+
+    for fragment in (
+        "We process the bonus payout job and the loan quotes ",
+        "Mina's mother had surgery. Her biopsy came back clear. ",
+        "用户可以申请贷款，我妈明早去医院。下周发工资。",
+        "tax " * 12 + "invoice number " + " " * 60,
+        "Our payroll job and a hospital pilot " + " " * 32,
+    ):
+        assert_linear(read, fragment * 24, fragment * 96)
+
+
+def test_personal_terms_preserve_offsets_even_beside_a_policy_word():
+    text = "A doctor put me on sertraline."
+    spans = {}
+    conversation_words(text, POLICY, spans=spans)
+    assert {text[a:b] for a, b in spans["health"]} == {"doctor", "sertraline"}
+
+
+def test_personal_terms_respect_exceptions_and_never_tiers():
+    policy, errors = policy_from_override(
+        {"classes": {"health": {"except": ["sertraline trial"]}, "money": {"tier": "never"}}}
+    )
+    assert not errors
+    assert not recognize_note("I joined the sertraline trial.", policy).classes
+    assert recognize_note("Credit score dashboard", policy).classes == {"money"}

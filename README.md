@@ -2,11 +2,9 @@
 
 <a href="https://memoket.ai/"><img src="https://raw.githubusercontent.com/memoket/memoket-kite/main/assets/kite-banner-stack.png" width="100%" alt="KITE: The memory engine that governs itself"></a>
 
-**Like a great assistant, KITE remembers everything and knows what not to repeat.**
+**Share project decisions across AI agents. Choose who can read sensitive notes.**
 
-The first self-governing memory for AI agents. Teach it once, and every agent plays by the same rules.
-
-KITE turns your conversations into **[interoperable context](https://interoperable-context.org/letter)** that the agents on your machine share. A decision one agent saves is there for the next, while **the salary and health notes KITE recognizes wait for your yes**, and the secrets it recognizes stay out.
+KITE turns conversations into **[interoperable context](https://interoperable-context.org/letter)** for agents on your machine. By default, an agent can read its own notes in the same project. Another agent sees a card for recognized health or salary details unless you approve access. For a merged note, KITE checks every contributor.
 
 <img src="https://img.shields.io/github/stars/memoket/memoket-kite?style=for-the-badge&logo=github&logoColor=white&label=Star&labelColor=232B3A&color=620FF0" alt="Star KITE on GitHub">
 <a href="https://memoket.ai/"><img src="https://raw.githubusercontent.com/memoket/memoket-kite/main/assets/memoket-website-badge-navy.svg" alt="Memoket website"></a>
@@ -220,40 +218,55 @@ each time it is read.
 
 ### Write: what goes in
 
-KITE checks a shared note's text, topics and source on your computer, without a model.
-The decision also depends on the current policy, who is writing and what you have
-forgotten.
+`kite mcp` is the supported integration for agents. Host permissions and
+sandbox settings control access outside KITE. Agents use `remember` for notes and
+`remember_conversation` for chats and transcripts. KITE checks a note's text,
+topics and source locally without a model. It considers who is writing, the
+current policy and what you have forgotten.
 
 - **KITE refuses secrets it recognizes.** These include API keys, private keys, seed
   phrases, labelled passwords and payment card numbers. If KITE offers to keep a value
   in your
   [system keychain](https://github.com/memoket/memoket-kite/blob/main/docs/agent-memory.md#keep-a-secret-in-the-system-keychain)
   and you agree, the note carries a named placeholder.
-- **KITE stores the classes it recognizes.** It uses classes such as identity, health,
-  salary, money, legal and family to decide what another agent may read.
-- **Words, values and context all count.** Some words, such as ‘salary’, are enough on
-  their own. KITE checks a card number's issuer and check digit. It treats `pin: 4831`
+- **KITE records note classes at write time.** On each read it applies the current
+  policy to decide which details to share. A saved label such as health or salary
+  never grants access by itself.
+- **Words, values and context all count.** KITE distinguishes a personal
+  salary review from work on a salary bands page. It checks a card number's
+  issuer and check digit. It treats `pin: 4831`
   as a secret and lets ‘Pin the numpy version’ through. It recognizes
   ‘Priya out for surgery until the deploy freeze ends’ as health and leaves
   ‘Priya is refactoring the medical records importer’ unmarked.
-- **[`kite-mcp`](https://github.com/memoket/memoket-kite/blob/main/docs/mcp.md#privacy-before-extraction)
-  screens new conversations before extraction.** It replaces recognized values and
-  sensitive sentences with markers such as `[card number]` and `[held: health]` and
-  removes content in the `never` tier. It keeps held sentences with recognized values
-  masked in a private file on your computer. The Python `Memory.remember` example sends
-  the conversation to your configured model provider without this screening.
+- **[`remember_conversation`](https://github.com/memoket/memoket-kite/blob/main/docs/mcp.md#privacy-before-extraction)
+  screens conversations before extraction.** KITE masks recognized values, removes
+  refused content and replaces held sentences with `[held]`. The marker gives no
+  class name. KITE sends the screened dialogue and vocabulary to your configured
+  model provider. It checks the extracted facts before appending them to the
+  project's attached memory. It drops `never` facts and checks
+  each reader's access to `ask` facts.
 
-Recognition reads values and context, and it reduces what is stored and what reaches a
-provider.
+Screening can miss sensitive text. Only conversation writes need a provider key.
+The Python `Memory` library is for developers writing their own code. Agents connect
+through `kite setup` and `kite mcp`. Calling `Memory.remember` directly sends the
+conversation to the provider without this screening.
 
 <a id="storage"></a>
 
 ### Storage: what is kept
 
-One private SQLite database on your computer holds your notes, their history, your
-grants and the names of your secrets. Keep its companion folder with it for the salt,
-receipts and snapshots.
+A local SQLite database holds your notes, their history, your grants and the names
+of your secrets. Keep its companion folder with it for the salt, receipts and snapshots.
 
+- **Conversations.** The attached XML codebook holds the screened conversation
+  and accepted facts. `screened.private_sentences` counts private entries, including
+  held dialogue and retained metadata such as titles and speaker names. KITE masks
+  recognized values in `<file>.kite/private.sqlite3`. At an interactive terminal,
+  use `kite memory private PATH` to list entries and `kite forget --private PATH SESSION_ID`
+  to erase them for a session. The screened XML stays in place. For receipts and
+  fingerprints, KITE uses `--memory FILE`, then `KITE_MEMORY`, then the registered
+  attachment's database, then the default. After detaching, pass `--memory FILE`
+  to both commands for a custom database.
 - **History.** When a decision changes, link the new note to the old one with
   `supersedes`. Current searches then use the newer note.
   [`kite history ID`](https://github.com/memoket/memoket-kite/blob/main/docs/agent-memory.md#change-a-decision)
@@ -274,8 +287,8 @@ receipts and snapshots.
 - **Snapshots and repair.** KITE checks each write before it commits and keeps up to
   three snapshots. `kite memory check` reports damage. `kite memory repair` can restore
   the newest good snapshot. Use `kite memory export PATH` and `kite memory import PATH`
-  to move your notes, history, receipts and policy in a private archive. Grants, the
-  secret name index and keychain entries stay local.
+  to move notes, history, receipts and any policy file in a private archive. Grants, the
+  secret name index, keychain entries and private entries stay local.
 - **Windows.** The same memory runs natively on Windows, macOS and Linux. On Windows the
   files are limited to your account and secrets go to Credential Manager.
 
@@ -286,9 +299,10 @@ agent's sandbox determine what else the agent can open.
 
 ### Read: what comes out
 
-KITE applies the current rules to notes in scope before searching their visible fields.
-By default, an agent can read its own unmerged notes in the same project. For a merged
-note, every source counts.
+KITE applies the current rules to notes and attached facts before searching their
+visible fields. By default, an agent can read its own unmerged notes in the same
+project. For a merged note, every source counts. Agent reads and grants never
+return private conversation entries.
 
 - **Cards.** A held card shows details such as the kind, class, date and writer without
   the text. The agent can ask for notes marked `requestable` in this project. In Claude
@@ -297,7 +311,8 @@ note, every source counts.
   the writer when available. The terminal uses one line. With trusted hooks, Codex can
   show a notice counting the notes and held cards returned by a local memory call.
 - **Asking for access.** On a client that supports questions, KITE can ask once for the
-  eligible notes in a request. A class request on a writable server normally offers
+  eligible notes in a request. Expired and superseded notes are ineligible.
+  A class request on a writable server normally offers
   three choices. When Claude Code can identify the question, it can show the agent's
   reason, the requested classes and previously disclosed writers above the prompt. Check
   the question itself for the access you are granting.
@@ -358,11 +373,14 @@ decisions KITE made.
 
 In an interactive terminal in your project, run
 [`kite memory attach PATH`](https://github.com/memoket/memoket-kite/blob/main/docs/agent-memory.md#attach-existing-memory)
-to attach an existing KITE memory. Before attaching it, KITE shows counts of shared,
-held and withheld notes before grants, then lists grants that could release held notes.
-Agents can search the facts as read-only notes under the same rules, approvals and
-receipts. They cannot edit or forget them through KITE, and the source Lines stay out of
-the results.
+to preview an existing KITE codebook. KITE counts shared, held and withheld notes
+before grants and lists grants that could release held notes. Confirm at the prompt
+to let project agents search facts and append conversations through `kite mcp`.
+If you attach several codebooks, the agent chooses one by name from `overview`.
+
+Facts appear as read-only notes under the same rules, approvals and receipts.
+Agents cannot edit or forget those facts through KITE. The source Lines stay
+out of search results.
 
 ### The rules are data
 
@@ -380,7 +398,7 @@ access for an agent even when it wrote the note. The `never` tier takes priority
 
 | Tier | Meaning | Default read | Default write |
 |---|---|---|---|
-| `never` | never enters or leaves the memory | `withhold` | `refuse` |
+| `never` | blocks reads and new writes without erasing stored notes | `withhold` | `refuse` |
 | `ask` | sensitive text | a card unless the same-project writer rule, a session approval or a grant covers the note and all its sources | `store` |
 | `task` | work notes of one project | `share` | `store` |
 | `open` | may go anywhere | `share` | `store` |
@@ -400,15 +418,16 @@ Put your changes in `$KITE_HOME/policy.json`. The default path is
 }
 ```
 
-With this file, a note that says "bluebird" is never stored, and Codex is not told that
-your health notes exist, while the default rules still apply to other agents.
+KITE refuses new notes containing "bluebird" and withholds matching stored notes.
+Codex sees no health notes in results or match counts. Attachment status still
+reports the raw count, including withheld notes.
 
 Try a note of up to 2,000 UTF-16 code units. `kite policy explain` simulates the
 decision without grants.
 
 ```text
 $ echo "Salary review moved to Friday" | kite policy explain -
-classes: salary (salary)
+classes: salary (salary) [personal event]
 tier: ask
 written by an agent: store (kite.write.default)
 written by you: store (kite.write.default)
@@ -419,10 +438,11 @@ read own note from another project: summary (kite.read.sensitive)
 read another agent's note from another project: summary (kite.read.sensitive)
 ```
 
-If your policy file has an error, recall, query, history, access requests and remember
-stop until you fix it. The memory server and both plugins share a default profile and
-recognition tests. The server applies the note rules. The plugins also check tool output
-and can use extra word lists, so their alerts can differ.
+An invalid policy stops recall, query, history, access requests and both write
+tools (`remember` and `remember_conversation`). Overview reports the error.
+You can still forget reachable notes. The memory server applies the read and
+write rules. The plugins also check tool output and can use extra word lists,
+so their alerts can differ.
 
 </details>
 

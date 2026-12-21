@@ -2,10 +2,11 @@
 // Reasons rank by DEFAULT_ORDER, then custom classes in policy order; family and health also count in
 // private talk. Conformance (`recognize`) reports the same classes sorted.
 
+import { FINANCIAL_PHRASES, KINSHIP, NOTE_TERMS, PERSON_RULES, PURCHASE_CUES } from './value-data'
 import { LEVEL_RANK, isHeldNote, type ItemLevel, type ItemReason, type ItemSignal, type MemoryItem } from './model'
 import { levelOf } from './policy'
 import type { Policy, PolicyClass } from './policy'
-import type { NoteCues } from './policy-data'
+import { DEFAULT_POLICY, type NoteCues } from './policy-data'
 import { RULES, type Rules } from './rules'
 import { findSecrets, hasAssignedValue, holdsNoteSecret } from './secrets'
 import { CARD_NUMBER, SQL_INSERT, TEST_CONTEXT, exampleIbanSpans, givenNames, ibans, publishedCardSpans, residentIds, routingNumbers, trimEnd, valueView } from './values'
@@ -166,6 +167,20 @@ export type Recognition = { classes: string[]; matched: Record<string, string[]>
 
 const QUOTED_CODE = /```[\s\S]*?```|`[^`\n\r\u2028\u2029]*`/g
 const ASCII_RUN = /[!-~]+/g
+const CJK_PATH = /(?<![A-Za-z0-9_])(?:[a-zA-Z]:)?[\/\\](?:[A-Za-z0-9_.-]{1,64}[\/\\]){1,8}[\u3400-\u9fff][\u3400-\u9fffA-Za-z0-9_.\/\\-]*/g
+const CJK_NICKNAME = /(?:[阿小老][\u3400-\u9fff]{1,2}|[A-Z][a-z]{1,29})的$/
+const OWNED_WORD = /[ \t*_]{1,8}([A-Za-z]{3,30})(?![A-Za-z0-9_-])/y
+const RELATION_LEAD = /(?<![A-Za-z0-9_'-])(?:[Mm]y|[Yy]our|[Oo]ur|[Hh]is|[Hh]er|[Tt]heir|[A-Z][a-z]{0,29}'s|[A-Z][a-z]{0,28}s')[ \t]{1,8}(?:(?:little|big|older|younger|eldest|oldest|youngest|first|second|late|only|small|whole|extended|deceased|beloved|new|ex|twin|adopted|foster)[ \t]{1,8}){0,2}$/
+const INJURY = /(?<![a-z0-9_-])(?:broke|hurt|injured|sprained|twisted|fractured|dislocated)[ \t]+(?:my|your|our|his|her|their|the|a)[ \t]+(?:left[ \t]+|right[ \t]+)?(?:arm|leg|wrist|shoulder|ankle|foot|hand|back|neck|hip|knee|finger|toe|elbow|rib)(?![a-z0-9_-])/gi
+const DEBT = /(?<![a-z0-9_-])owe[sd]?(?:[ \t]+[a-z]{1,24}){0,3}(?=[ \t]+[$£€¥0-9])|(?<![a-z0-9_-])(?:earned|won|received|saved|made)[ \t]+(?:(?:some|a lot of|so much|the|prize)[ \t]+)?money(?![a-z0-9_-])/gi
+const PAY = /(?<![a-z0-9_-])pay(?:s|ing)?[ \t]+[a-z]{1,30}[ \t]+(?:[$£€¥]?[0-9]{1,7}[kK]?|[a-z]{3,12}[ \t]+(?:bucks|dollars))[ \t]+(?:a|an|per)[ \t]+(?:hour|day|week|month|year)(?![a-z0-9_-])/gi
+const MEMBER = /^(?:(?:this|self|obj|data|user|record|row|request|response|payload|model|params)\.)/i
+const EARNER = /(?<![A-Za-z0-9_'-])(?:(?:[Mm]y|[Hh]is|[Hh]er|[Tt]heir) )?([A-Z][a-z]{1,29}|[Ii]|he|she|they|you|we|boss|partner|wife|husband|brother|sister|mom|dad|manager|friend|colleague|coworker)(?:[ \t]{1,8}(?:now|still|only|currently|probably|reportedly|usually|just|is|was|are|am))?[ \t]{1,8}$/
+const INCOME = /(?<![a-z0-9_-])(?:earn(?:s|ed|ing)?|mak(?:e|es|ing)|made|tak(?:es?|ing)[ \t]+home|took[ \t]+home|bring(?:s|ing)?[ \t]+(?:home|in)|brought[ \t]+(?:in|home)|(?:get|gets|getting|got|is|are|was|were)[ \t]+paid|gross(?:es|ed|ing)?|net(?:s|ted|ting)?)(?=([ \t]{1,8}(?:(?:roughly|about|around|almost|over|under|nearly|approximately|just|more than|less than)[ \t]{1,8}){0,2}(?:(?:[$£€¥]|(?:usd|eur|gbp|cad|aud|rmb|cny)[ \t]{1,3})[ \t]?[0-9]|(?:[0-9]{1,9}(?:[.,][0-9]{1,3}){0,3}|(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|a)(?:[ -](?:one|two|three|four|five|six|seven|eight|nine|hundred)){0,2})[ \t]{0,4}(?:k|grand|thousand|million|dollars?|bucks|pounds?|euros?|usd|gbp|eur|(?:a|an|per|each|every)[ \t]{1,4}(?:year|month|week|hour|day)|annually|monthly|yearly)(?![a-z0-9_-]))))/gi
+const CJK_INCOME = /(?:月入|年入|日入|(?:(?:每|一)(?:年|个?月|個月|周|週|天|小时|小時)|税后|稅後|税前|稅前)(?:(?:税后|稅後|税前|稅前)(?:能?[拿挣掙赚賺]|到手)?|能?(?:挣到?|掙到?|赚到?|賺到?|拿到?|领到?|領到?|到手|实发|實發|入账|入帳)))(?=((?:大概|差不多|大约|大約|约|約|有|是)?[ \t]{0,4}[¥￥$]?[0-9零〇一二两兩三四五六七八九十百千万萬亿億.,]{1,16}(?:[kKwW元块塊万萬千百亿億]|美元|人民币|人民幣)))/g
+const JOIN = /(?<![a-z0-9_-])(?:and|but|because|while|although|so|since|before|after)(?![a-z0-9_-])|所以|因为|因為|但是|不过|不過|虽然|雖然|同时|同時/gi
+const PRODUCT_MODIFIERS = /^(?:(?:的|证|證|权|權|科|医生|醫生|传票|申請|申请|延期|预约|預約|查询|查詢|审核|審核|上传|上傳|扫描|掃描|識別|识别|进度|進度|预测|預測|违约|違約|文书|直播|数据|資料|重置|报告|報告|记录|記錄|审批|管理|结果|結果|换算|计算|生成|文案|欠款|预约挂号|术后护理){1,3})$/
+const PERSONAL_EVENTS: Record<string, RegExp> = { health: INJURY, money: DEBT, salary: PAY }
 const CODE_MARK = /[.\\/@(]/
 const ASCII_RUN_ONLY = /^[!-~]+$/
 const CODE_SHAPE = /:\/\/|\\|(?<![A-Za-z0-9_])\/[A-Za-z0-9_.~-]|(?<![0-9])\/[^/]*\/|\/[0-9]*[^0-9/][^/]*\/|\/[0-9]+\/(?![0-9])|[A-Za-z0-9_]\.[A-Za-z_][A-Za-z0-9_]/
@@ -235,7 +250,17 @@ const EMPHASIS = '*_'
 type Span = [start: number, end: number]
 const compareSpans = (a: Span, b: Span): number => a[0] - b[0] || a[1] - b[1]
 type Judge = (start: number, end: number) => boolean
-type Surroundings = { admits: (text: string, start: number, end: number) => boolean }
+type Surroundings = {
+  product: (end: number) => boolean
+  interfaceOf: (start: number, end: number) => boolean
+  income: (start: number, end: number, amountEnd: number) => Span | undefined
+  admits: (text: string, start: number, end: number, event: boolean) => boolean
+  person: (name: string, start: number, end: number, strong?: boolean) => boolean
+}
+
+const RELATIONS = [...PERSON_RULES.relation!, ...KINSHIP]
+const STANDALONE = new Map(Object.entries(DEFAULT_POLICY.classes).map(([name, cls]) =>
+  [name, new Set(cls.words?.filter(term => !cls.context?.includes(term)))]))
 
 const splits = new WeakMap<PolicyClass, { alone: Matcher; cued: Matcher }>()
 
@@ -286,7 +311,7 @@ function documentOf(run: string, call: boolean): { extension: Span; cue: boolean
   const folders = home === null ? core : core.slice(home[0].length)
   if (!personal && (call || CODE_FOLDER.test(folders) || DATA_FILE.test(path))) return null
   if (found !== null) return { extension: extension(found), cue: personal || PATH.test(path) || !PROJECT_FILE.test(path) }
-  if (personal || PATH.test(core) || WEB_HOST.test(core)) return { extension: [end, end], cue: personal }
+  if (personal || home || core.includes('://') || (WEB_HOST.test(core) && !MEMBER.test(core))) return { extension: [end, end], cue: personal }
   return null
 }
 
@@ -321,7 +346,11 @@ function blankCode(read: string): { view: string; code: Span[]; documents: Span[
   const code: Span[] = []
   const documents: Span[] = []
   let cue = false
-  const view = maskQuotes(read, code)
+  const view = maskQuotes(read, code).replace(CJK_PATH, (path: string, start: number) => {
+    if (PERSONAL_FOLDER.test(path) || HOME_FOLDER.test(path)) return path
+    code.push([start, start + path.length])
+    return ' '.repeat(path.length)
+  })
   if (!CODE_MARK.test(view)) return { view, code, documents, cue }
   const blanks: Span[] = []
   const classify = (text: string, begin: number): void => {
@@ -367,6 +396,7 @@ function blankCode(read: string): { view: string; code: Span[]; documents: Span[
 }
 
 function compoundGap(gap: string, most: number): boolean {
+  if (PRODUCT_MODIFIERS.test(gap)) return true
   if (!COMPOUND_GAP.test(gap)) return false
   const words = gap.match(/[A-Za-z0-9]+/g) ?? []
   return words.length <= most && !words.some(word => FUNCTION_WORDS.has(word.toLowerCase()))
@@ -602,18 +632,20 @@ const ascending = (values: number[]): number[] => values.sort((a, b) => a - b)
 function surroundingsOf(view: string, code: Span[], documents: Span[], cue: boolean, cues: NoteCues): Surroundings {
   let named: string | undefined
   const nameView = () => (named ??= withoutExceptions(view, cues.except, false))
-  let personal: Span | null | undefined
+  let personal: [number[], number[]] | undefined
+  let purchases: number[] | undefined
   let possessiveEnds: number[] | undefined
   let software: [begins: number[], stops: number[]] | undefined
   let clauses: number[] | undefined
   let sentences: number[] | undefined
+  let joins: number[] | undefined
   let people: number[] | undefined
-  const personalRange = (): Span | null => {
+  const personalEdges = (): [number[], number[]] => {
     if (personal === undefined) {
       const found = spansOf(nameView(), matcherOf(cues.personal ?? EMPTY, false))
       for (const hit of view.matchAll(TIMES)) found.push([hit.index, hit.index + hit[0].length])
       for (const hit of nameView().matchAll(NAME_POSSESSIVE)) found.push([hit.index, hit.index + hit[0].length])
-      personal = found.length === 0 ? null : [found.reduce((low, [, stop]) => Math.min(low, stop), Infinity), found.reduce((high, [begin]) => Math.max(high, begin), -1)]
+      personal = [ascending(found.map(([start]) => start)), ascending(found.map(([, end]) => end))]
     }
     return personal
   }
@@ -625,6 +657,18 @@ function surroundingsOf(view: string, code: Span[], documents: Span[], cue: bool
     }
     return possessiveEnds
   }
+  let owned: Set<string> | undefined
+  const ownedWords = (): Set<string> => {
+    if (owned === undefined) {
+      owned = new Set()
+      for (const end of possessives()) {
+        OWNED_WORD.lastIndex = end
+        const word = OWNED_WORD.exec(nameView())
+        if (word) owned.add(word[1]!.toLowerCase())
+      }
+    }
+    return owned
+  }
   const peopleOf = (): number[] => {
     if (people === undefined) {
       const names = givenNames()
@@ -634,14 +678,14 @@ function surroundingsOf(view: string, code: Span[], documents: Span[], cue: bool
     }
     return people
   }
+  const documentStarts = documents.map(([start]) => start)
+  const inside = ([begin, stop]: Span): boolean => {
+    const at = lowerBound(documentStarts, begin + 1) - 1
+    return at >= 0 && documents[at]![1] >= stop
+  }
   const softwareEdges = (): [number[], number[]] => {
     if (software === undefined) {
       // Software terms in personal paths can be ordinary folder names.
-      const starts = documents.map(([start]) => start)
-      const inside = ([begin, stop]: Span): boolean => {
-        const at = lowerBound(starts, begin + 1) - 1
-        return at >= 0 && documents[at]![1] >= stop
-      }
       const words = spansOf(view, matcherOf(cues.software ?? EMPTY, false))
       const found = [...(documents.length > 0 ? words.filter(span => !inside(span)) : words), ...code]
       found.sort(compareSpans)
@@ -649,33 +693,107 @@ function surroundingsOf(view: string, code: Span[], documents: Span[], cue: bool
     }
     return software
   }
+  const signals = new Map<string, number[]>()
+  const points = (key: string): number[] => {
+    const cached = signals.get(key)
+    if (cached !== undefined) return cached
+    const terms = key === 'relation' ? RELATIONS : PERSON_RULES[key]!
+    const text = key === 'pronoun' ? nameView() : view
+    const spans = spansOf(text, matcherOf(terms, false))
+    const starts = ascending(spans.filter(span => !inside(span)).map(([start]) => start))
+    signals.set(key, starts)
+    return starts
+  }
+  const compound = (starts: number[], end: number, high: number): boolean => {
+    const next = starts[lowerBound(starts, end)]
+    return next !== undefined && next < high && next - end <= 64 && compoundGap(view.slice(end, next), 2)
+  }
   return {
-    admits(text, start, end) {
+    product(end) {
+      const ends = (clauses ??= endsOf(view, CLAUSE_END))
+      return compound(points('objects'), end, ends[lowerBound(ends, end)] ?? view.length)
+    },
+    interfaceOf(start, end) {
+      const [low, high] = around((clauses ??= endsOf(view, CLAUSE_END)), start, end, view.length)
+      return compound(points('interfaces'), end, high) ||
+        (compound(points('form'), end, high) && anyBetween(points('work'), low, high - 1))
+    },
+    income(start, end, amountEnd) {
+      const [low, high] = around((clauses ??= endsOf(view, CLAUSE_END)), start, end, view.length)
+      const [left, right] = around((joins ??= endsOf(view, JOIN)), start, end, view.length)
+      if (anyBetween(points('business'), Math.max(low, left), Math.min(high, right) - 1)) return undefined
+      UNIT_AFTER.lastIndex = amountEnd
+      const unit = UNIT_AFTER.exec(view)
+      if (unit && UNITS.has(unit[1]!.toLowerCase())) return undefined
+      if (view.charCodeAt(start) < 128) {
+        const prefix = nameView().slice(Math.max(low, start - 64), start)
+        const earner = EARNER.exec(prefix)
+        if (earner) {
+          if (PERSON_RULES.organizations!.includes(earner[1]!.toLowerCase())) return undefined
+          start -= prefix.length - earner.index
+        } else if (start - low > 8 || prefix.trim()) return undefined
+      }
+      return [start, end]
+    },
+    person(name, start, end, strong = false) {
+      let [low, high] = around((clauses ??= endsOf(view, CLAUSE_END)), start, end, view.length)
+      const has = (key: string): boolean => anyBetween(points(key), low, high - 1)
+      if (compound(points('objects'), end, high)) return false
+      if (cue && inside([start, end])) return true
+      if ((has('generic') || has('work')) && (has('experience') || has('pronoun') || has('first') || anyBetween(peopleOf(), low, high - 1))) {
+        const [left, right] = around((joins ??= endsOf(view, JOIN)), start, end, view.length)
+        low = Math.max(low, left)
+        high = Math.min(high, right)
+      }
+      if (has('generic')) return false
+      let before = start
+      while (before > 0 && (SPACE.test(view[before - 1]!) || EMPHASIS.includes(view[before - 1]!))) before--
+      const prefix = nameView().slice(Math.max(0, before - 31), before)
+      const owner = anyBetween(possessives(), before, start) || CJK_NICKNAME.test(prefix)
+      if (compound(softwareEdges()[0], end, high) && !(owner && name === 'family')) return false
+      if (owner) return true
+      if (has('work') && (name !== 'immigration' || anyBetween(points('work'), low, start - 1) ||
+        anyBetween(points('work'), end, high - 1))) return false
+      if (anyBetween(peopleOf(), low, high - 1) || CJK_NAME_BEFORE.test(prefix)) return true
+      if (has('relation') || strong || has(name) || has('first') || has('pronoun')) return true
+      if (before > low && view[before - 1] !== ',') return false
+      while (end < high && SPACE.test(view[end]!)) end++
+      return end === high
+    },
+    admits(text, start, end, event) {
       let before = start
       while (before > 0 && (SPACE.test(text[before - 1]!) || EMPHASIS.includes(text[before - 1]!))) before--
-      if (anyBetween(possessives(), before, start) || cue) return true
-      const range = personalRange()
-      if (range !== null && (range[0] <= start || range[1] >= end)) return true
-      const [begins, stops] = softwareEdges()
-      if (begins.length === 0) return true
-      let hasName = false
-      if (peopleOf().length > 0) {
-        const [first, stop] = around((sentences ??= endsOf(view, SENTENCE_END)), start, end, text.length)
-        hasName = anyBetween(peopleOf(), first, stop - 1)
-      }
-      hasName ||= CJK_NAME_BEFORE.test(nameView().slice(Math.max(0, start - 3), start))
-      if (hasName) {
-        const after = lowerBound(begins, end)
-        let compound = after < begins.length && compoundGap(view.slice(end, begins[after]), 2)
-        const wordIndex = lowerBound(begins, start)
-        for (let at = wordIndex - 1; !compound && at >= Math.max(0, wordIndex - 3); at--) compound = stops[at]! <= start && compoundGap(view.slice(stops[at], start), 1)
-        if (!compound) return true
-      }
+      if (anyBetween(possessives(), before, start) || CJK_NICKNAME.test(text.slice(Math.max(0, before - 31), before))) return true
       const [low, high] = around((clauses ??= endsOf(view, CLAUSE_END)), start, end, text.length)
+      if (/^receipts?$/i.test(text.slice(start, end))) {
+        purchases ??= ascending(spansOf(view, matcherOf(PURCHASE_CUES, false)).map(([begin]) => begin))
+        if (!anyBetween(purchases, low, high - 1)) return false
+      }
+      if (cue) return true
+      const [begins, stops] = softwareEdges()
       const first = lowerBound(begins, low)
       const last = lowerBound(begins, high)
+      let outside = false
       for (let at = first; at < last; at++) {
-        if (begins[at]! < start || begins[at]! >= end || stops[at]! > end) return false
+        if (begins[at]! < start || begins[at]! >= end || stops[at]! > end) {
+          outside = true
+          break
+        }
+      }
+      if (!outside) return true
+      const after = lowerBound(begins, end)
+      if (after < last && begins[after]! - end <= 64 && compoundGap(text.slice(end, begins[after]), 2)) {
+        const words = text.slice(start, begins[after]).match(/[A-Za-z0-9]+/g) ?? []
+        return words.some(word => ownedWords().has(word.toLowerCase()))
+      }
+      const [starts, ends] = personalEdges()
+      if (anyBetween(ends, low + 1, start) || anyBetween(starts, end, high - 1)) return true
+      const experienced = event && anyBetween(points('experience'), low, high - 1)
+      const [left, right] = around((sentences ??= endsOf(view, SENTENCE_END)), start, end, text.length)
+      if (!experienced && !anyBetween(peopleOf(), left, right - 1) && !CJK_NAME_BEFORE.test(nameView().slice(Math.max(0, start - 3), start))) return false
+      const wordIndex = lowerBound(begins, start)
+      for (let at = wordIndex - 1; at >= Math.max(0, wordIndex - 3); at--) {
+        if (stops[at]! <= start && start - stops[at]! <= 32 && compoundGap(view.slice(stops[at], start), 1)) return false
       }
       return true
     },
@@ -689,13 +807,26 @@ function noteWordsFound(read: string, policy: Policy, talk: boolean, plain: stri
   const around = surroundingsOf(blanked, code, documents, cue, policy.cues ?? {})
   // Matching values against the original text preserves fullwidth capitals.
   const values = DIGIT.test(read) || read.includes('@') ? valuesOf(plain) : undefined
-  const labels = values?.labels
   for (const name of classesOf(policy).words) {
     const cls = policy.classes[name]!
     if (cls.talkOnly && !talk) continue
     const raw = withoutExceptions(read, cls.except, false)
     const own = blanked !== read ? withoutExceptions(blanked, cls.except, false) : raw
-    const admits: Judge = (start, end) => around.admits(own, start, end)
+    const personal = STANDALONE.has(name) && Object.hasOwn(PERSON_RULES, name) && cls.tier !== 'never'
+    const labels: Judge | undefined = values && (!personal || name === 'money' || name === 'salary')
+      ? (start, end) => values.labels(start, end) && !(personal && around.product(end))
+      : undefined
+    const admits: Judge = (start, end) => {
+      if (name === 'identity' && around.interfaceOf(start, end)) return false
+      return around.admits(own, start, end, personal) && (!personal || around.person(name, start, end))
+    }
+    const standalone: Judge = (start, end) => {
+      const hit = raw.slice(start, end)
+      if (hit !== own.slice(start, end)) return true
+      if (name === 'identity' && cls.tier !== 'never' && STANDALONE.get(name)?.has(hit.toLowerCase().replace(/\s+/g, ' ')) && around.interfaceOf(start, end)) return false
+      if (!personal) return true
+      return !STANDALONE.get(name)?.has(hit.toLowerCase().replace(/\s+/g, ' ')) || around.person(name, start, end, true)
+    }
     const { alone, cued } = splitOf(cls)
     const seen = new Set<string>()
     const labeling = new Set<number>()
@@ -703,8 +834,8 @@ function noteWordsFound(read: string, policy: Policy, talk: boolean, plain: stri
     const builtins = values !== undefined && NOTE_LABELS[name] !== undefined ? NOTE_LABELS[name]! : []
     const wide = builtins.length > 0 ? valueView(raw) : raw
     const scans: [RegExp | undefined, Judge | undefined, string][] = [
-      [name === 'health' ? NOTE_DOCTOR : undefined, undefined, raw],
-      [alone.ascii, undefined, raw],
+      [name === 'health' ? NOTE_DOCTOR : undefined, undefined, cls.tier === 'never' ? raw : own],
+      [alone.ascii, standalone, raw],
       [labels ? cued.ascii : undefined, labels, raw],
       ...builtins.map(([pattern, kind]): [RegExp, Judge, string] => [pattern, values!.follows(kind), wide]),
       [cued.ascii, admits, own],
@@ -714,14 +845,49 @@ function noteWordsFound(read: string, policy: Policy, talk: boolean, plain: stri
       for (const hit of text.matchAll(pattern)) {
         if (counts === admits && labeling.has(hit.index)) continue
         if (counts !== undefined && !counts(hit.index, hit.index + hit[0].length)) continue
-        if (counts !== undefined && counts !== admits) labeling.add(hit.index)
+        if (counts !== undefined && counts !== admits && counts !== standalone) labeling.add(hit.index)
         seen.add(hit[0].toLowerCase().replace(/\s+/g, ' '))
         if (++count > 50) break
       }
     }
-    for (const term of alone.other) if (raw.includes(term)) seen.add(term)
+    for (const term of alone.other) if (firstCounting(raw, term, standalone)) seen.add(term)
     for (const term of cued.other) {
       if ((labels !== undefined && firstCounting(raw, term, labels)) || firstCounting(own, term, admits)) seen.add(term)
+    }
+    const terms = NOTE_TERMS[name]
+    if (terms && !seen.size) {
+      const rule = name === 'identity' ? 'immigration' : name
+      const direct = cls.tier === 'never'
+      const source = direct ? raw : own
+      for (const [start, end] of spansOf(source, matcherOf(terms, false))) {
+        if (!direct) {
+          if (around.interfaceOf(start, end)) continue
+          if (!around.admits(source, start, end, true) || !around.person(rule, start, end)) continue
+        }
+        seen.add(source.slice(start, end).toLowerCase().replace(/\s+/g, ' '))
+        if (seen.size > 50) break
+      }
+    }
+    if (name === 'salary') {
+      for (const pattern of [INCOME, CJK_INCOME]) for (const hit of own.matchAll(pattern)) {
+        const span = around.income(hit.index, hit.index + hit[0].length, hit.index + hit[0].length + hit[1]!.length)
+        if (span && around.person(name, span[0], span[1], true)) seen.add(own.slice(...span).toLowerCase().replace(/\s+/g, ' ').trim())
+      }
+    }
+    const event = PERSONAL_EVENTS[name]
+    if (event) for (const hit of own.matchAll(event)) {
+      if (!around.person(name, hit.index, hit.index + hit[0].length, true)) continue
+      seen.add(hit[0].toLowerCase().replace(/\s+/g, ' ').trim())
+    }
+    if (name === 'money') {
+      for (const [start, end] of spansOf(own, matcherOf(FINANCIAL_PHRASES, false))) {
+        if (around.person(name, start, end, true)) seen.add(own.slice(start, end).toLowerCase().replace(/\s+/g, ' '))
+      }
+    }
+    if (name === 'family') {
+      for (const [start, end] of spansOf(own, matcherOf(KINSHIP, false))) {
+        if (own[end] !== '(' && RELATION_LEAD.test(own.slice(Math.max(0, start - 96), start)) && around.person(name, start, end, true)) seen.add(own.slice(start, end).toLowerCase())
+      }
     }
     for (const key of values?.families().get(name) ?? EMPTY) seen.add(key)
     if (seen.size > 0) found.set(name, seen)

@@ -14,11 +14,13 @@ from memoket_kite.providers.llm import _resolve_provider
 SEED = Path(__file__).resolve().parents[2] / "examples" / "data" / "mcp_memory.xml"
 
 
-def test_registration_examples_show_the_default_mode_before_read_only():
+def test_guide_connects_agents_only_to_the_project_server():
     guide = Path(__file__).resolve().parents[2] / "docs" / "mcp.md"
-    lines = guide.read_text(encoding="utf-8").replace("\\\n", " ").splitlines()
-    examples = [line for line in lines if line.startswith("claude mcp add ")]
-    assert ["--read-only" in command.split() for command in examples] == [False, True]
+    agents, evaluation = guide.read_text(encoding="utf-8").split("## Engine evaluation")
+    assert "kite setup claude" in agents and "kite mcp --agent NAME" in agents
+    assert "remember_conversation" in agents and "kite-mcp" not in agents
+    assert "kite-mcp --memory" in evaluation and "--check" in evaluation
+    assert "mcp add" not in evaluation
 
 
 @pytest.fixture
@@ -261,5 +263,5 @@ def test_private_store_guides_cover_access_and_rollback(filename):
     guide = " ".join(path.read_text(encoding="utf-8").split())
     assert "kite memory private PATH" in guide and "<file>.kite/private.sqlite3" in guide
     assert "reduces what reaches the model provider" in guide
-    assert "no private sentences" in guide and "removes only that call's rows" in guide
+    assert "no private entries" in guide and "removes only that call's rows" in guide
     assert not set("\u2013\u2014").intersection(guide)

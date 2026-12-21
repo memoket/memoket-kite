@@ -3,6 +3,7 @@
 
 import { isSecretName, RULES } from './rules'
 import type { Rules } from './rules'
+import { CREDENTIAL_DIGIT_WORDS } from './value-data'
 import { SQL_INSERT, TEST_CONTEXT, bip39Run, bip39Words, cardNumbers, phraseWords, publishedCardSpans, trimEnd, valueView } from './values'
 
 /** What a masked secret's tail becomes. */
@@ -48,8 +49,8 @@ function hasRun(s: string, len: number): boolean {
 }
 
 /** True when a key's random part looks random: not a template, not a run, enough spread. */
-function looksRandom(body: string, full: string = body): boolean {
-  if (body.length < 12) return false
+function looksRandom(body: string, full: string = body, minimum = 12): boolean {
+  if (body.length < minimum) return false
   if (PLACEHOLDER.test(full)) return false
   if (hasRun(body, 5)) return false
   const distinct = new Set(body).size
@@ -380,13 +381,11 @@ function hasStrongPart(name: string, rules: Rules): boolean {
 }
 
 // People say a password in a sentence instead of assigning it: "the wifi password is X",
-// "the PIN for the lab door: X". The word list is short on purpose; `pass` alone is a test pass.
+// "the PIN for the lab entrance: X". The word list is short on purpose; `pass` alone is a test pass.
 const PROSE_PASSWORD = /(?<![A-Za-z0-9])(pass(?:word|wd|code|phrase)|pin)(?![A-Za-z0-9])(?:[ \t]+for(?:[ \t]+[^\s:=]+){1,4}?)?(?:[ \t]+(?:is|was)(?:[ \t]*:)?[ \t]+|[ \t]*[:=][ \t]*)(?:(["'`])([^"'`\r\n]*)\2|([^\s"'`(){}\[\];,]+))/gi
 // Every ASCII punctuation mark but `-` and `_`, which join plain words (auto-generated, per_user).
 const SYMBOL = /[!"#$%&'()*+,./:;<=>?@[\\\]^`{|}~]/
 const MEMBER_ACCESS = /^[A-Za-z_$][A-Za-z0-9_$]*\.[A-Za-z_$]/
-// A password someone gives ends its clause. When more of the sentence follows ("SHA-256
-// hashed", "self.pw2 in the fixture") or a call or index does, the words describe it or are code.
 const CLAUSE_END = /[ \t]*(?:[\r\n]|$|\|)|[.,;:!?)\]}"'\u201d\u2019]+(?:\s|$)|(?=<\/|&[A-Za-z_]{1,40}=)/y
 // Hyphen compounds that say how a password is kept or sized ("MFA-protected", "4-digit");
 // chosen passwords rarely end in these words, so a short list costs little recall.
@@ -406,6 +405,15 @@ function provesPassword(value: string, quoted: boolean): boolean {
   return c.digit || SYMBOL.test(value) || (c.upper && c.lower)
 }
 
+function unquotedPassword(text: string, at: number, raw: string): boolean {
+  const value = trimEnd(raw, '.:!?')
+  if (!provesPassword(value, false)) return false
+  const end = at + value.length
+  if (matchAt(CLAUSE_END, text, end)) return true
+  return /\s/.test(text[end] ?? '') && /[A-Za-z]/.test(value) && /[0-9]/.test(value) &&
+    !MEMBER_ACCESS.test(value) && !TECH_TOKEN.test(value) && !VERSIONED_WORD.test(value)
+}
+
 function holdsProsePassword(text: string): boolean {
   PROSE_PASSWORD.lastIndex = 0
   let m: RegExpExecArray | null
@@ -420,17 +428,13 @@ function holdsProsePassword(text: string): boolean {
       continue
     }
     const raw = m[4] as string
-    // A sentence's own full stop is not part of the value: "is stored." stays a plain word.
-    const value = trimEnd(raw, '.:!?')
-    CLAUSE_END.lastIndex = m.index + m[0].length - raw.length + value.length
-    if (!CLAUSE_END.test(text)) continue
-    if (provesPassword(value, false)) return true
+    if (unquotedPassword(text, m.index + m[0].length - raw.length, raw)) return true
   }
   return false
 }
 
 const LABEL_PASSWORD = /(?<![A-Za-z0-9])(?:pass(?:word|wd|code|phrase)|pass[ \t]phrase|pwd|pw|wi-?fi[ \t_-]?pass|passwort|kennwort|mot[ \t]de[ \t]passe|contrase[n\u00f1N\u00d1]a|senha|wachtwoord)(?![A-Za-z0-9])|密码|密碼|口令|パスワード/gi
-const LABEL_DIGITS = /(?<![A-Za-z0-9])pin(?:码|碼|コード|番号)|(?<![A-Za-z0-9])(?:(?:card|atm|debit|bank)?pin(?:[ \t_-]?(?:code|number|no|num))?|otp|one[ \t-]time[ \t-](?:code|password|passcode|pin)|(?:verification|2fa|mfa|sms|door|gate|alarm|disarm|lock|garage|keypad|entry|access|unlock|lockbox|login|log[ \t-]in|sign[ \t-]?in|auth|authentication|authenticator|confirmation)[ \t_-]code|(?:your|the|my)(?:[ \t]+[0-9]{1,2}[ \t-]?digit)?[ \t]+code|(?:safe|lock|locker|padlock)[ \t]+(?:combination|combo))(?![A-Za-z0-9])|验证码|驗證碼|校验码|校驗碼|动态码|動態碼|门禁码|門禁碼|暗証番号|暗証コード|認証コード|確認コード|認証番号|確認番号|ワンタイムパスワード/gi
+const LABEL_DIGITS = /(?<![A-Za-z0-9])pin(?:码|碼|コード|番号)|(?<![A-Za-z0-9])(?:(?:card|atm|debit|bank)?pin(?:[ \t_-]?(?:code|number|no|num))?|otp|one[ \t-]time[ \t-](?:code|password|passcode|pin)|(?:verification|2fa|mfa|sms|d\x6for|gate|alarm|disarm|lock|garage|keypad|entry|access|unlock|lockbox|locker|safe|entrance|intercom|pass|login|log[ \t-]in|sign[ \t-]?in|auth|authentication|authenticator|confirmation)[ \t_-]code|(?:your|the|my)(?:[ \t]+[0-9]{1,2}[ \t-]?digit)?[ \t]+code|(?:safe|lock|locker|padlock)[ \t]+(?:combination|combo))(?![A-Za-z0-9])|验证码|驗證碼|校验码|校驗碼|动态码|動態碼|门禁码|門禁碼|解锁码|解鎖碼|开门码|開門碼|进门码|進門碼|通行码|通行碼|暗証番号|暗証コード|認証コード|確認コード|認証番号|確認番号|ワンタイムパスワード/gi
 // Require a separator to distinguish a code from a date in a plan such as `2FA 2024`.
 const LABEL_DIGITS_SAID = /(?<![A-Za-z0-9])(?:2fa|mfa|2sv|two[ \t-]factor|two[ \t-]step)(?![A-Za-z0-9])/gi
 const LABEL_CARD_CODE = /(?<![A-Za-z0-9])(?:(?:card)?(?:cvv2?|cvc2?|cvn|csc)|(?:amex|card)[ \t_-]?cid|security[ \t_-]code|card[ \t-]verification[ \t-](?:value|code))(?![A-Za-z0-9])|安全码|安全碼|セキュリティコード/gi
@@ -450,6 +454,9 @@ const IMPLICIT = /[ \t]{0,3}\(?/y
 const FOR_WORDS = /[ \t]+(?:for|to|of|on|at|in)(?:[ \t]+[A-Za-z0-9\x27\u2019-]{1,24}){1,4}?(?=[ \t]*(?:[:=]|(?:is|was)[ \t]))/iy
 // Counts and version numbers can follow the same labels as numeric codes.
 const DIGITS_END = String.raw`(?![0-9A-Za-z_])(?![.,][0-9])(?!-[A-Za-z])(?![ \t]{0,2}(?:(?:digits?|chars?|characters?|bits?|bytes?|times|attempts?|tries|retries|mins?|minutes?|secs?|seconds?|ms|hours?|hrs?|days?|weeks?|months?|years?|lines?|rows?|files?|tests?|users?|items?|requests?|records?|entries|steps?)(?![A-Za-z])|%|位|次|秒|分钟|分鐘|小时|小時|天|个|個|字|行|条|條|件|人))`
+const SPOKEN_LEAD = /(?:(?:will[ \t]{1,3}be|now|still|remains|changed[ \t]{1,3}to)[ \t]{1,4}|(?:改|换|換|设|設)(?:成了?|为|為)|现在是|現在是)/iy
+const SPOKEN_DIGIT = /[ \t,、-]{0,4}([A-Za-z]{1,5}(?![A-Za-z0-9_])|[\u3007\u3400-\u9fff])/y
+const SPOKEN_END = new RegExp(DIGITS_END, 'iy')
 const CREDENTIAL_DIGITS = new RegExp('(?:G-)?(?:[0-9]{3}[ -][0-9]{3}|[0-9]{2}(?:-[0-9]{2}){2,3}|[0-9]{2} [0-9]{2}|[0-9]{4,12})' + DIGITS_END, 'iy')
 const CARD_CODE_DIGITS = new RegExp('[0-9]{3,12}' + DIGITS_END, 'iy')
 const YEAR = /^(?:19|20)[0-9]{2}$/
@@ -517,9 +524,7 @@ function saidPassword(view: string, at: number): boolean {
     const value = m[2].trim()
     return !(m[1] === '`' && ENV_NAME.test(value)) && provesPassword(value, true)
   }
-  const value = trimEnd(m[3]!, '.:!?')
-  if (matchAt(CLAUSE_END, view, at + value.length) === null) return false
-  return provesPassword(value, false)
+  return unquotedPassword(view, at, m[3]!)
 }
 
 function tokenAt(view: string, at: number): [value: string, spaced: boolean] | null {
@@ -533,9 +538,29 @@ function tokenAt(view: string, at: number): [value: string, spaced: boolean] | n
 
 const isMixed = (value: string): boolean => /[A-Za-z]/.test(value) && (/[0-9]/.test(value) || SYMBOL.test(value))
 
+function spokenDigitsAt(view: string, at: number, explicit: boolean, minimum: number): boolean {
+  const lead = matchAt(SPOKEN_LEAD, view, at)
+  if (lead !== null) {
+    at += lead[0].length
+    explicit = true
+  }
+  let digits = ''
+  let match: RegExpExecArray | null
+  while ((match = matchAt(SPOKEN_DIGIT, view, at)) !== null) {
+    const digit = CREDENTIAL_DIGIT_WORDS[match[1]!.toLowerCase()]
+    if (digit === undefined) break
+    if (digits.length === 12) return false
+    digits += digit
+    at += match[0].length
+  }
+  return digits.length >= minimum && /[1-9]/.test(digits) && matchAt(SPOKEN_END, view, at) !== null &&
+    (explicit || !YEAR.test(digits))
+}
+
 function digitsAt(view: string, at: number, explicit: boolean, pattern: RegExp): boolean {
   const found = matchAt(pattern, view, at)
-  if (found === null || !/[1-9]/.test(found[0])) return false
+  if (found === null) return spokenDigitsAt(view, at, explicit, pattern === CARD_CODE_DIGITS ? 3 : 4)
+  if (!/[1-9]/.test(found[0])) return false
   return explicit || !YEAR.test(found[0])
 }
 
@@ -553,7 +578,8 @@ function passwordAfter(view: string, label: string, end: number): boolean {
   // A path after `pwd` is likely shell output.
   if (label.toLowerCase() === 'pwd' && ['/', '~', '.'].includes(view[at] ?? '')) return false
   // The separator can consume the opening quote.
-  if (at > 0 && ['"', "'", '`'].includes(view[at - 1]!)) at--
+  const separator = view.slice(end, at).trimEnd()
+  if (['"', "'", '`'].includes(separator.slice(-1))) at = end + separator.length - 1
   return saidPassword(view, at)
 }
 
@@ -614,7 +640,6 @@ const LABELS: readonly (readonly [RegExp, LabelKind])[] = [
   [LABEL_CODES, 'codes'],
   [LABEL_TOTP, 'totp'],
 ]
-const NEEDS_DIGIT = new Set<LabelKind>(['digits', 'said digits', 'card code', 'codes', 'totp'])
 
 function valueAfter(kind: LabelKind, view: string, label: string, end: number, testCards: boolean): boolean {
   if (kind === 'password') return passwordAfter(view, label, end)
@@ -640,7 +665,7 @@ function valueAfter(kind: LabelKind, view: string, label: string, end: number, t
       return explicit && saidPassword(view, at)
     case 'codes': {
       const found = matchAt(CODE_LIST, view, at)
-      return found !== null && (explicit || !YEAR.test(found[0]))
+      return found === null ? spokenDigitsAt(view, at, explicit, 4) : explicit || !YEAR.test(found[0])
     }
     case 'totp': {
       const found = matchAt(BASE32, view, at)
@@ -703,7 +728,7 @@ function holdsTableValue(view: string, testCards: boolean, hasDigit: boolean): b
       const columns: [number, [LabelKind, string]][] = []
       cells.forEach((cell, index) => {
         const found = labelOf(cell)
-        if (found !== null && (hasDigit || !NEEDS_DIGIT.has(found[0]))) columns.push([index, found])
+        if (found !== null && (hasDigit || found[0] !== 'totp')) columns.push([index, found])
       })
       if (columns.length === 0) continue
       for (const row of lines.slice(at + 1, at + 1 + TABLE_ROWS)) {
@@ -726,9 +751,9 @@ function holdsTableValue(view: string, testCards: boolean, hasDigit: boolean): b
 }
 
 function holdsLabeledValue(view: string, hasDigit: boolean): boolean {
-  const testCards = hasDigit && (TEST_CARD_WORDS.test(view) || (publishedCardSpans(view).length > 0 && TEST_CONTEXT.test(view)))
+  const testCards = TEST_CARD_WORDS.test(view) || (hasDigit && publishedCardSpans(view).length > 0 && TEST_CONTEXT.test(view))
   for (const [label, kind] of LABELS) {
-    if (!hasDigit && NEEDS_DIGIT.has(kind)) continue
+    if (!hasDigit && kind === 'totp') continue
     for (const hit of view.matchAll(label)) if (valueAfter(kind, view, hit[0], hit.index + hit[0].length, testCards)) return true
   }
   for (const name of view.matchAll(CAMEL_NAME)) {
@@ -738,10 +763,25 @@ function holdsLabeledValue(view: string, hasDigit: boolean): boolean {
   return holdsQuestionAnswer(view) || holdsTableValue(view, testCards, hasDigit)
 }
 
+const PASSWORD_TOKEN = /(?<![A-Za-z0-9_.\/+@#$%&*?!^~=-])[A-Za-z0-9_.+@#$%&*?!^~-]{10,64}(?![A-Za-z0-9_.\/+@#$%&*?!^~=-])/g
+const MAIL_ADDRESS = /^[^@]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/
+
+function holdsUnlabelledPassword(view: string): boolean {
+  for (const [token] of view.matchAll(PASSWORD_TOKEN)) {
+    const value = token.replace(/\.+$/, '')
+    if (value.endsWith('**') || (value.match(/-/g)?.length ?? 0) > 1) continue
+    const symbols = value.match(/[!#$%&*?@^~]/g)
+    if (!symbols || !Object.values(classes(value)).every(Boolean) || MAIL_ADDRESS.test(value)) continue
+    if (symbols.length < 2 && (value.match(/[0-9]/g)?.length ?? 0) < 2) continue
+    if (looksRandom(value, value, 10)) return true
+  }
+  return false
+}
+
 function holdsValueSecret(text: string): boolean {
   const view = valueView(text)
   const hasDigit = /[0-9]/.test(view)
-  if (hasDigit && cardNumbers(view).length > 0) return true
+  if (hasDigit && (cardNumbers(view).length > 0 || holdsUnlabelledPassword(view))) return true
   for (const [key] of view.matchAll(WALLET_KEY)) if (looksRandom(key)) return true
   if (OTPAUTH.test(view) || EMPTY_USERINFO.test(view)) return true
   for (const pattern of [PASSWORD_VARIABLE, MYSQL_PASSWORD]) {

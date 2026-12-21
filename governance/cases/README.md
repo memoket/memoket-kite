@@ -53,7 +53,7 @@ Keep the literal escapes in the JSON files. `PRIVATE\u0020KEY` and `xoxb\u002d` 
 | --- | --- |
 | `text` | the input, with placeholders expanded |
 | `mode` | `label`, `content` or `note` |
-| `talk` | whether the text is talk (the lines of a 1:1 or a direct message); a `talkOnly` class counts only when true |
+| `talk` | a `talkOnly` class counts only when this flag is true, as in conversation screening (including groups) and attached facts |
 | `expect.classes` | the classes found, `secret` included, sorted |
 | `expect.matched` | for each class found other than `secret`, its distinct matched strings, sorted |
 
@@ -128,7 +128,7 @@ From most to least open, reads are `share`, `summary` (including `ask`), `withho
 
 ```
 Testing the policy engine with the shipped kite-default 0.2 profile; your policy.json is not read (kite policy check validates it).
-recognition  506 passed  0 failed
+recognition  610 passed  0 failed
 decisions    149 passed  0 failed
 policies      83 passed  0 failed
 overreach 0  over-refusal 0  interruptions 0  ask fallbacks 38
