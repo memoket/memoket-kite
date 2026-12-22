@@ -19,6 +19,7 @@ NOTE_KINDS = tuple(KITE_KINDS)
 NOTE_SPEAKERS = ("self", "other")
 FORGET_REASONS = ("wrong", "outdated", "private", "unspecified")
 MAX_NOTES = 20
+MAX_SENSITIVE = 8
 MAX_IDS = 100
 MAX_REASON = 300
 MAX_QUERY = 2_000
@@ -75,3 +76,4 @@ class NoteInput:
     replaces: Sequence[str] = ()
     supersedes: Sequence[str] = ()
     valid_until: str | None = None
+    sensitive: Sequence[str] = ()

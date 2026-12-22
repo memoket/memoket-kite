@@ -13,7 +13,7 @@ from itertools import chain
 from pathlib import Path
 
 from memoket_kite._durable import open_regular
-from memoket_kite.agent.operations.screening import classify, windows
+from memoket_kite.agent.operations.screening import classify, windows, write_decision
 from memoket_kite.agent.storage import DamagedMemory
 from memoket_kite.agent.storage import database as sql
 from memoket_kite.agent.storage.dates import valid_stamp
@@ -23,6 +23,7 @@ from memoket_kite.agent.storage.notes.records import (
     SCOPES,
     Note,
     Snapshot,
+    Source,
     Tombstone,
     note_problem,
     repeated_field,
@@ -35,12 +36,13 @@ from memoket_kite.agent.storage.notes.revisions import (
 )
 from memoket_kite.core.algebra import Store
 from memoket_kite.errors import StorageError
-from memoket_kite.governance import NoteFacts, Policy, Request
+from memoket_kite.governance import Decision, NoteFacts, Policy, Request
 from memoket_kite.governance.policy import place_of
 from memoket_kite.storage import GOVERNED
 
 GOVERNED_BY = "kite-policy/0.1"
 FORMAT = 1
+PORTABLE_FORMAT = 2
 ROOT_TOPIC = "notes"
 _PARTS = {
     "codebook": ("vocab", "timeline", "forgotten"),
@@ -70,9 +72,17 @@ def read_legacy(path: Path) -> bytes:
         raise StorageError(f"cannot read the memory file {path}: {error}") from error
 
 
+def _portable_format(root: ET.Element) -> int:
+    """Use the oldest format that preserves every declaration."""
+    for note in xml_notes(root):
+        if any(item.sensitive for item in note.contributors):
+            return PORTABLE_FORMAT
+    return FORMAT
+
+
 def to_bytes(root: ET.Element) -> bytes:
-    """The memory file's bytes for `root`, indented, at the current format."""
-    root.set("format", str(FORMAT))
+    """Serialize the portable memory with its format version."""
+    root.set("format", str(_portable_format(root)))
     ET.indent(root, space="  ")
     return ET.tostring(root, encoding="utf-8", xml_declaration=True)
 
@@ -149,17 +159,17 @@ def parse_memory(data: bytes, path: Path) -> ET.Element:
 
 
 def _check_structure(root: ET.Element, path: Path) -> None:
-    check_root(root, path)
+    check_root(root, path, max_format=PORTABLE_FORMAT)
     problem = _structure_problem(root)
     if problem is not None:
         raise DamagedMemory(f"the shared memory file {path} {problem}")
 
 
-def check_root(root: ET.Element, path: Path) -> None:
+def check_root(root: ET.Element, path: Path, *, max_format: int = FORMAT) -> None:
     """Raise StorageError for unsupported versions and DamagedMemory for malformed headers."""
     written = root.get("format", "1")
     readable = written.isascii() and written.isdigit() and len(written) < 6
-    if readable and int(written) > FORMAT:
+    if readable and int(written) > max_format:
         raise StorageError(
             f"{path} was written by a newer version of KITE (format {written}); "
             "upgrade KITE to use it"
@@ -275,26 +285,30 @@ def xml_snapshot(root: ET.Element) -> Snapshot:
     return Snapshot(tuple(xml_notes(root)), tuple(xml_tombstones(root)))
 
 
+def contribution_decision(note: Note, item: Source, policy: Policy, *, forgotten: bool) -> Decision:
+    """Apply the current write rules to one stored contribution."""
+    place = place_of(note.scope, note.project, note.project)
+    text = item.text or note.text
+    parts = windows(text)
+    sources = windows(item.source) if item.source is not None else iter(())
+    topics = tuple(chain.from_iterable(map(windows, item.topics)))
+    classes, _ = classify(next(parts), next(sources, None), topics, policy)
+    for part in chain(parts, sources):
+        classes |= classify(part, None, (), policy)[0]
+    facts = NoteFacts(classes, place, note.speaker, note.origin, item.trust, forgotten=forgotten)
+    return write_decision(policy, facts, Request(item.by), item.sensitive)
+
+
 def check_writes(snapshot: Snapshot, salt: bytes | None, current: tuple[str | None, Policy]) -> str:
     """Return the verified policy fingerprint or refuse the whole archive or migration."""
     digest, policy = current
     if digest is None:
         raise StorageError("The policy file has errors. Run kite policy check")
     for note in snapshot.notes:
-        place = place_of(note.scope, note.project, note.project)
         for item in note.contributors:
             text = item.text or note.text
-            parts = windows(text)
-            sources = windows(item.source) if item.source is not None else iter(())
-            topics = tuple(chain.from_iterable(map(windows, item.topics)))
-            classes, _ = classify(next(parts), next(sources, None), topics, policy)
-            for part in chain(parts, sources):
-                classes |= classify(part, None, (), policy)[0]
             repeated = salt and repeated_field(text, item.source, snapshot.tombstones, salt)
-            facts = NoteFacts(
-                classes, place, note.speaker, note.origin, item.trust, forgotten=bool(repeated)
-            )
-            decision = policy.decide_write(facts, Request(item.by))
+            decision = contribution_decision(note, item, policy, forgotten=bool(repeated))
             if decision.action != "store":
                 raise StorageError(f"The local write rule {decision.rule} refused a note.")
     return digest
@@ -310,7 +324,14 @@ def _content(root: ET.Element) -> tuple[list[tuple[object, ...]], list[dict[str,
     return rows, [dict(gone.attrib) for gone in root.iterfind("forgotten/gone")]
 
 
-_EXTENSIONS = {"valid-until", "superseded-by", "superseded-at", "superseded-by-agent", "sources"}
+_EXTENSIONS = {
+    "valid-until",
+    "superseded-by",
+    "superseded-at",
+    "superseded-by-agent",
+    "sources",
+    "sensitive",
+}
 
 
 def xml_notes(root: ET.Element) -> Iterator[Note]:
@@ -347,6 +368,7 @@ def iter_note_rows(
                 superseded_by_agent=fact.get("superseded-by-agent"),
                 sources=sources,
                 primary_id=primary_id,
+                sensitive=tuple(fact.get("sensitive", "").split()),
             )
             yield (
                 note,

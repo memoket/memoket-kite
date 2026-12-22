@@ -405,12 +405,24 @@ Only note results record disclosed ids.
 | `text` | Required. One idea, up to 2,000 UTF-16 units. |
 | `kind` | `decision`, `todo`, `preference`, `fact` (default) or `lesson`. |
 | `topics` | Up to eight labels without spaces, each up to 64 UTF-16 units. |
+| `sensitive` | Up to eight [class names](../governance/README.md#classes) for what the note implies. Defaults to an empty list. |
 | `source` | Optional quote, file reference or commit, up to 2,000 UTF-16 units. Blank means absent. |
-| `scope` | `project` by default. Use `everywhere` only for a preference that applies to every project. |
+| `scope` | `project` by default. Use `everywhere` only for a preference that applies to every project. Leave private details out. By default every agent sees only a card for a private `everywhere` preference, and no request can release its text. |
 | `speaker` | `self` (default) when the words are the writer's, `other` when the text quotes or closely paraphrases what someone else said. |
 | `supersedes` | Up to 100 earlier note ids to keep as history when a decision changes. |
 | `valid_until` | Last day to include the note in recall and overview, in UTC. Use YYYY-MM-DD. |
 | `replaces` | Up to 100 earlier note ids to erase permanently when correcting a mistake. |
+
+For example, use `"sensitive": ["health"]` for “Move the demo, Dan’s scan is
+that morning.” Leave the list empty for ordinary work. KITE adds these
+classes to those it detects and applies your policy to both. The decision
+is never looser than for the detected classes alone. At the terminal, use
+`--sensitive health` and repeat the option for each additional class.
+
+KITE refuses a note with an unknown class and lists the valid names in
+`notice`. It refuses a note that declares a `never` class, such as `secret`,
+without a keychain offer. If you remove a class from the policy, KITE treats
+existing declarations of it as `ask`.
 
 Choose either `supersedes` or `replaces` for each note. KITE refuses a note
 that gives ids for both. If different notes in a batch try to supersede and
@@ -469,15 +481,17 @@ When another agent remembers the same text in that project, scope and
 speaker, KITE can add its name, date and source to the same note. This
 requires full read access without session approval and a successful write
 check on the new contribution. The existing note keeps its end date.
-KITE returns its id with `existing: true`. A retry adds nothing. Without a
-bound project, agents cannot merge or supersede one another's `everywhere`
-preferences.
+KITE returns its id with `existing: true`. An agent's retry can add
+`sensitive` classes to its own contribution if the current write rules still
+allow it. It cannot remove any. Without a bound project, agents cannot merge
+or supersede one another's `everywhere` preferences.
 
 Other writers' notes must be fully readable to match. With session approval,
-an agent can retry another agent's note with the same text and source and get
-the existing id. Any listed source on a merged note can supply that match.
-It can also see similar notes. Session approval cannot
-authorize merging, replacing, superseding or forgetting a note.
+a retry of another writer's note with matching text and source returns
+the existing id if `sensitive`, `supersedes` and `replaces` are empty.
+Any listed source on a merged note can supply that match. The writer can
+also see similar notes. Session approval cannot authorize merging,
+replacing, superseding or forgetting a note.
 Terminal writes and separately approved [keychain offers](#keep-a-secret-in-the-system-keychain)
 each create their own notes.
 
@@ -1095,10 +1109,14 @@ KITE rejects sidecars and locks that are symbolic links, junctions or owned
 by another account. It checks the path, file format and any neighboring XML
 memory before creating the sidecar folder or changing permissions.
 
-KITE uses schema version 3. It upgrades a version 1 or 2 database in one
-transaction on the next read or write by an agent. A memory check reads
-the existing schema without upgrading it. Existing notes start with one writer each and
-no end date or successor. KITE can restore snapshots from either version.
+KITE uses schema version 4. The next read or write upgrades a version 1, 2
+or 3 database in one transaction. KITE 2.0.1 and earlier cannot open it
+afterwards, so restart agents that were running before the upgrade. Existing
+notes keep their contributors, end dates and history and start with no
+declared classes. A damaged grant or secret name does not block the upgrade or
+ordinary reads. Run `kite memory repair` to restore the damaged table from
+a snapshot. A memory check reads the existing schema without upgrading it.
+KITE can restore snapshots from every earlier version.
 Upgrade KITE if it reports a newer schema.
 
 A missing or mismatched salt for forgotten fingerprints or
@@ -1215,7 +1233,10 @@ placeholder's project, run `kite forget ID --reason private`, then
 KITE generates `agents.xml` from the database in KITE's governed XML
 format. It includes every revision, including expired notes. Optional
 attributes on each fact carry the end date, successor, time and writer of
-the change and additional sources. The archive also contains the
+the change, additional sources and each writer's declared classes.
+The XML and the manifest's `memory_format` use version 2 if any contribution
+declares a class. KITE 2.0.1 refuses
+these archives. Other archives keep format 1. The archive also contains the
 fingerprint salt when present, receipt logs, the KITE folder's `policy.json`
 when present and `manifest.json`.
 The manifest lists the format versions, note and tombstone counts, policy
@@ -1245,8 +1266,9 @@ before indexing it.
 as JSON lines instead: one object per note with `id`, `kind`, `text`, `topics`,
 `source`, `scope`, `project`, `project_name`, `by`, `at`, `origin`, `speaker`,
 `trust`, `valid_until`, `superseded_by`, `superseded_at`,
-`superseded_by_agent`, `sources` and `primary_id`. Here the main fields describe the original
-contribution and `sources` holds any additional ones. JSONL bypasses read
+`superseded_by_agent`, `sources`, `primary_id` and `sensitive`. The main fields describe
+the original contribution and `sources` holds any additional ones, each with
+its own `sensitive` list. JSONL has no format version. It bypasses read
 screening and includes held text. It contains no receipts and has no limit
 on the number of notes.
 

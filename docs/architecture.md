@@ -32,14 +32,16 @@ for every project apply.
    and expiry. On approval the server rechecks the offer and screens the
    substituted placeholders under the current policy.
 2. **Screen the batch.** `AgentMemory._remember` creates the receipt and a
-   `Batch`. `agent/operations/screening.py` normalizes fields, checks links and
-   recognizes classes in text, topics and sources. Even a rejected draft can
-   identify a secret copied elsewhere. If no draft passes validation, the
-   service records the result without opening an edit.
+   `Batch`. `agent/operations/screening.py` normalizes fields, checks links,
+   validates declarations and recognizes classes in text, topics and sources.
+   Even a rejected draft can identify a secret copied elsewhere. If no draft
+   passes validation, the service records the result without opening an edit.
 3. **Resolve and commit.** Under the writer lock, `Batch.apply` in
    `agent/operations/writes.py` checks current notes, contributors, retries,
    replacements and prior erasure. A matching retry can reuse an existing ID
-   despite a forgotten-write refusal. In the same module, `commit_batch` commits
+   despite a forgotten-write refusal. Adding declarations requires the stored
+   contribution to pass all write rules with the merged classes.
+   In the same module, `commit_batch` commits
    the edit and calls `_account` before releasing the lock. Ordinary batches also
    call `access/secret_offers.py` through `secret_offers.detect`. Only approved
    values go to `secret_offers.commit`. A receipt failure after a change raises
@@ -72,9 +74,10 @@ Individual attached rows remain read-only for `remember` and `forget`.
    engine records to notes and time metadata. Each ID is the attachment name,
    `.~` and 16 keyed hex digits. The attachment is the writer, with user origin,
    other speaker and external trust.
-3. **Decide before search.** SQLite classes record recognition at write time.
-   `agent/access/reader.py` evaluates the note and its contributors under
-   current policy, including trust, expiry, project crossing and permissions.
+3. **Decide before search.** SQLite stores each writer's declarations.
+   `agent/access/reader.py` combines them with classes recognized under the
+   current policy. It checks each contributor's trust and permissions, expiry
+   and project crossing.
    `agent/read_cache.py` invalidates recognition on policy change and evicts
    changed rows. Eligible same-project holds can be released by a grant or
    session approval. The service rechecks the request before releasing text.

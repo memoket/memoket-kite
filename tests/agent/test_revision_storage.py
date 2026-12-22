@@ -256,6 +256,30 @@ def _version_one(path: Path, project):
         path.chmod(0o600)
 
 
+def test_upgrade_2_0_1_preserves_contributors(memory_file, demo, open_as, monkeypatch):
+    _version_one(memory_file, demo)
+    with closing(sqlite3.connect(memory_file)) as db, monkeypatch.context() as patch:
+        patch.setattr(schema, "SCHEMA_VERSION", 3)
+        schema.migrate(db, 1)
+        sources = (
+            '[{"by":"cursor","at":"2026-12-12T10:00:00Z","source":null,'
+            '"topics":[],"kind":"fact","trust":"external"}]'
+        )
+        db.execute("UPDATE notes SET classes='health', sources=?", (sources,))
+        db.commit()
+
+    reader = open_as("zed")
+    (note,) = reader._file.snapshot().notes
+    assert [source.sensitive for source in note.contributors] == [(), ()]
+    assert reader.history(note.id)["notes"][0]["text"] == _START
+    with closing(sqlite3.connect(memory_file)) as db:
+        assert schema.kite_schema(db)
+        assert db.execute("PRAGMA user_version").fetchone() == (schema.SCHEMA_VERSION,)
+        assert db.execute("SELECT sensitive FROM notes").fetchone() == (None,)
+    assert remember_id(open_as("cursor"), _START, sensitive=["legal"]) == note.id
+    assert reader.history(note.id)["notes"][0]["classes"] == ["legal"]
+
+
 def test_concurrent_readers_upgrade_and_restore_schema_one(
     open_as,
     memory_file,

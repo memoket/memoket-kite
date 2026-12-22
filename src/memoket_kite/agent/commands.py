@@ -52,6 +52,7 @@ FIELDS = {
     "text": "the text",
     "source": "the source",
     "topics": "a topic",
+    "sensitive": "the list of sensitive classes",
     "kind": "the kind",
     "scope": "the scope",
     "speaker": "the speaker",
@@ -89,6 +90,13 @@ def _configure_notes(commands: argparse._SubParsersAction, location: ArgumentPar
     remember.add_argument("--kind", choices=NOTE_KINDS, default="fact")
     remember.add_argument(
         "--topic", action="append", default=[], help="topic label (repeat for more topics)"
+    )
+    remember.add_argument(
+        "--sensitive",
+        action="append",
+        default=[],
+        metavar="CLASS",
+        help="mark a sensitive class (repeat for up to eight classes)",
     )
     remember.add_argument("--source", help="a quote, file:path or commit the note comes from")
     remember.add_argument(
@@ -519,6 +527,7 @@ def _remember(args: argparse.Namespace) -> int:
         text=input_text(args.text),
         kind=args.kind,
         topics=args.topic,
+        sensitive=args.sensitive,
         source=args.source,
         scope="everywhere" if args.everywhere else "project",
         speaker=args.speaker,

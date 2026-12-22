@@ -166,7 +166,7 @@ database and [migrates the XML](agent-memory.md#migration-from-xml).
 Grants and the index of secret names stay in local database tables.
 Archives include placeholders and receipts but omit both tables. Salt and
 policy files are optional. JSONL contains full note text, including held
-notes, and `primary_id`, without read screening or receipts.
+notes, `primary_id` and each contributor's `sensitive` list, without read screening or receipts.
 
 - `Caller.agent(name)` uses an agent identity. `PERSON` uses the identity of the terminal user.
   For `PERSON`, the CLI sets `interactive=True` when both input and output
@@ -175,8 +175,10 @@ notes, and `primary_id`, without read screening or receipts.
   `AgentMemory` trusts this flag and ignores it for agent callers.
 - Pass a sequence of 1 to 20 `NoteInput` objects to `remember(notes)`. Each stores one idea.
   Optional fields are `kind`, `topics`, `source`, `scope`, `speaker`, `valid_until`,
-  `supersedes` and `replaces`. Use `supersedes=[note_id]` to keep an earlier
-  decision in history. The `replaces` field requests permanent removal.
+  `supersedes`, `replaces` and `sensitive`. Use `sensitive=["health"]` to mark
+  [what a note implies](agent-memory.md#writing-notes). Use
+  `supersedes=[note_id]` to keep an earlier decision in history.
+  The `replaces` field requests permanent removal.
 - `overview()`, `recall(query, *, all_projects=False, limit=8)`,
   `query(plan)`, `history(note_id, *, all_projects=False)`, `remember(notes)` and
   `forget(ids, *, reason="unspecified", chain=False)` return the dictionaries in the
@@ -267,8 +269,9 @@ decision = policy.decide_read(note, Request("codex"))
   Only cards with `"requestable": true` qualify for MCP access requests.
 - **Allow for this session** (`kite.read.once`) gives the agent read-only access
   to the approved classes in this project until disconnect. With no deciding
-  class, it covers only the requested notes. Session approval lets a retry with
-  the same text and source return the existing id. It also covers similarity
-  checks. Merging, superseding, forgetting and replacing require separate authority.
+  class, it covers only the requested notes. Session approval also covers
+  similarity checks and [retries that match another writer's
+  note](agent-memory.md#writing-notes). Merging, superseding, forgetting and
+  replacing require separate authority.
   Session approval saves no grant.
   Grants last 182 days and stay on the local machine across exports and imports.

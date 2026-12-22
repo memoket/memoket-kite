@@ -45,6 +45,8 @@ Only visible fields affect search, ranking, limits and match counts. Classes sho
 
 ## Classes
 
+Each writer can declare classes in `sensitive` in addition to those KITE recognizes in text, source and topics. Declarations bypass `talkOnly` and context checks. For reads and writes, KITE applies ordered rules to the recognized classes alone, with each declaration separately and with all declarations together. The strictest result applies, so the decision is never looser than for the recognized classes alone. A class removed from the policy stays at `ask` on existing declarations.
+
 | Class | Tier | `alert` | Found by |
 | --- | --- | --- | --- |
 | `secret` | `never` | true | key formats, assignments and [credentials in notes](#value-secrets) |
@@ -147,7 +149,7 @@ KITE screens the resulting note and returns a stored placeholder on success, wit
 
 The server binds one project at launch. By default, recall searches that project and `everywhere` notes. Set `all_projects` only when the person asks for something from another project. This sets the policy condition and receipt field `crossing` to true. The same read rules apply to all projects. A shared project note includes its project name, and a held note still omits its text. Without a bound project, only `everywhere` notes are in reach. `forget` and `replaces` reach only the bound project and `everywhere` notes.
 
-Session approval counts for duplicate and similarity checks. To forget or replace a note, the agent must have written it or be able to read it in full without session approval. Another writer's held note requires a saved grant. A replacement cannot target an id retried in the same batch. KITE lists unavailable ids in `not_found` and refuses the whole draft under `kite.write.replaces`, leaving its targets intact.
+Session approval counts for similarity checks, and for duplicate checks on drafts that leave `sensitive`, `supersedes` and `replaces` empty. To forget or replace a note, the agent must have written it or be able to read it in full without session approval. Another writer's held note requires a saved grant. A replacement cannot target an id retried in the same batch. KITE lists unavailable ids in `not_found` and refuses the whole draft under `kite.write.replaces`, leaving its targets intact.
 
 ### Conditions
 

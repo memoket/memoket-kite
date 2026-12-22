@@ -229,9 +229,9 @@ current policy and what you have forgotten.
   in your
   [system keychain](https://github.com/memoket/memoket-kite/blob/main/docs/agent-memory.md#keep-a-secret-in-the-system-keychain)
   and you agree, the note carries a named placeholder.
-- **KITE records note classes at write time.** On each read it applies the current
-  policy to decide which details to share. A saved label such as health or salary
-  never grants access by itself.
+- **Writers can mark what a note implies.** Use `sensitive: ["health"]` or
+  `kite remember --sensitive health` for ‘Move the demo, Dan’s scan is that
+  morning’. By default other agents then see a card without the text.
 - **Words, values and context all count.** KITE distinguishes a personal
   salary review from work on a salary bands page. It checks a card number's
   issuer and check digit. It treats `pin: 4831`

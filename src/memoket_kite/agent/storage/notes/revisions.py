@@ -57,6 +57,9 @@ def encode_sources(sources: Sequence[Source] | None, primary_id: str | None) -> 
     if sources is None:
         return None
     entries = [asdict(item) for item in sources]
+    for entry in entries:
+        if not entry["sensitive"]:
+            del entry["sensitive"]
     data = entries if primary_id is None else {"primary_id": primary_id, "sources": entries}
     return json.dumps(data, separators=(",", ":"), ensure_ascii=False)
 
@@ -84,6 +87,8 @@ def decode_sources(data: str | None) -> tuple[tuple[Source, ...] | None, str | N
                 or not valid_stamp(item.at)
                 or item.trust not in ("user", "external")
                 or item.kind not in KITE_KINDS
+                or not isinstance(item.sensitive, (list, tuple))
+                or not all(isinstance(name, str) for name in item.sensitive)
                 or not isinstance(item.topics, list)
                 or len(item.topics) > MAX_TOPICS
                 or any(
@@ -106,7 +111,7 @@ def decode_sources(data: str | None) -> tuple[tuple[Source, ...] | None, str | N
                 )
             ):
                 raise ValueError
-            result.append(replace(item, topics=tuple(item.topics)))
+            result.append(replace(item, topics=tuple(item.topics), sensitive=tuple(item.sensitive)))
         return tuple(result), primary_id
     except (TypeError, ValueError, RecursionError) as error:
         raise DamagedMemory("the memory holds invalid source provenance") from error

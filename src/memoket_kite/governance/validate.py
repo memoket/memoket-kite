@@ -25,7 +25,7 @@ SEND_LEVELS = ("any", "private", "high")
 EXTENDS = ("kite-default@0.2", "kite-default@0.1")
 
 _PROFILE_NAME = re.compile(r"[a-z][a-z0-9-]{0,63}")
-_CLASS_NAME = re.compile(r"[a-z][a-z0-9_-]{0,31}")
+CLASS_NAME = re.compile(r"[a-z][a-z0-9_-]{0,31}")
 _RULE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 _TERM = re.compile(rf"[{SPACE_CHARS}]*(?!!)[^{SPACE_CHARS}]")
 _TERM_EDIT = re.compile(rf"!?[{SPACE_CHARS}]*[^{SPACE_CHARS}!]")
@@ -232,7 +232,7 @@ class _Checker:
             return
         for name, entry in value.items():
             at = f"{path}.{name}"
-            if not _CLASS_NAME.fullmatch(name):
+            if not CLASS_NAME.fullmatch(name):
                 self.fail(
                     at,
                     "a class name starts with a lowercase letter and holds at most 32 lowercase"
@@ -326,7 +326,7 @@ class _Checker:
         self.rule_ids.add(value)
 
     def known_class(self, value: Any, path: str) -> None:
-        if not isinstance(value, str) or not _CLASS_NAME.fullmatch(value):
+        if not isinstance(value, str) or not CLASS_NAME.fullmatch(value):
             self.fail(path, "must be a class name")
         elif value not in self.known_classes:
             self.fail(path, "names a class that does not exist")

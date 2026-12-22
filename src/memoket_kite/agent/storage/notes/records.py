@@ -42,6 +42,7 @@ class Source:
     kind: str
     text: str | None = None
     id: str | None = None
+    sensitive: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -67,18 +68,26 @@ class Note:
     superseded_by_agent: str | None = None
     sources: tuple[Source, ...] | None = None
     primary_id: str | None = None
+    sensitive: tuple[str, ...] = ()
 
     @property
     def contributors(self) -> tuple[Source, ...]:
         primary = Source(
-            self.by, self.at, self.source, self.trust, self.topics, self.kind, id=self.primary_id
+            self.by,
+            self.at,
+            self.source,
+            self.trust,
+            self.topics,
+            self.kind,
+            id=self.primary_id,
+            sensitive=self.sensitive,
         )
         return (primary, *(self.sources or ()))
 
 
 @dataclass(frozen=True)
 class Draft:
-    """A note and the classes recognized in its fields."""
+    """A note and its effective classes."""
 
     kind: str
     text: str
@@ -87,6 +96,7 @@ class Draft:
     scope: str
     classes: frozenset[str]
     valid_until: str | None = field(default=None, kw_only=True)
+    sensitive: tuple[str, ...] = field(default=(), kw_only=True)
 
 
 @dataclass(frozen=True)

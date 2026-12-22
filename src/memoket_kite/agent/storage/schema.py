@@ -52,6 +52,7 @@ MIGRATIONS = (
         "CREATE UNIQUE INDEX history_note ON history(note_id)",
         "CREATE INDEX notes_successor ON notes(superseded_by) WHERE superseded_by IS NOT NULL",
     ),
+    ("ALTER TABLE notes ADD COLUMN sensitive TEXT",),
 )
 SCHEMA_VERSION = len(MIGRATIONS)
 

@@ -18,10 +18,17 @@ from memoket_kite.agent.notes import (
     NoteInput,
 )
 from memoket_kite.agent.operations import recall
-from memoket_kite.agent.operations.screening import FieldClasses, ScreenedNote, screen_batch
+from memoket_kite.agent.operations.screening import (
+    FieldClasses,
+    ScreenedNote,
+    class_sets,
+    screen_batch,
+    write_decision,
+)
 from memoket_kite.agent.storage.accounts import index as access_index
 from memoket_kite.agent.storage.accounts.rows import placeholder
 from memoket_kite.agent.storage.erasure.fingerprint import Fingerprint, canonical
+from memoket_kite.agent.storage.notes.codebook import contribution_decision
 from memoket_kite.agent.storage.notes.edit import Edit
 from memoket_kite.agent.storage.notes.records import (
     Draft,
@@ -96,7 +103,7 @@ class _Matches:
         """Return an existing ID and the note that needs a new contribution, if any."""
         key = match_key(draft)
         found = self.own.get(key)
-        if found is None and not draft.supersedes and not draft.replaces:
+        if found is None and not draft.supersedes and not draft.replaces and not draft.sensitive:
             found = self.session.get((key, draft.source))
         if found is not None:
             return (found, None) if found not in receipt.superseded else (None, None)
@@ -225,7 +232,12 @@ class Batch:
         checked, invalid, rejected = screen_batch(notes, reader.policy)
         for index, invalid_field in invalid.items():
             self.receipt.decided(INVALID)
-            self.refused.append(_refused(index, invalid_field, "invalid", INVALID))
+            refusal = _refused(index, invalid_field, "invalid", INVALID)
+            if invalid_field == "sensitive":
+                refusal["notice"] = "Valid sensitive classes: " + ", ".join(
+                    sorted(reader.policy.classes)
+                )
+            self.refused.append(refusal)
         self.copies = secret_offers.detect(checked, rejected).copies if copies is None else copies
         self.checked = []
         for index, draft in checked:
@@ -301,6 +313,7 @@ class Batch:
                     note.topics,
                     note.kind,
                     text=note.text if note.text != existing.text else None,
+                    sensitive=note.sensitive,
                 )
                 edit.merge(existing, source)
                 self.receipt.merged.append(found)
@@ -320,8 +333,14 @@ class Batch:
                 )
                 if caller.origin == "agent":
                     context.known.own[match_key(note)] = note_id
-                facts = _draft_facts(caller, self.reader.project_id, note, by=caller.name)
-                readable = self.reader.decide(facts).action == "share"
+                facts = _draft_facts(
+                    caller, self.reader.project_id, note, note.classes, by=caller.name
+                )
+                groups = tuple(
+                    (classes, facts.trust, caller.name)
+                    for classes in class_sets(note.recognized, note.sensitive)
+                )
+                readable = self.reader.decide(facts, groups=groups).action == "share"
         superseded = 0
         for old in note.supersedes:
             if old != note_id:
@@ -386,7 +405,7 @@ class Batch:
         context = self._context(edit, candidates, at, key)
         stored = []
         for index, note in self.checked:
-            if index in self.copies:
+            if index in self.copies and not note.declared_never:
                 receipt.decided("kite.write.secret")
                 self.refused.append(
                     _refused(index, self.copies[index], "secret", "kite.write.secret")
@@ -409,13 +428,24 @@ class Batch:
                 receipt.decided(decision.rule)
                 self.refused.append(_policy_refusal(index, note.fields, decision, repeated))
                 continue
-            accepted = self._check_targets(index, note, retry, context)
-            if accepted or note.supersedes:
-                receipt.decided(decision.rule)
-            if accepted:
-                stored.append(
-                    self._apply_draft(index, note, decision.rule, context, found, existing)
-                )
+            if not self._check_targets(index, note, retry, context):
+                if note.supersedes:
+                    receipt.decided(decision.rule)
+                continue
+            if retry and note.sensitive:
+                current, item = edit.contribution(retry, reader.caller.name)
+                merged = tuple(dict.fromkeys(item.sensitive + note.sensitive))
+                if merged != item.sensitive:
+                    item = replace(item, sensitive=merged)
+                    # A similar forgotten note cannot block a stricter label.
+                    decision = contribution_decision(current, item, reader.policy, forgotten=False)
+                    if decision.action != "store":
+                        receipt.decided(decision.rule)
+                        self.refused.append(_policy_refusal(index, note.fields, decision, None))
+                        continue
+                    edit.tighten(current, item)
+            receipt.decided(decision.rule)
+            stored.append(self._apply_draft(index, note, decision.rule, context, found, existing))
         _rebind_links(edit, reader.project, stored)
         kept = {item.id for item in stored}
         replaced = {old for item in stored for old in item.draft.replaces} - kept
@@ -570,8 +600,8 @@ def decide_write(
     caller: Caller, project_id: str | None, note: ScreenedNote, edit: Edit, policy: Policy
 ) -> tuple[Decision, str | None]:
     repeated = repeated_field(note.text, note.source, edit.snapshot.tombstones, edit.salt)
-    facts = _draft_facts(caller, project_id, note, forgotten=repeated is not None)
-    return policy.decide_write(facts, Request(caller.name)), repeated
+    facts = _draft_facts(caller, project_id, note, note.recognized, forgotten=repeated is not None)
+    return write_decision(policy, facts, Request(caller.name), note.sensitive), repeated
 
 
 def _writer(caller: Caller, note: ScreenedNote) -> Writer:
@@ -584,13 +614,14 @@ def _draft_facts(
     caller: Caller,
     project_id: str | None,
     note: ScreenedNote,
+    classes: frozenset[str],
     *,
     forgotten: bool = False,
     by: str | None = None,
 ) -> PolicyInputs:
     writer = _writer(caller, note)
     return PolicyInputs(
-        classes=note.classes,
+        classes=classes,
         place=place_of(note.scope, project_id, project_id),
         speaker=writer.speaker,
         origin=writer.origin,

@@ -20,6 +20,7 @@ from memoket_kite.agent.notes import (
     MAX_NOTES,
     MAX_QUERY,
     MAX_REASON,
+    MAX_SENSITIVE,
     NoteInput,
     reading,
 )
@@ -268,6 +269,22 @@ def create_server(memory: AgentMemory, *, read_only: bool = False) -> "MCPServer
                 "items": {"type": "string", "maxLength": MAX_TOPIC},
             },
         )
+        sensitive: list[object] = Field(
+            default_factory=list,
+            description=(
+                "What the note gives away about a specific person, if anything, as a list of: "
+                "health, salary (pay, bonus, equity, offers), money (private finances, debts, "
+                "rent), legal (cases, visas, disputes), family (partner, children, "
+                "relationships), identity (home address, birthday, private phone, ID numbers), "
+                "personal (anything else they would not want passed around, such as performance "
+                "problems, leaving plans, beliefs or orientation), secret (a password, key or "
+                'access code itself). Hints count: "out Thursday, the scan is that morning" is '
+                "health. Leave it empty for ordinary work, including features, code or data "
+                "about these subjects. KITE also checks the text itself, and other agents see "
+                "only a card for a marked note until the person allows more."
+            ),
+            json_schema_extra={"maxItems": MAX_SENSITIVE, "items": {"type": "string"}},
+        )
         source: str | None = Field(
             default=None,
             description="Where it comes from: a short verbatim quote, file:path, or a commit.",
@@ -275,7 +292,11 @@ def create_server(memory: AgentMemory, *, read_only: bool = False) -> "MCPServer
         )
         scope: Literal["project", "everywhere"] = Field(
             default="project",
-            description="everywhere only for a preference that holds in every project.",
+            description=(
+                "everywhere only for a preference that holds in every project. "
+                "Leave private details out. By default every agent sees only a card for a "
+                "private everywhere preference, and no request can release its text."
+            ),
         )
         speaker: Literal["self", "other"] = Field(
             default="self",
@@ -488,12 +509,13 @@ def create_server(memory: AgentMemory, *, read_only: bool = False) -> "MCPServer
         """Save notes that will matter in later sessions. Include a source with each note.
 
         Use supersedes when a decision changes. Matching notes can have several sources.
-        "Allow for this session" covers duplicate and similarity checks. Merging with,
-        superseding or replacing another writer's held note requires a saved grant.
+        "Allow for this session" covers similarity checks and duplicate checks on drafts
+        without declarations or links. Merging with, superseding or replacing another
+        writer's held note requires a saved grant.
         may_supersede lists notes a short update may replace. To link one, resend
         the same draft with supersedes while the update is current.
-        Check refused for failed writes and not_found for unavailable ids. Keep secrets
-        and other people's private details out of memory.
+        Check refused for failed writes and not_found for unavailable ids. Never store
+        secrets. Save private details only when needed and fill in sensitive.
         """
         inputs = [NoteInput(**note.model_dump()) for note in notes]
         async with questions.operation(ctx, "remember", inputs) as question:

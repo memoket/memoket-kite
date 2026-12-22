@@ -19,7 +19,14 @@ from memoket_kite.agent.storage.erasure.salt import salt_key
 from memoket_kite.agent.storage.notes.codebook import FORMAT, GOVERNED_BY, iter_note_rows
 from memoket_kite.agent.storage.notes.records import Draft, Note, Source, Writer, xml_text
 from memoket_kite.agent.storage.notes.revisions import contribution_id, encode_sources
-from memoket_kite.agent.storage.notes.rows import GONE, GONE_COLUMNS, LEGACY_FIELDS, read_snapshot
+from memoket_kite.agent.storage.notes.rows import (
+    GONE,
+    GONE_COLUMNS,
+    LEGACY_FIELDS,
+    ROW_FIELDS,
+    decode_note,
+    read_snapshot,
+)
 from memoket_kite.agent.storage.notes.write_check import read_edit
 from memoket_kite.errors import StorageError
 
@@ -41,8 +48,8 @@ def _insert(
     """Insert one note row and return its position."""
     _project(db, note.project, note.project_name)
     return db.execute(
-        f"""INSERT INTO notes ({LEGACY_FIELDS}, valid_until, sources)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        f"""INSERT INTO notes ({LEGACY_FIELDS}, valid_until, sources, sensitive)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         (
             note.id,
             note.kind,
@@ -63,6 +70,7 @@ def _insert(
             source_id,
             note.valid_until,
             encode_sources(note.sources, note.primary_id),
+            " ".join(note.sensitive) or None,
         ),
     ).lastrowid
 
@@ -182,6 +190,7 @@ class Edit:
             writer.speaker,
             writer.trust,
             draft.valid_until,
+            sensitive=draft.sensitive,
         )
         position = _insert(
             self._db,
@@ -224,6 +233,23 @@ class Edit:
         self._rows = None
         contributions = (*(note.sources or ()), replace(source, id="s" + secrets.token_hex(20)))
         self._set_sources(note.id, contributions, note.primary_id)
+        self.changed = True
+
+    def contribution(self, note_id: str, by: str) -> tuple[Note, Source]:
+        """Include earlier drafts in this transaction when checking a retry."""
+        row = self._db.execute(f"SELECT {ROW_FIELDS} FROM notes WHERE id=?", (note_id,)).fetchone()
+        note = decode_note(row)
+        return note, next(item for item in note.contributors if item.by == by)
+
+    def tighten(self, note: Note, item: Source) -> None:
+        if note.by == item.by:
+            self._db.execute(
+                "UPDATE notes SET sensitive=? WHERE id=?", (" ".join(item.sensitive), note.id)
+            )
+        else:
+            entries = [item if s.by == item.by else s for s in note.sources]
+            self._set_sources(note.id, entries, note.primary_id)
+        self._rows = None
         self.changed = True
 
     def _record_forget(
@@ -269,7 +295,7 @@ class Edit:
             line = "l" + secrets.token_hex(16) if primary.source is not None else None
             self._db.execute(
                 """UPDATE notes SET by=?, at=?, trust=?, source=?, source_id=?, topics=?,
-                   kind=?, text=?, classes='' WHERE id=?""",
+                   kind=?, text=?, classes='', sensitive=? WHERE id=?""",
                 (
                     primary.by,
                     primary.at,
@@ -279,6 +305,7 @@ class Edit:
                     " ".join(primary.topics),
                     primary.kind,
                     text,
+                    " ".join(primary.sensitive) or None,
                     note.id,
                 ),
             )

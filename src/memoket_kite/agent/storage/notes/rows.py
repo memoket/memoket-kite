@@ -27,7 +27,7 @@ NOTE_FIELDS = (
 )
 _REVISION_FIELDS = "valid_until, superseded_by, sources"
 LEGACY_FIELDS = f"{NOTE_FIELDS}, classes, session_id, session_date, source_id"
-ROW_FIELDS = f"{LEGACY_FIELDS}, {_REVISION_FIELDS}"
+ROW_FIELDS = f"{LEGACY_FIELDS}, {_REVISION_FIELDS}, sensitive"
 ROW_INDEX = {name: i for i, name in enumerate(ROW_FIELDS.split(", "))}
 NOTE_TEXT = tuple(
     ROW_INDEX[name]
@@ -89,6 +89,24 @@ def _history(db: sqlite3.Connection) -> dict[str, tuple[str, str]]:
     return events
 
 
+def decode_note(row: tuple, event: tuple[str, str] | None = None) -> Note:
+    until, successor, sources, sensitive = row[-4:]
+    at, actor = event or (None, None)
+    note = Note(
+        *row[:3],
+        tuple(row[3].split()),
+        *row[4:13],
+        until,
+        successor,
+        at,
+        actor,
+        *decode_sources(sources),
+        sensitive=tuple((sensitive or "").split()),
+    )
+    validate_note(note)
+    return note
+
+
 def decode_notes(
     db: sqlite3.Connection, root: ET.Element, rows: list[tuple], previous: Snapshot | None = None
 ) -> Snapshot:
@@ -109,23 +127,7 @@ def decode_notes(
                 continue
         if previous is not None:
             text_fields(sql.checked_row(None, row), NOTE_TEXT)
-        until, successor, sources = row[-3:]
-        if until is None and successor is None and sources is None and event is None:
-            note = Note(*row[:3], tuple(row[3].split()), *row[4:13])
-        else:
-            at, actor = event or (None, None)
-            note = Note(
-                *row[:3],
-                tuple(row[3].split()),
-                *row[4:13],
-                until,
-                successor,
-                at,
-                actor,
-                *decode_sources(sources),
-            )
-            validate_note(note)
-        notes.append(note)
+        notes.append(decode_note(row, event))
     if history:
         raise DamagedMemory("the memory holds history for a missing note")
     if linked:
@@ -144,21 +146,29 @@ def note_rows(db: sqlite3.Connection, fields: str) -> list[tuple]:
 def read_snapshot(
     db: sqlite3.Connection, root: ET.Element, previous: Snapshot | None = None
 ) -> Snapshot:
-    rows = note_rows(db, f"{NOTE_FIELDS}, {_REVISION_FIELDS}")
+    rows = note_rows(db, f"{NOTE_FIELDS}, {_REVISION_FIELDS}, sensitive")
     return decode_notes(db, root, rows, previous or Snapshot())
 
 
 def render_codebook(
-    db: sqlite3.Connection, path: Path, rows: Sequence[tuple] | None = None
+    db: sqlite3.Connection,
+    path: Path,
+    rows: Sequence[tuple] | None = None,
+    *,
+    check_access: bool = True,
 ) -> ET.Element:
     """Render all or selected notes with the full set of tombstones."""
-    access_rows.validate(db)
+    if check_access:
+        access_rows.validate(db)
     root = read_header(db, path)
     if rows is not None:
         return _render_notes(root, rows, {})
-    legacy = db.execute("PRAGMA main.user_version").fetchone()[0] < 3
-    fields = f"{LEGACY_FIELDS}, NULL, superseded_by, NULL" if legacy else ROW_FIELDS
-    history = {} if legacy else _history(db)
+    version = db.execute("PRAGMA main.user_version").fetchone()[0]
+    fields = ROW_FIELDS
+    if version < 4:
+        revisions = _REVISION_FIELDS if version >= 3 else "NULL, superseded_by, NULL"
+        fields = f"{LEGACY_FIELDS}, {revisions}, NULL"
+    history = _history(db) if version >= 3 else {}
     # A validation error can keep a cursor with unread rows alive in its traceback.
     # Close it before the connection so SQLite releases the writer lock immediately.
     with closing(db.execute(f"SELECT {fields} FROM main.notes ORDER BY position")) as notes:
@@ -195,6 +205,7 @@ def _render_notes(
             valid_until,
             successor,
             sources,
+            sensitive,
         ) = row
         if session_id not in sessions:
             attrs = {"id": session_id, "date": day, "t": at[11:16], "agent": by}
@@ -223,6 +234,8 @@ def _render_notes(
             fact["superseded-by"] = successor
         if note_id in history:
             fact["superseded-at"], fact["superseded-by-agent"] = history.pop(note_id)
+        if sensitive is not None:
+            fact["sensitive"] = sensitive
         if sources is not None:
             fact["sources"] = sources
         if source is not None:

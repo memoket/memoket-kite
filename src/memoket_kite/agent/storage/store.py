@@ -77,7 +77,7 @@ class LegacySaltError(DamagedMemory):
 
 def _validate_upgrade(db: sqlite3.Connection, path: Path) -> None:
     sql.integrity(db, path)
-    check_tree(render_codebook(db, path), path)
+    check_tree(render_codebook(db, path, check_access=False), path)
 
 
 def open_file(

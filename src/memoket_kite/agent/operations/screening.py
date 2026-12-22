@@ -2,10 +2,17 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Sequence
-from dataclasses import dataclass
+from collections.abc import Collection, Iterator, Sequence
+from dataclasses import dataclass, replace
 
-from memoket_kite.agent.notes import MAX_IDS, NOTE_KINDS, NOTE_SPEAKERS, NoteError, NoteInput
+from memoket_kite.agent.notes import (
+    MAX_IDS,
+    MAX_SENSITIVE,
+    NOTE_KINDS,
+    NOTE_SPEAKERS,
+    NoteError,
+    NoteInput,
+)
 from memoket_kite.agent.storage.dates import valid_day
 from memoket_kite.agent.storage.notes.records import (
     MAX_TOPIC,
@@ -15,9 +22,11 @@ from memoket_kite.agent.storage.notes.records import (
     valid_note_id,
     xml_text,
 )
-from memoket_kite.governance import Policy
+from memoket_kite.governance import Decision, NoteFacts, Policy, Request
 from memoket_kite.governance._jstext import utf16_length, utf16_view
+from memoket_kite.governance.policy import PolicyClass
 from memoket_kite.governance.recognize import NOTE_FIELD_LIMIT, note_fields
+from memoket_kite.governance.validate import CLASS_NAME
 
 _WINDOW_OVERLAP = 200
 
@@ -51,6 +60,8 @@ class ScreenedNote(Draft):
     replaces: tuple[str, ...]
     supersedes: tuple[str, ...]
     fields: FieldClasses
+    recognized: frozenset[str]
+    declared_never: bool
 
 
 def screen_batch(
@@ -105,14 +116,28 @@ def screen(note: NoteInput, policy: Policy, *, keep_repeated_topics: bool = Fals
         raise InvalidField("supersedes") from None
     if replaces and supersedes:
         raise InvalidField("supersedes")
-    classes, fields = classify(text, source, topics, policy)
+    names = note.sensitive
+    if (
+        isinstance(names, str)
+        or not isinstance(names, Sequence)
+        or len(names) > MAX_SENSITIVE
+        or any(not isinstance(name, str) or name not in policy.classes for name in names)
+    ):
+        raise InvalidField("sensitive")
+    sensitive = tuple(dict.fromkeys(names))
+    recognized, fields = classify(text, source, topics, policy)
+    if sensitive:
+        fields.insert(0, ("sensitive", frozenset(sensitive)))
     return ScreenedNote(
         kind=note.kind,
         text=text,
         topics=topics,
         source=source,
         scope=note.scope,
-        classes=classes,
+        classes=recognized.union(sensitive),
+        sensitive=sensitive,
+        recognized=recognized,
+        declared_never=any(policy.classes[name].tier == "never" for name in sensitive),
         speaker=note.speaker,
         replaces=replaces,
         supersedes=supersedes,
@@ -175,3 +200,34 @@ def classify(
         for field, match in note_fields(text, policy, source=source, topics=topics)
     ]
     return frozenset().union(*(classes for _, classes in fields)), fields
+
+
+def stored_policy(policy: Policy, classes: frozenset[str]) -> Policy:
+    """Keep removed classes at ask without making them available to new drafts."""
+    if classes <= policy.classes.keys():
+        return policy
+    missing = {name: PolicyClass("ask") for name in classes if name not in policy.classes}
+    return replace(policy, classes={**policy.classes, **missing})
+
+
+def class_sets(
+    recognized: frozenset[str], sensitive: Collection[str]
+) -> tuple[frozenset[str], ...]:
+    """Evaluate the union first, retaining holds an ordered allow rule could mask."""
+    if not sensitive:
+        return (recognized,)
+    effective = recognized.union(
+        name if CLASS_NAME.fullmatch(name) else "personal" for name in sensitive
+    )
+    singles = (recognized | {name} for name in sorted(effective - recognized))
+    return tuple(dict.fromkeys((effective, recognized, *singles)))
+
+
+def write_decision(
+    policy: Policy, facts: NoteFacts, request: Request, sensitive: Sequence[str]
+) -> Decision:
+    """A declaration cannot override a write refusal."""
+    groups = class_sets(facts.classes, sensitive)
+    policy = stored_policy(policy, groups[0])
+    decisions = (policy.decide_write(replace(facts, classes=names), request) for names in groups)
+    return max(decisions, key=lambda decision: decision.action == "refuse")
