@@ -344,7 +344,9 @@ def test_cli_supersede_history_and_chain_forget(kite, other):
     assert kite("history", old, "--project", str(other.root))[0] == 1
     code, out, _ = kite("history", new, "--project", str(other.root), "--all-projects", "--json")
     assert code == 0 and [row["id"] for row in json.loads(out)["notes"]] == [old, new]
-    assert kite("remember", "Ship on Tuesday.", "--supersedes", old)[0] == 1
+    code, _, err = kite("remember", "Ship on Tuesday.", "--supersedes", old, "--supersedes", "gone")
+    assert code == 1 and "kite.write.supersedes" in err
+    assert f"not found: {old}" in err and "not found: gone" in err
     assert kite("forget", new, "--chain")[0] == 0
     assert kite("history", old)[0] == kite("history", new)[0] == 1
 

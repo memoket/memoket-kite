@@ -24,7 +24,7 @@ from memoket_kite.agent.storage import receipt_log, receipts
 from memoket_kite.agent.storage.dates import utc_stamp, valid_stamp
 from memoket_kite.agent.storage.erasure.fingerprint import VERSION
 from memoket_kite.agent.storage.notes.codebook import (
-    FORMAT,
+    PORTABLE_FORMAT,
     check_writes,
     encoding_problem,
     printable,
@@ -266,7 +266,7 @@ def _check_manifest(manifest: object, source: Path) -> dict[str, dict]:
         raise _not_export(source, "its manifest is not a KITE memory export")
     bundle, written = manifest.get("bundle"), manifest.get("memory_format")
     if (receipts.valid_count(bundle) and bundle > BUNDLE) or (
-        receipts.valid_count(written) and written > FORMAT
+        receipts.valid_count(written) and written > PORTABLE_FORMAT
     ):
         raise StorageError(
             f"the export {source} was written by a newer version of KITE; upgrade KITE to import it"

@@ -81,7 +81,7 @@ KINDS = {
 
 
 def test_write_check_columns_match_the_selected_row():
-    fields = [*COLUMNS, "valid_until", "superseded_by", "sources"]
+    fields = [*COLUMNS, "valid_until", "superseded_by", "sources", "sensitive"]
     assert note_rows.ROW_FIELDS.split(", ") == fields
     assert note_rows.ROW_INDEX == {name: i for i, name in enumerate(fields)}
     assert [fields[i] for i in note_rows.CODEBOOK_TEXT] == [

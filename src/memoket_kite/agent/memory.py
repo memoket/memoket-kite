@@ -29,6 +29,7 @@ from memoket_kite.agent.notes import (
     MAX_LIMIT,
     MAX_NOTES,
     MAX_QUERY,
+    NEWEST,
     NO_DEADLINE,
     PERSON,
     QUERY_SECONDS,
@@ -432,8 +433,7 @@ class AgentMemory:
                 edit,
                 candidates,
                 at,
-                self._cache.match_key,
-                self._cache.comparison_fingerprint,
+                self._cache,
                 include_titles=include_titles,
             )
             self._cache.drop(set(receipt.forgot) | set(receipt.withdrawn))
@@ -711,7 +711,11 @@ class AgentMemory:
             reader = self._reader(policy, receipt, once, deadline)
             decided = reader.current(self._view(receipt.crossing, deadline))
             views = reader.visible(decided)
-            newest = views[-DEFAULT_LIMIT:][::-1]
+            newest = views[-NEWEST:][::-1]
+            everywhere = {note.id for note, _, _ in decided if note.scope == "everywhere"}
+            preferences = [row for row in reversed(views[:-NEWEST]) if row["kind"] == "preference"]
+            preferences.sort(key=lambda row: row["id"] not in everywhere)
+            newest.extend(preferences[:DEFAULT_LIMIT])
             agent_notes = [entry for entry in decided if not isinstance(entry[0], AttachedNote)]
             due, likes = recall.due(
                 agent_notes,
@@ -719,6 +723,7 @@ class AgentMemory:
                 self._clock(),
                 self._cache.comparison_fingerprint,
                 *self._cache.usage_snapshot(),
+                pool_limit=recall.OVERVIEW_POOL,
             )
             totals = recall.totals(views)
             if receipt.expired:

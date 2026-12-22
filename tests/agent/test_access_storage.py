@@ -150,8 +150,9 @@ def test_readers_see_committed_access_during_a_write(
         ("secret_names", "name='../invalid'"),
     ],
 )
+@pytest.mark.parametrize("upgrade", [False, True])
 def test_corrupt_access_rows_block_writes_and_snapshot_restore(
-    memory_file, home, open_as, legacy_entries, table, damage
+    memory_file, home, open_as, legacy_entries, table, damage, upgrade
 ):
     grant, secret = legacy_entries
     memory = open_as("cursor")
@@ -163,9 +164,14 @@ def test_corrupt_access_rows_block_writes_and_snapshot_restore(
     latest = MemoryFile(memory_file).sidecar.versions()[0]
     for path in (memory_file, latest):
         with closing(sqlite3.connect(path, isolation_level=None)) as db:
+            if upgrade:
+                db.execute("ALTER TABLE notes DROP COLUMN sensitive")
+                db.execute("UPDATE meta SET value='3' WHERE key='schema_version'")
+                db.execute("PRAGMA user_version=3")
             assert db.execute(f"UPDATE {table} SET {damage}").rowcount == 1
             assert db.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
     assert check_memory(home=home)["problems"]
+    assert open_as().recall("harbor")["notes"]
     if table == "grants":
         assert grants.list_grants(home, NOW) == []
         assert not open_as().recall("dentist")["notes"]

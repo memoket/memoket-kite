@@ -121,7 +121,8 @@ def detect(checked: Sequence[tuple[int, ScreenedNote]], rejected: Sequence[str])
     # A batch that cannot be offered still needs protection against plaintext copies.
     if overlap or len(spans) > secret_names.MAX_ITEMS:
         return Offer([], {}, copies)
-    spans = [span for span in spans if span.index not in copies]
+    blocked = {index for index, draft in checked if draft.declared_never}
+    spans = [span for span in spans if span.index not in copies and span.index not in blocked]
     offered = {span.index for span in spans}
     return Offer(spans, {i: draft for i, draft in checked if i in offered}, copies)
 

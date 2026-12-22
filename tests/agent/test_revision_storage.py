@@ -193,6 +193,17 @@ def test_history_ignores_uncommitted_changes(open_as):
         assert open_as("zed").history(key)["notes"][0]["text"] == _START
 
 
+def test_storage_rejects_project_links_across_projects(open_as, other):
+    memory = open_as()
+    remember_id(memory, _START)
+    remember_id(open_as(project=other), _NEXT)
+    with memory._file.edit() as edit:
+        old, new = edit.snapshot.notes
+        edit.supersede(old, new.id, by=new.by, at=new.at)
+        with pytest.raises(StorageError, match="invalid successor"):
+            edit.commit()
+
+
 def test_revisions_survive_export_and_can_be_erased(open_as, home, memory_file, tmp_path, observer):
     memory = open_as()
     key = remember_id(memory, _START, source=_QUOTE)
@@ -254,6 +265,30 @@ def _version_one(path: Path, project):
         sql.checkpoint(db)
     if os.name != "nt":
         path.chmod(0o600)
+
+
+def test_upgrade_2_0_1_preserves_contributors(memory_file, demo, open_as, monkeypatch):
+    _version_one(memory_file, demo)
+    with closing(sqlite3.connect(memory_file)) as db, monkeypatch.context() as patch:
+        patch.setattr(schema, "SCHEMA_VERSION", 3)
+        schema.migrate(db, 1)
+        sources = (
+            '[{"by":"cursor","at":"2026-12-12T10:00:00Z","source":null,'
+            '"topics":[],"kind":"fact","trust":"external"}]'
+        )
+        db.execute("UPDATE notes SET classes='health', sources=?", (sources,))
+        db.commit()
+
+    reader = open_as("zed")
+    (note,) = reader._file.snapshot().notes
+    assert [source.sensitive for source in note.contributors] == [(), ()]
+    assert reader.history(note.id)["notes"][0]["text"] == _START
+    with closing(sqlite3.connect(memory_file)) as db:
+        assert schema.kite_schema(db)
+        assert db.execute("PRAGMA user_version").fetchone() == (schema.SCHEMA_VERSION,)
+        assert db.execute("SELECT sensitive FROM notes").fetchone() == (None,)
+    assert remember_id(open_as("cursor"), _START, sensitive=["legal"]) == note.id
+    assert reader.history(note.id)["notes"][0]["classes"] == ["legal"]
 
 
 def test_concurrent_readers_upgrade_and_restore_schema_one(

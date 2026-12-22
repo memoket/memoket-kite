@@ -182,7 +182,7 @@ A launch from your home, the filesystem root or an unreadable directory binds
 no project. There you can read and write only `everywhere` preferences. Start
 inside a project folder to save a project note.
 
-Recall normally searches the bound project and `everywhere` notes. Ask for
+Overview and recall cover the bound project and all `everywhere` preferences. Ask for
 something from another project to let the agent use `all_projects`, or run
 `kite recall "release day" --all-projects`. The usual read rules still apply.
 Each result carries its source project when it has one, and the receipt records
@@ -200,12 +200,12 @@ keeping `everywhere` preferences, add this read rule to `$KITE_HOME/policy.json`
 
 | Tool | Input | Result |
 | --- | --- | --- |
-| `overview` | none | Up to eight visible notes, stored notes followed by read-only notes from attached memory in reverse source order. For date order use `query` with `"sort": "newest"`. Includes totals and policy status. When notes are due for review, `review` gives the total due and up to five examples that fit the byte budget. |
-| `recall` | Nonempty `query` (up to 2,000 UTF-16 units), optional `all_projects` and `limit` (1 to 50, default 8). | The best matching visible notes. |
+| `overview` | none | Up to eight visible notes, newest stored notes followed by read-only notes from attached memory in reverse source order. Then up to 20 other current preferences, newest first within each scope, `everywhere` before project. For date order use `query` with `"sort": "newest"`. Includes totals, policy status and up to five examples of notes due for review. |
+| `recall` | Nonempty `query` (up to 2,000 UTF-16 units), optional `all_projects` and `limit` (1 to 50, default 20). | The best matching visible notes. |
 | `query` | A local [filter plan](#query-with-a-plan). | Matching notes, counts or a list of values. |
 | `history` | One `note_id` and optional `all_projects`. | Visible revisions of the note, with each decision before its successor. |
 | `request_access` | 1 to 100 `ids` and a nonblank `reason` up to 300 characters. | Approved notes or `"granted": false`. |
-| `remember` | `notes`, a batch of 1 to 20. | Per-note results, similar earlier notes and the ids of any superseded or removed notes. |
+| `remember` | `notes`, a batch of 1 to 20. | Per-note results, similar notes, earlier notes they may supersede and the ids of any superseded or removed notes. |
 | `remember_conversation` | A nonempty `messages` array. Each message has a nonblank `role` and `content` and an optional `time`, all strings. Optional `title` and `memory` strings. | A session id and counts of masked values and private entries, including retained metadata. |
 | `forget` | 1 to 100 `ids`, optional `chain` (default false) and `reason` (`wrong`, `outdated`, `private`, or the default `unspecified`). | `forgot`, `not_found` and `guidance`. Source withdrawals add `withdrawn`. Dotted ids add a `read_only` list and instructions for the person to detach the memory. |
 
@@ -381,7 +381,7 @@ search the shared text and the original source. `words` also searches all
 visible contributors' names and sources.
 
 `select` defaults to `notes`, with `matched` before the row limit (1 to 50,
-default 8). Sort by `relevance` (default), `newest` or `oldest`. Without
+default 20). Sort by `relevance` (default), `newest` or `oldest`. Without
 keywords, relevance sorts from newest to oldest. Set `all_projects` only when the
 person asks to search across projects.
 
@@ -405,12 +405,24 @@ Only note results record disclosed ids.
 | `text` | Required. One idea, up to 2,000 UTF-16 units. |
 | `kind` | `decision`, `todo`, `preference`, `fact` (default) or `lesson`. |
 | `topics` | Up to eight labels without spaces, each up to 64 UTF-16 units. |
+| `sensitive` | Up to eight [class names](../governance/README.md#classes) for what the note implies. Defaults to an empty list. |
 | `source` | Optional quote, file reference or commit, up to 2,000 UTF-16 units. Blank means absent. |
-| `scope` | `project` by default. Use `everywhere` only for a preference that applies to every project. |
+| `scope` | `project` by default. Use `everywhere` only for a preference that applies to every project. Leave private details out. By default every agent sees only a card for a private `everywhere` preference, and no request can release its text. |
 | `speaker` | `self` (default) when the words are the writer's, `other` when the text quotes or closely paraphrases what someone else said. |
 | `supersedes` | Up to 100 earlier note ids to keep as history when a decision changes. |
 | `valid_until` | Last day to include the note in recall and overview, in UTC. Use YYYY-MM-DD. |
 | `replaces` | Up to 100 earlier note ids to erase permanently when correcting a mistake. |
+
+For example, use `"sensitive": ["health"]` for “Move the demo, Dan’s scan is
+that morning.” Leave the list empty for ordinary work. KITE adds these
+classes to those it detects and applies your policy to both. The decision
+is never looser than for the detected classes alone. At the terminal, use
+`--sensitive health` and repeat the option for each additional class.
+
+KITE refuses a note with an unknown class and lists the valid names in
+`notice`. It refuses a note that declares a `never` class, such as `secret`,
+without a keychain offer. If you remove a class from the policy, KITE treats
+existing declarations of it as `ask`.
 
 Choose either `supersedes` or `replaces` for each note. KITE refuses a note
 that gives ids for both. If different notes in a batch try to supersede and
@@ -449,7 +461,7 @@ lists the generated names in `placeholders`. The title comes from the
 current submission, even on a retry or a merge.
 
 A memory refusal names the index, deciding field,
-code (`invalid`, `secret`, `never`, `forgotten`, `policy` or `read_only`) and rule.
+code (`invalid`, `secret`, `never`, `forgotten`, `policy`, `not_found` or `read_only`) and rule.
 The `read_only` code applies to [ids of read-only notes](#attach-existing-memory).
 For a secret, the notice suggests `kite secret add NAME` or reports a
 format, length or keychain problem. It never repeats the value.
@@ -469,15 +481,17 @@ When another agent remembers the same text in that project, scope and
 speaker, KITE can add its name, date and source to the same note. This
 requires full read access without session approval and a successful write
 check on the new contribution. The existing note keeps its end date.
-KITE returns its id with `existing: true`. A retry adds nothing. Without a
-bound project, agents cannot merge or supersede one another's `everywhere`
-preferences.
+KITE returns its id with `existing: true`. An agent's retry can add
+`sensitive` classes to its own contribution if the current write rules still
+allow it. It cannot remove any. Without a bound project, agents cannot merge
+or supersede one another's `everywhere` preferences.
 
 Other writers' notes must be fully readable to match. With session approval,
-an agent can retry another agent's note with the same text and source and get
-the existing id. Any listed source on a merged note can supply that match.
-It can also see similar notes. Session approval cannot
-authorize merging, replacing, superseding or forgetting a note.
+a retry of another writer's note with matching text and source returns
+the existing id if `sensitive`, `supersedes` and `replaces` are empty.
+Any listed source on a merged note can supply that match. The writer can
+also see similar notes. Session approval cannot authorize merging,
+replacing, superseding or forgetting a note.
 Terminal writes and separately approved [keychain offers](#keep-a-secret-in-the-system-keychain)
 each create their own notes.
 
@@ -488,17 +502,16 @@ stored. Use `supersedes` when a decision changes. Both `replaces` and
 `forget` reach the bound project and `everywhere` notes, within the limits
 in [Forget and replace](#forget-and-replace).
 
-For a short agent update without a duplicate or a close match,
-`may_supersede` lists up to three earlier ids. Only current drafts without
-replacement or revision links qualify. Terminal writes and keychain
-offers receive no resend suggestions. For example, “Standup moved to Friday” can
-point to “Standup is on Monday.” KITE looks for an update cue and a match
-shared by at most three current, readable agent notes in the same project
-and scope. A match can be a word stem, a pair of adjacent Han characters
-or a run of at least two digits. The limit is 12 words or 40 CJK characters.
-KITE excludes read-only notes and notes readable only with session approval.
-Check the suggestion. To link an earlier note while the update is current,
-resend the same draft with the earlier id in `supersedes`.
+For a new agent note, `may_supersede` lists up to three earlier notes with
+similar words, each with its `id` and up to 160 characters of `text`. They
+are often unrelated. If the new note makes one untrue, resend the same draft
+with that id in `supersedes`. Ignore the rest.
+
+KITE ranks candidates as in `recall`, by the draft's text and topics. They
+are current agent notes in the same scope that the writer can read in full
+without session approval, except those stored or retired in this batch.
+KITE makes no suggestions without a bound project or for a draft that has
+expired, sets `supersedes` or `replaces`, or saves a value in the keychain.
 
 The writer must be able to remove every replacement target. An id retried
 in the same batch is unavailable. KITE lists unavailable ids under `not_found`
@@ -515,13 +528,14 @@ kite remember "Cut releases on Fridays." --kind decision --supersedes m20261205k
 kite history m20261205k3x9qaF1
 ```
 
-Repeat `--supersedes ID` to update several decisions together. Each id must
-belong to the bound project and the same scope as the new note, even for an
-`everywhere` preference. An agent can supersede a note it wrote or may read
-in full without session approval. For another writer's held note, it needs
-a saved grant. If any id is out of reach or already superseded, KITE reports it
-under `not_found` and skips that new note. A successful change lists the
-earlier ids under `superseded`.
+Repeat `--supersedes ID` as needed. Scopes must match. Only `everywhere`
+preferences can be updated from another bound project.
+An agent can supersede a note it wrote or can read in full without session
+approval. Saved grants apply only to project notes.
+If any id is out of reach or already superseded, KITE reports it
+under `not_found` and refuses the draft under `kite.write.supersedes` with
+field `supersedes` and code `not_found`. The terminal prints each unavailable
+id. A successful change lists the earlier ids under `superseded`.
 
 Recall and overview show only the latest decision. Use `kite history ID`
 with any id in the chain to see the earlier decisions, including expired ones.
@@ -605,7 +619,11 @@ all matches in `held_matches`.
 
 For `overview`, `recall`, `query`, `history` and successful `request_access`
 replies, KITE measures the compact JSON against a budget of 16,384 bytes
-of UTF-8, including totals. For `query` with `select: "notes"`, `matched`
+of UTF-8, including totals. In `overview`, the eight newest notes get space
+first, then the review examples, then the extra preferences. When a merged
+note alone exceeds the budget, KITE returns its text with the newest sources
+that fit. The row carries `"truncated": true` and has no top-level `source`.
+For `query` with `select: "notes"`, `matched`
 counts all visible matches before the row limit. Only rows within that
 limit skipped for lack of space are counted under `omitted`. Vocabulary
 lists have a separate cap of 200 values. Their `omitted` count includes
@@ -897,8 +915,8 @@ A note is due for review when it is:
 | `unused` | Older than the review interval with no recall, query or history result in that interval. The default is 90 days. |
 
 `overview` adds a `review` object with the count and up to five due notes.
-The skill asks agents to mention it and to forget a note only when you agree
-or when they have confirmed it is done or wrong.
+It compares only the newest 500 shared notes per project and scope for
+near-duplicates. Use `kite memory review` for the full comparison.
 
 Set `KITE_UNUSED_DAYS` to a whole number from 1 to 365000 to change the
 interval. KITE requires continuous receipt history for the full interval.
@@ -1095,10 +1113,14 @@ KITE rejects sidecars and locks that are symbolic links, junctions or owned
 by another account. It checks the path, file format and any neighboring XML
 memory before creating the sidecar folder or changing permissions.
 
-KITE uses schema version 3. It upgrades a version 1 or 2 database in one
-transaction on the next read or write by an agent. A memory check reads
-the existing schema without upgrading it. Existing notes start with one writer each and
-no end date or successor. KITE can restore snapshots from either version.
+KITE uses schema version 4. The next read or write upgrades a version 1, 2
+or 3 database in one transaction. KITE 2.0.1 and earlier cannot open it
+afterwards, so restart agents that were running before the upgrade. Existing
+notes keep their contributors, end dates and history and start with no
+declared classes. A damaged grant or secret name does not block the upgrade or
+ordinary reads. Run `kite memory repair` to restore the damaged table from
+a snapshot. A memory check reads the existing schema without upgrading it.
+KITE can restore snapshots from every earlier version.
 Upgrade KITE if it reports a newer schema.
 
 A missing or mismatched salt for forgotten fingerprints or
@@ -1215,7 +1237,10 @@ placeholder's project, run `kite forget ID --reason private`, then
 KITE generates `agents.xml` from the database in KITE's governed XML
 format. It includes every revision, including expired notes. Optional
 attributes on each fact carry the end date, successor, time and writer of
-the change and additional sources. The archive also contains the
+the change, additional sources and each writer's declared classes.
+The XML and the manifest's `memory_format` use version 2 if any contribution
+declares a class or a history link crosses projects. KITE 2.0.1 refuses
+these archives. Other archives keep format 1. The archive also contains the
 fingerprint salt when present, receipt logs, the KITE folder's `policy.json`
 when present and `manifest.json`.
 The manifest lists the format versions, note and tombstone counts, policy
@@ -1245,8 +1270,9 @@ before indexing it.
 as JSON lines instead: one object per note with `id`, `kind`, `text`, `topics`,
 `source`, `scope`, `project`, `project_name`, `by`, `at`, `origin`, `speaker`,
 `trust`, `valid_until`, `superseded_by`, `superseded_at`,
-`superseded_by_agent`, `sources` and `primary_id`. Here the main fields describe the original
-contribution and `sources` holds any additional ones. JSONL bypasses read
+`superseded_by_agent`, `sources`, `primary_id` and `sensitive`. The main fields describe
+the original contribution and `sources` holds any additional ones, each with
+its own `sensitive` list. JSONL has no format version. It bypasses read
 screening and includes held text. It contains no receipts and has no limit
 on the number of notes.
 
@@ -1258,9 +1284,9 @@ forgotten notes. Each
 source line belongs to exactly one note in its session. A note cannot also
 be listed as forgotten. KITE validates the scope, project id and UTC
 timestamps in the archive. Older notes without a scope or timestamp
-default to project scope and the session date. History links must stay in
-one scope and project and cannot form a cycle. Linked project notes need
-a project id. Each additional spelling must match the shared statement.
+default to project scope and the session date. History links cannot cross
+scopes or form cycles. Linked project notes must share a project id.
+Each additional spelling must match the shared statement.
 
 Before replacing a memory, KITE checks every incoming revision and source
 against the local forgotten ids and fingerprints. It refuses an archive

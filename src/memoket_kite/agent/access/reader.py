@@ -13,7 +13,7 @@ from memoket_kite.agent.access import grants
 from memoket_kite.agent.attached_rows import AttachedNote
 from memoket_kite.agent.hosts.project import Project
 from memoket_kite.agent.notes import NO_DEADLINE, PERSON, Caller, Deadline, QueryTimeout
-from memoket_kite.agent.operations.screening import classify
+from memoket_kite.agent.operations.screening import class_sets, classify, stored_policy
 from memoket_kite.agent.storage.dates import utc_stamp
 from memoket_kite.agent.storage.notes.records import Note, expired, note_problem
 from memoket_kite.agent.storage.receipts import Receipt
@@ -120,15 +120,20 @@ def _read_classes(
         except QueryTimeout:
             partial[note] = windows, found
             raise
-    primary = classify(note.text, note.source, note.topics, policy)[0]
-    if not note.sources:
-        return ((primary, note.trust, note.by),)
-    groups = [(primary, note.trust, note.by)]
-    for item in note.sources:
+    contributors = note.contributors
+    groups = []
+    recognized = frozenset()
+    sensitive = set()
+    for item in contributors:
         classes, _ = classify(item.text or note.text, item.source, item.topics, policy)
-        groups.append((classes, item.trust, item.by))
-    combined = frozenset().union(*(classes for classes, _, _ in groups))
-    unions = [(combined, trust, by) for _, trust, by in groups]
+        groups.extend((names, item.trust, item.by) for names in class_sets(classes, item.sensitive))
+        recognized |= classes
+        sensitive.update(item.sensitive)
+    unions = [
+        (names, item.trust, item.by)
+        for names in class_sets(recognized, sensitive)
+        for item in contributors
+    ]
     return tuple(dict.fromkeys(unions + groups))
 
 
@@ -172,13 +177,14 @@ class Reader:
     def _policy_result(
         self, facts: PolicyInputs, groups: ReadGroups, request: Request
     ) -> tuple[Decision, tuple[Decision, ...]]:
-        first = self.policy.decide_read(facts, request)
+        policy = stored_policy(self.policy, facts.classes)
+        first = policy.decide_read(facts, request)
         if len(groups) <= 1:
             return first, (first,)
         results = [first]
         for classes, trust, by in groups[1:]:
             source = replace(facts, classes=classes, trust=trust, by=by)
-            results.append(self.policy.decide_read(source, request))
+            results.append(policy.decide_read(source, request))
         for action in ("withhold", "summary"):
             for result in results:
                 if result.action == action and not result.asked:

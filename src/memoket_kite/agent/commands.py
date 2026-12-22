@@ -52,6 +52,7 @@ FIELDS = {
     "text": "the text",
     "source": "the source",
     "topics": "a topic",
+    "sensitive": "the list of sensitive classes",
     "kind": "the kind",
     "scope": "the scope",
     "speaker": "the speaker",
@@ -61,6 +62,7 @@ FIELDS = {
     "note": "the note",
 }
 REFUSED = {
+    "not_found": "contains an id that was not found",
     "read_only": "contains a read-only note id from attached memory",
     "invalid": "is empty, too long or not allowed here",
     "secret": "holds a secret",
@@ -89,6 +91,13 @@ def _configure_notes(commands: argparse._SubParsersAction, location: ArgumentPar
     remember.add_argument("--kind", choices=NOTE_KINDS, default="fact")
     remember.add_argument(
         "--topic", action="append", default=[], help="topic label (repeat for more topics)"
+    )
+    remember.add_argument(
+        "--sensitive",
+        action="append",
+        default=[],
+        metavar="CLASS",
+        help="mark a sensitive class (repeat for up to eight classes)",
     )
     remember.add_argument("--source", help="a quote, file:path or commit the note comes from")
     remember.add_argument(
@@ -519,6 +528,7 @@ def _remember(args: argparse.Namespace) -> int:
         text=input_text(args.text),
         kind=args.kind,
         topics=args.topic,
+        sensitive=args.sensitive,
         source=args.source,
         scope="everywhere" if args.everywhere else "project",
         speaker=args.speaker,
@@ -532,10 +542,9 @@ def _remember(args: argparse.Namespace) -> int:
         print(f"refused: {what} ({refused['rule']})", file=sys.stderr)
         if "notice" in refused:
             print(refused["notice"], file=sys.stderr)
-        return 1
-    if result["not_found"]:
-        for note_id in result["not_found"]:
-            print(f"not found: {note_id}", file=sys.stderr)
+    for note_id in result["not_found"]:
+        print(f"not found: {note_id}", file=sys.stderr)
+    if result["refused"] or result["not_found"]:
         return 1
     stored = result["stored"][0]
     print(f"{'already stored' if stored.get('existing') else 'stored'} {stored['id']}")
@@ -978,6 +987,12 @@ def _print_note(note: dict) -> None:
     print(f"    {note['text']}")
     if "source" in note:
         print(f"    source: {note['source']}")
-    for source in note.get("sources", [])[1:]:
+    for source in note.get("sources", []):
+        if source["by"] == note["by"]:
+            if note.get("truncated") and source.get("source"):
+                print(f"    source: {source['source']}")
+            continue
         detail = f"  source: {source['source']}" if source.get("source") else ""
         print(f"    also by {source['by']} at {source['at']}{detail}")
+    if note.get("truncated"):
+        print("    some sources omitted")

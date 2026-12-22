@@ -1,6 +1,6 @@
 ---
 name: kite-memory
-description: Shared memory across coding agents and sessions, kept by KITE on this computer. Use at the start of a task to see what is known about the project, before decisions to recall earlier ones, and to save durable decisions, preferences, conventions and lessons.
+description: Shared memory for coding agents on this computer. Check KITE before the first change or recommendation and save what later sessions need before finishing.
 ---
 
 # KITE shared memory
@@ -9,14 +9,14 @@ Use only the local `kite_memory` MCP tools (`kite-memory` in Gemini CLI) to stor
 
 ## When to call each tool
 
-- Use `overview` at the start of a task to see project topics and notes. It shows stored notes followed by read-only notes from attached memory in reverse source order.
-- Use `recall` before a decision with a few keywords. Set `all_projects` only when the user asks for something from another project. Those notes come back labeled with their project.
+- Before the first change or recommendation, call `overview`, then `recall` with the subject of the task, even when it looks self-contained. Earlier notes may rule out the obvious answer.
+- Matching is by word. Give 6 to 10 words in one query, including the subject, likely synonyms and related terms in every language the project uses. Set `all_projects` only when the user asks.
 - Use `query` with a plan for filters, counts or lists of values. When `recall` returns `held_matches`, run `query` with `where.classes` to find held notes. Set `where.part` to a list of attachment names or `["notes"]` for agent notes. Use `select` with `topics`, `who` (subjects), `entities`, `units` or `classes` for vocabulary.
 - Ids containing `.~` identify read-only notes from attached memory. The writer (`by`) is the attachment name. Only the person can detach it.
 - Use `history` with a `note_id` to see how a decision changed. Earlier versions and expired notes may no longer apply.
 - Use `request_access` only for notes marked `requestable: true` that the task needs. Group their ids in one call and explain why. Respect a refusal.
 - “Allow for this session” lets you read held notes in the approved classes in this project until disconnect. For a hold without a deciding class, it covers only the requested ids. It saves no grant and cannot authorize a merge, supersession, replacement or deletion.
-- Use `remember` for decisions and their reasons, user preferences, project conventions, todos and lessons that will matter in a later session.
+- Before finishing, call `remember` for anything the person said that later sessions need and the files do not record. Listen for decisions and reasons, rejected options, constraints, owners, deadlines, known faults and work preferences, even in passing. Skip what the code or its history shows.
 - Use `remember_conversation` to save a conversation to an attached memory. Give each message a `role` and `content`, plus `time` if known. If several memories are attached, pass the `memory` name from `overview`. KITE sends the screened dialogue to the configured model provider for extraction.
 - Use `forget` when the user says a note is wrong, outdated or private. Give the reason.
 
@@ -24,15 +24,16 @@ Use only the local `kite_memory` MCP tools (`kite-memory` in Gemini CLI) to stor
 
 - One idea per note, in your own words, at most two sentences.
 - Give a short verbatim quote, `file:path` or a commit as the `source`.
+- Store private details about people only when the task needs them. Fill `sensitive` with the classes they reveal, even by implication. Mark a scheduling hint about a scan as `health`. Leave it empty for ordinary work.
 - Topics are short labels without spaces, such as `auth` or `release-process`.
 - Use `scope: "everywhere"` only for a preference that holds in every project.
 - Set `speaker: "other"` when a note quotes or closely paraphrases what another person said. The default rules judge sensitivity regardless of speaker.
 - When a decision changes, put the earlier id in `supersedes` to keep its history. Use `replaces` to erase earlier notes permanently. Check `refused` and `not_found` for unavailable targets.
 - If the user gives an end date, set `valid_until` to the last day the note applies, in UTC (YYYY-MM-DD).
-- Never store secrets, keys, passwords or tokens, or other people's private details.
+- Never store secrets, keys, passwords or tokens.
 - If a note is refused, report the code and rule to the user. Do not retry with different wording. A note listed as `existing` was already stored.
-- Check `may_supersede` for earlier notes a short update may replace. If the update replaces one, resend the same draft with its id in `supersedes` while the update is current.
-- KITE checks for duplicates and lists `similar` notes you can read, including those covered by session approval. Check whether the new note supersedes them before acting.
+- `may_supersede` lists up to three earlier notes with similar words, often unrelated. If the new note makes one untrue, resend the draft with that id in `supersedes`. Ignore the rest.
+- `similar` lists near-duplicates you can read, including those covered by session approval.
 
 ## Keeping the memory tidy
 

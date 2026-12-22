@@ -358,10 +358,11 @@ def test_hint_drafts_match_the_same_text_in_writable_notes(
     memory, held, _ = _memory(
         tmp_path / "canary", demo, demo, "canary", lambda: clock.now, monkeypatch
     )
-    for note, draft, hint in zip(held, DRAFTS, ("similar", "may_supersede")):
+    for note, draft in zip(held, DRAFTS):
         target = remember_id(memory, note.text)
         (stored,) = memory.remember([NoteInput(draft)])["stored"]
-        assert stored[hint] == [target]
+        assert stored.get("similar") == ([target] if draft == SIMILAR else None)
+        assert [match["id"] for match in stored["may_supersede"]] == [target]
 
 
 def test_cards_match_only_visible_fields(memory):

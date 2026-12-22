@@ -203,10 +203,13 @@ def test_review_excludes_attached_notes_and_full_overview_prefers_stored_notes(
 ):
     attach(owner, book)
     reader = open_as()
+    remember_id(reader, "Prefer short replies.", kind="preference")
     for number in range(8):
         remember_id(reader, f"Family {number}", topics=["family"])
     assert reader.recall("family", limit=1)["held_matches"] == 1
-    assert all(row["by"] == "codex" for row in reader.overview()["notes"])
+    rows = reader.overview()["notes"]
+    assert [row["by"] for row in rows] == ["codex"] * 9 + ["team-call"]
+    assert rows[-1]["kind"] == "preference"
     assert all(row["by"] == "codex" for row in reader.review()["notes"])
 
 

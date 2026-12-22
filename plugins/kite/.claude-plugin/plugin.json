@@ -1,6 +1,6 @@
 {
   "name": "kite",
-  "version": "2.0.1",
+  "version": "2.0.2",
   "description": "See which notes KITE returned or held, review access requests and continue conversations in Codex.",
   "author": { "name": "Memoket Inc.", "url": "https://github.com/memoket" },
   "homepage": "https://github.com/memoket/memoket-kite/tree/main/plugins/kite",

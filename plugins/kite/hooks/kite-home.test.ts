@@ -10,7 +10,7 @@ import { isAbsolutePath } from './paths'
 test('KITE_HOME set to ~ is the home folder, as the CLI reads it: kite.json supplies a drive-rooted command', async () => {
   const kite = 'C:/Garden/bin/kite.exe'
   const fake = fakeDollar({
-    [`${HOME}/kite.json`]: { text: JSON.stringify({ kite, version: '2.0.1' }), mtimeMs: NOW },
+    [`${HOME}/kite.json`]: { text: JSON.stringify({ kite, version: '2.0.2' }), mtimeMs: NOW },
     [kite]: { text: '', mtimeMs: NOW },
   })
   const host = fake.$ as EngineInterface

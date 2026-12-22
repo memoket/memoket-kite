@@ -19,12 +19,14 @@ NOTE_KINDS = tuple(KITE_KINDS)
 NOTE_SPEAKERS = ("self", "other")
 FORGET_REASONS = ("wrong", "outdated", "private", "unspecified")
 MAX_NOTES = 20
+MAX_SENSITIVE = 8
 MAX_IDS = 100
 MAX_REASON = 300
 MAX_QUERY = 2_000
 QUERY_SECONDS = 10.0
 MAX_LIMIT = 50
-DEFAULT_LIMIT = 8
+DEFAULT_LIMIT = 20
+NEWEST = 8
 NO_PROJECT = (
     "this memory is not bound to a project, so it keeps only preference notes with scope "
     "everywhere; start the agent inside a project folder to keep project notes"
@@ -75,3 +77,4 @@ class NoteInput:
     replaces: Sequence[str] = ()
     supersedes: Sequence[str] = ()
     valid_until: str | None = None
+    sensitive: Sequence[str] = ()

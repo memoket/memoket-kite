@@ -44,7 +44,7 @@ function world(on: On, options: { policy?: object; memoryResult?: string; previe
   if (options.hasTranscript !== false) held.set(LIVE, { text: '{"type":"user","message":{"content":"Check my appointments"}}\n', mtimeMs: NOW })
   if (options.policy) held.set(HOME + '/.local/share/kite/policy.json', { text: JSON.stringify(options.policy), mtimeMs: NOW })
   if (options.hasKite !== false) {
-    held.set(KITE_JSON, { text: JSON.stringify({ kite: KITE, version: '2.0.1' }), mtimeMs: NOW })
+    held.set(KITE_JSON, { text: JSON.stringify({ kite: KITE, version: '2.0.2' }), mtimeMs: NOW })
     held.set(KITE, { text: '#!/bin/sh\n', mtimeMs: NOW })
   }
   const runs: Run[] = []
