@@ -159,9 +159,11 @@ def validate_links(notes: Sequence[Note]) -> None:
             successor = index.get(current.superseded_by)
             if (
                 successor is None
-                or (current.scope == "project" and not current.project)
-                or successor.project != current.project
                 or successor.scope != current.scope
+                or (
+                    current.scope == "project"
+                    and (not current.project or successor.project != current.project)
+                )
             ):
                 raise DamagedMemory("the memory holds an invalid successor in note history")
             current = successor

@@ -1,6 +1,6 @@
 {
   "name": "kite",
-  "version": "2.0.1",
+  "version": "2.0.2",
   "description": "See shared note titles and held counts by class.",
   "author": { "name": "Memoket Inc.", "url": "https://github.com/memoket" },
   "homepage": "https://github.com/memoket/memoket-kite",

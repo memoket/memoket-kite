@@ -1,5 +1,21 @@
 # Changelog
 
+## 2.0.2
+
+### Agent memory
+
+- `remember` accepts [`sensitive`](docs/agent-memory.md#writing-notes) classes, such as `health`, for details a note only implies, and KITE adds them to those it detects. At the terminal, use `kite remember --sensitive health`. An agent can add classes to its own note by sending it again.
+- `recall` and `query` return up to 20 notes by default, up from 8. `overview` adds up to 20 current preferences after the eight newest notes.
+- `supersedes` can retire an `everywhere` preference saved from another project. A draft with an unavailable id now appears in `refused`.
+- `may_supersede` lists up to three earlier notes with similar words and now includes their text.
+- A merged note too large for one reply comes back with the newest sources that fit.
+- Agents are asked to check memory before their first change or recommendation and to save what later sessions need before they finish.
+
+### Upgrading
+
+- The next read or write upgrades the database to schema 4, which KITE 2.0.1 and earlier cannot open. Run `kite setup` again to update the agents' skill, then restart the agents.
+- Archives with `sensitive` classes or history links between projects use memory format 2, which KITE 2.0.1 and earlier cannot import. Other archives keep format 1.
+
 ## 2.0.1
 
 ### Agent memory

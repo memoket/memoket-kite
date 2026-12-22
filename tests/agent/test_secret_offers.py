@@ -278,6 +278,7 @@ async def test_a_secret_in_a_new_source_is_not_lost_to_deduplication(open_as, ba
     _, first = await _offer(memory, [PUBLIC])
     _, data = await _offer(memory, [PUBLIC | {"source": KEY}])
     assert "existing" not in data["stored"][0]
+    assert "may_supersede" not in data["stored"][0]
     note_id = data["stored"][0]["id"]
     assert note_id != first["stored"][0]["id"]
     (entry,) = secret_names.load(home)
@@ -432,7 +433,8 @@ async def test_failed_writes_keep_names_consistent_with_stored_placeholders(
             assert entry.name in rows[entry.note]["text"]
             assert all(row["refused"] == 0 for row in records)
             if failure == "after":
-                assert records[-1]["notes"][0]["id"] == entry.note
+                (stored,) = [n for n in records[-1]["notes"] if n["action"] == "store"]
+                assert stored["id"] == entry.note
 
 
 @pytest.mark.parametrize("mode", ["auto", "legacy"])

@@ -7,6 +7,7 @@ import json
 import pytest
 
 from memoket_kite.agent import PERSON, NoteError, NoteInput
+from memoket_kite.agent.operations.recall import PAYLOAD_LIMIT, as_json
 from memoket_kite.agent.storage import receipt_log
 from memoket_kite.agent.storage.maintenance.health import check_memory
 
@@ -98,20 +99,51 @@ def test_history_omits_hidden_links_and_rejects_hidden_start(memory_as, other, w
         reader.history("bad id")
 
 
-def test_supersede_rejects_other_projects_and_held_notes(memory_as, other):
+def test_unavailable_predecessors_give_identical_refusals(memory_as):
+    writer, reader = memory_as(), memory_as("cursor")
+    key = remember_id(writer, "My dentist moved.")
+    draft = NoteInput("New location.", supersedes=[key])
+    held = reader.remember([draft])
+    assert not held["stored"] and held["not_found"] == [key]
+    (row,) = held["refused"]
+    assert (row["index"], row["field"], row["code"]) == (0, "supersedes", "not_found")
+    assert "Resend" in row["notice"]
+    receipt = read_receipts(reader)[-1]
+    assert receipt["refused"] == 1 and receipt["rules"] == {"kite.write.supersedes": 1}
+    remember_id(writer, "My dentist moved again.", supersedes=[key])
+    assert reader.remember([draft]) == held
+    assert writer.forget([key])["forgot"] == [key]
+    assert reader.remember([draft]) == held
+
+
+def test_supersede_rejects_other_projects(memory_as, other):
     here = memory_as()
     there = memory_as("cursor", project=other)
     own = remember_id(here, "Keep this one.")
-    held = remember_id(memory_as("cursor"), "My dentist is moving.")
     outside = remember_id(there, "Select another checkout.")
-    everywhere = dict(kind="preference", scope="everywhere")
-    preference = remember_id(there, "Prefer short summaries.", **everywhere)
-    for target, fields in ((held, {}), (outside, {}), (preference, everywhere)):
-        attempt = here.remember([NoteInput("Overwrite it.", supersedes=[target], **fields)])
-        assert attempt["stored"] == [] and attempt["not_found"] == [target]
     result = here.remember([NoteInput("Replace two.", supersedes=[own, outside])])
     assert result["not_found"] == [outside] and result["stored"] == []
     assert note_ids(here.history(own)) == [own]
+
+
+def test_supersede_everywhere_preserves_each_project(
+    memory_as, demo, other, monkeypatch, exported_xml
+):
+    from memoket_kite.agent.hosts import project
+
+    there = memory_as("cursor", project=other)
+    everywhere = dict(kind="preference", scope="everywhere")
+    old = remember_id(there, "Reply in English.", **everywhere)
+    monkeypatch.setattr(project, "disk_spelling", lambda path: demo.root)
+    here = memory_as(project=project.Project(demo.root.with_name("Demo")))
+    wrong_scope = here.remember([NoteInput("Reply in French.", supersedes=[old])])
+    assert wrong_scope["stored"] == [] and wrong_scope["not_found"] == [old]
+    new = remember_id(here, "Reply in French.", supersedes=[old], **everywhere)
+    assert note_ids(here.history(old)) == note_ids(there.history(new)) == [old, new]
+    assert [row["id"] for row in here.projects()] == [demo.id, other.id]
+    assert b'format="2"' in exported_xml().read_bytes()
+    assert there.forget([old], chain=True)["forgot"] == [old, new]
+    assert here.projects() == []
 
 
 @pytest.mark.parametrize("from_head", [False, True])
@@ -339,9 +371,34 @@ def test_history_orders_a_matching_note_after_its_predecessor(memory_as):
     assert stale["not_found"] == [old] and not stale["stored"]
 
 
-def test_long_history_prioritizes_requested_note_and_limits_links(memory_as):
-    from memoket_kite.agent.operations.recall import PAYLOAD_LIMIT, as_json
+def test_oversized_merged_note_keeps_text_and_newest_sources(memory_as, kite):
+    text = "Lighthouse " + "灯" * 1900
+    key = remember_id(memory_as("first"), text, source="船" * 1900)
+    assert remember_id(memory_as("atlas"), text, source="brief") == key
+    assert remember_id(memory_as("cursor"), text, source="海" * 1900) == key
+    newest = "港" * 1900
+    assert remember_id(memory_as("zed"), text, source=newest) == key
+    reader = memory_as()
 
+    def check(result):
+        (row,) = result["notes"]
+        assert row["text"] == text and row["truncated"] is True
+        assert [item["source"] for item in row["sources"]] == ["brief", newest]
+        assert len(as_json(result).encode()) <= PAYLOAD_LIMIT
+        assert "omitted" not in result and note_ids(read_receipts(reader)[-1]) == [key]
+
+    check(reader.recall("lighthouse"))
+    check(reader.query({}))
+    check(reader.history(key))
+    check(reader.overview())
+    code, out, _ = kite("history", key)
+    assert code == 0 and "atlas" in out and "brief" in out
+    assert "zed" in out and newest in out and "sources omitted" in out
+    assert remember_id(memory_as("zed"), text, sensitive=["health"]) == key
+    check(reader.answer_access(reader.access_request([key]), "once"))
+
+
+def test_long_history_prioritizes_requested_note_and_limits_links(memory_as):
     memory = memory_as()
     ids = []
     for number in range(6):
@@ -367,6 +424,17 @@ def test_unbound_agents_cannot_change_others_preferences(memory_as):
     assert remember_id(second, text, **fields) != original
     rejected = second.remember([NoteInput("Use other units.", supersedes=[original], **fields)])
     assert rejected["stored"] == [] and rejected["not_found"] == [original]
+
+
+def test_unbound_writer_cannot_supersede_a_bound_preference(memory_as):
+    fields = {"kind": "preference", "scope": "everywhere"}
+    old = remember_id(memory_as(), "Use metric units.", **fields)
+    draft = NoteInput("Use other units.", supersedes=[old], **fields)
+    writer = memory_as(project=None)
+    rejected = writer.remember([draft])
+    assert rejected["stored"] == [] and rejected["not_found"] == [old]
+    (row,) = writer.remember([NoteInput(draft.text, **fields)])["stored"]
+    assert "may_supersede" not in row
 
 
 def test_withdrawal_preserves_screening_of_each_spelling(memory_as, observer, memory_file):

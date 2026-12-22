@@ -179,7 +179,7 @@ notes, `primary_id` and each contributor's `sensitive` list, without read screen
   [what a note implies](agent-memory.md#writing-notes). Use
   `supersedes=[note_id]` to keep an earlier decision in history.
   The `replaces` field requests permanent removal.
-- `overview()`, `recall(query, *, all_projects=False, limit=8)`,
+- `overview()`, `recall(query, *, all_projects=False, limit=20)`,
   `query(plan)`, `history(note_id, *, all_projects=False)`, `remember(notes)` and
   `forget(ids, *, reason="unspecified", chain=False)` return the dictionaries in the
   [tool guide](agent-memory.md#memory-tools). A note that exceeds its limits receives an

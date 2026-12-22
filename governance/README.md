@@ -39,7 +39,7 @@ Strict to loose. A note's tier is the strictest tier among its classes. A note w
 | `ask` | read | A `summary` marked `"held": "ask"` unless a session approval or saved grant covers the read. |
 | `withhold` | read | Nothing in visible rows or match counts. Attachment status includes withheld notes in its raw total. |
 | `store` | write | the id of the stored note. An agent's note whose text equals a live note the same agent wrote in the same project, scope and speaker is not stored again, whatever that note's read action; the existing id comes back with `"existing": true`. |
-| `refuse` | write | `{index, field, code, rule}` without the text. `field` identifies the deciding field, `replaces` or `supersedes` for an unavailable target, or `note` for a rule about the whole note. `code` is `secret`, `never`, `forgotten`, `policy`, `read_only` for an attached id in `replaces` or `supersedes`, or `invalid` (`kite.write.invalid` for type or length errors). Secret refusals include a notice about `kite secret add NAME`, format or length limits, or keychain availability. |
+| `refuse` | write | `{index, field, code, rule}` without the text. `field` identifies the deciding field, `replaces` or `supersedes` for an unavailable target, or `note` for a rule about the whole note. `code` is `secret`, `never`, `forgotten`, `policy`, `not_found` for an unavailable id in `supersedes`, `read_only` for an attached id in `replaces` or `supersedes`, or `invalid` (`kite.write.invalid` for type or length errors). Secret refusals include a notice about `kite secret add NAME`, format or length limits, or keychain availability. |
 
 Only visible fields affect search, ranking, limits and match counts. Classes shown on the card remain searchable after approval. `overview` counts held notes by class. Its attachment status shows raw totals including withheld notes.
 
@@ -149,7 +149,7 @@ KITE screens the resulting note and returns a stored placeholder on success, wit
 
 The server binds one project at launch. By default, recall searches that project and `everywhere` notes. Set `all_projects` only when the person asks for something from another project. This sets the policy condition and receipt field `crossing` to true. The same read rules apply to all projects. A shared project note includes its project name, and a held note still omits its text. Without a bound project, only `everywhere` notes are in reach. `forget` and `replaces` reach only the bound project and `everywhere` notes.
 
-Session approval counts for similarity checks, and for duplicate checks on drafts that leave `sensitive`, `supersedes` and `replaces` empty. To forget or replace a note, the agent must have written it or be able to read it in full without session approval. Another writer's held note requires a saved grant. A replacement cannot target an id retried in the same batch. KITE lists unavailable ids in `not_found` and refuses the whole draft under `kite.write.replaces`, leaving its targets intact.
+Session approval counts for similarity checks, and for duplicate checks on drafts that leave `sensitive`, `supersedes` and `replaces` empty. To forget, replace or supersede a note, the agent must have written it or be able to read it in full without session approval. Another writer's held note requires a saved grant. A replacement cannot target an id retried in the same batch. KITE lists unavailable ids in `not_found` and refuses the whole draft, under `kite.write.replaces` with code `policy` or `kite.write.supersedes` with code `not_found`.
 
 ### Conditions
 

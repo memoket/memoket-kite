@@ -73,9 +73,12 @@ def read_legacy(path: Path) -> bytes:
 
 
 def _portable_format(root: ET.Element) -> int:
-    """Use the oldest format that preserves every declaration."""
-    for note in xml_notes(root):
-        if any(item.sensitive for item in note.contributors):
+    """Use the oldest format that preserves every declaration and history link."""
+    notes = tuple(xml_notes(root))
+    projects = {note.id: note.project for note in notes}
+    for note in notes:
+        crossing = note.superseded_by and projects.get(note.superseded_by) != note.project
+        if crossing or any(item.sensitive for item in note.contributors):
             return PORTABLE_FORMAT
     return FORMAT
 
@@ -310,7 +313,7 @@ def check_writes(snapshot: Snapshot, salt: bytes | None, current: tuple[str | No
             repeated = salt and repeated_field(text, item.source, snapshot.tombstones, salt)
             decision = contribution_decision(note, item, policy, forgotten=bool(repeated))
             if decision.action != "store":
-                raise StorageError(f"The local write rule {decision.rule} refused a note.")
+                raise StorageError(f"The local write rule {decision.rule} refused note {note.id}.")
     return digest
 
 

@@ -193,6 +193,17 @@ def test_history_ignores_uncommitted_changes(open_as):
         assert open_as("zed").history(key)["notes"][0]["text"] == _START
 
 
+def test_storage_rejects_project_links_across_projects(open_as, other):
+    memory = open_as()
+    remember_id(memory, _START)
+    remember_id(open_as(project=other), _NEXT)
+    with memory._file.edit() as edit:
+        old, new = edit.snapshot.notes
+        edit.supersede(old, new.id, by=new.by, at=new.at)
+        with pytest.raises(StorageError, match="invalid successor"):
+            edit.commit()
+
+
 def test_revisions_survive_export_and_can_be_erased(open_as, home, memory_file, tmp_path, observer):
     memory = open_as()
     key = remember_id(memory, _START, source=_QUOTE)

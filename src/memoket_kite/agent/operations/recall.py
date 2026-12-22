@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import math
-import re
 from collections import Counter
 from collections.abc import Callable, Sequence
 from datetime import datetime, timedelta
@@ -13,11 +12,10 @@ from typing import Any
 
 from memoket_kite.agent.access.reader import Reader
 from memoket_kite.agent.hosts.project import Project
-from memoket_kite.agent.notes import NO_DEADLINE, Deadline
+from memoket_kite.agent.notes import NEWEST, NO_DEADLINE, Deadline
 from memoket_kite.agent.storage.dates import utc_stamp
 from memoket_kite.agent.storage.erasure.fingerprint import (
     Fingerprint,
-    _units,
     fingerprint,
     same_text,
 )
@@ -36,10 +34,7 @@ TOTALS_LIMIT = 20
 REVIEW_SHOWN = 5
 TODO_DAYS = 30
 SIMILAR_LIMIT = 3
-_UPDATE_STEMS = frozenset(
-    tokenize("now moved changed instead switched renamed replaced longer anymore")
-)
-_UPDATE_PHRASES = re.compile("改[成为到]?|现在|不再|换成")
+OVERVIEW_POOL = 500
 
 # Only the newest notes sharing a run are compared, which bounds the work when a phrase is common.
 RUN_CANDIDATES = 64
@@ -72,9 +67,9 @@ def budget(
     shown = []
     payload[key] = shown
     payload["omitted"] = len(rows) if total is None else total
-    room = PAYLOAD_LIMIT - _size(payload)
+    capacity = room = PAYLOAD_LIMIT - _size(payload)
     for row in rows:
-        cost = _size(row) + bool(shown)
+        cost = _row_size(row, capacity, room, bool(shown))
         if cost <= room:
             shown.append(row)
             room -= cost
@@ -208,67 +203,11 @@ def similar(
     return found
 
 
-def _anchors(text: str) -> set[str]:
-    return set(tokenize(text)).union(re.findall(r"\d{2,}", text))
-
-
-def _update_anchors(text: str) -> set[str]:
-    # Remove Chinese cues before tokenization so bigrams cannot straddle a cue.
-    plain = _UPDATE_PHRASES.sub(" ", text)
-    anchors = _anchors(plain)
-    if plain == text and anchors.isdisjoint(_UPDATE_STEMS):
-        return set()
-    words = characters = 0
-    for _, cjk in _units(text):
-        if cjk:
-            characters += 1
-        else:
-            words += 1
-        if words > 12 or characters > 40:
-            return set()
-    return anchors - _UPDATE_STEMS
-
-
-def update_hints(
-    draft: Draft,
-    readable: Sequence[tuple[Note, str]],
-    retired: set[str],
-    project: str,
-) -> list[tuple[str, str]]:
-    """Suggest writable predecessors only when a short update shares a rare anchor."""
-    anchors = _update_anchors(draft.text)
-    if not anchors:
-        return []
-    pool_size = 0
-    frequency: Counter[str] = Counter()
-    matches = []
-    for note, rule in readable:
-        if (
-            note.project != project
-            or note.scope != draft.scope
-            or note.origin != "agent"
-            or note.id in retired
-            or rule == "kite.read.once"
-        ):
-            continue
-        pool_size += 1
-        shared = anchors & _anchors(note.text)
-        if shared:
-            frequency.update(shared)
-            matches.append((note.id, rule, shared))
-
-    weights = {key: math.log1p(pool_size / count) for key, count in frequency.items()}
-    scored = [
-        (math.fsum(weights[key] for key in shared), note_id, rule)
-        for note_id, rule, shared in reversed(matches)
-        if any(frequency[key] <= 3 for key in shared)
-    ]
-    scored.sort(key=lambda entry: entry[0], reverse=True)
-    return [(note_id, rule) for _, note_id, rule in scored[:SIMILAR_LIMIT]]
-
-
 def _likes(
-    cached: Callable[[Note], Fingerprint], notes: Sequence[Note], deadline: Deadline
+    cached: Callable[[Note], Fingerprint],
+    notes: Sequence[Note],
+    deadline: Deadline,
+    limit: int | None,
 ) -> dict[str, str]:
     """Match each older note to its newest near-duplicate in the same project and scope."""
     pools: dict[tuple[str, str | None], list[Note]] = {}
@@ -276,6 +215,8 @@ def _likes(
         pools.setdefault((note.scope, note.project), []).append(note)
     likes: dict[str, str] = {}
     for pool in pools.values():
+        if limit is not None:
+            pool = pool[-limit:]
         prints = []
         for note in pool:
             deadline.tick()
@@ -309,13 +250,18 @@ def due(
     cached: Callable[[Note], Fingerprint],
     used: dict[str, str],
     since: str | None,
+    *,
+    pool_limit: int | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, str]]:
     """Only compare fully shared notes so similarity links cannot reveal held text."""
     todo_before = utc_stamp(now - timedelta(days=TODO_DAYS))
     shown = [entry for entry in decided if entry[1].action != "withhold"]
     shared = {note.id: decision.rule for note, decision, _ in shown if decision.action == "share"}
     likes = _likes(
-        cached, [note for note, decision, _ in shown if decision.action == "share"], reader.deadline
+        cached,
+        [note for note, decision, _ in shown if decision.action == "share"],
+        reader.deadline,
+        pool_limit,
     )
     before = unused_before(now, since)
     due = []
@@ -333,6 +279,27 @@ def due(
     order = {"similar": 0, "old-todo": 1, "unused": 2}
     due.sort(key=lambda row: (order[row["why"]], row["at"]))
     return due, {row["like"]: shared[row["like"]] for row in due if "like" in row}
+
+
+def _row_size(row: dict[str, Any], capacity: int, room: int, comma: bool) -> int:
+    cost = _size(row)
+    if cost > capacity and "sources" in row:
+        _trim_sources(row, room - comma)
+        cost = _size(row)
+    return cost + comma
+
+
+def _trim_sources(row: dict[str, Any], room: int) -> None:
+    """Keep the newest contributions that fit, without repeating the primary source."""
+    sources = row["sources"]
+    row.pop("source", None)
+    row.update(sources=[], truncated=True)
+    room -= _size(row)
+    for source in reversed(sources):
+        cost = _size(source) + bool(row["sources"])
+        if cost <= room:
+            row["sources"].insert(0, source)
+            room -= cost
 
 
 def answer(
@@ -357,7 +324,7 @@ def answer(
     if due_count:
         payload["review"] = {"count": due_count, "notes": []}
     payload["guidance"] = GUIDANCE
-    room = PAYLOAD_LIMIT - _size(payload)
+    capacity = room = PAYLOAD_LIMIT - _size(payload)
     disclosed: set[str] = set()
     held_classes: set[str] = set()
     held_count = held_size = 0
@@ -366,9 +333,16 @@ def answer(
     if anchor:
         pivot = next(i for i, row in enumerate(rows) if row["id"] == anchor)
         ordered = [rows[i] for i in sorted(range(len(rows)), key=lambda i: abs(i - pivot))]
-    for target, source in ((notes, ordered), (payload.get("review", {}).get("notes"), due)):
+    groups = [(notes, ordered)]
+    if due:
+        groups = [
+            (notes, ordered[:NEWEST]),
+            (payload["review"]["notes"], due),
+            (notes, ordered[NEWEST:]),
+        ]
+    for target, source in groups:
         for row in source:
-            cost = _size(row) + (1 if target else 0)
+            cost = _row_size(row, capacity, room, bool(target))
             held = row.get("held") == "ask" and row["id"] not in disclosed
             if held:
                 classes = held_classes.union(row["classes"])
@@ -393,7 +367,7 @@ def answer(
                 if "superseded_by" in row and row["superseded_by"] not in shown_ids:
                     for key in ("superseded_by", "superseded_at", "superseded_by_agent"):
                         del row[key]
-        for row in target or ():
+        for row in target:
             if row["id"] not in disclosed:
                 disclosed.add(row["id"])
                 receipt.disclosed(row["id"], row["action"], row["rule"])

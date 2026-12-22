@@ -14,7 +14,7 @@ import pytest
 
 from memoket_kite import StorageError
 from memoket_kite.agent import PERSON, NoteError, NoteInput
-from memoket_kite.agent.operations.recall import REVIEW_SHOWN
+from memoket_kite.agent.operations.recall import PAYLOAD_LIMIT, REVIEW_SHOWN, as_json
 from memoket_kite.agent.storage import receipt_log
 from memoket_kite.agent.storage.maintenance.health import check_memory
 from memoket_kite.agent.storage.notes.codebook import FORMAT
@@ -75,6 +75,48 @@ def test_a_note_replacing_its_near_repeat_does_not_list_it(memory_as):
     older = _one(memory.remember([NoteInput(text + ".")]))["id"]
     newer = _one(memory.remember([NoteInput(text + " now.", replaces=[older])]))
     assert "similar" not in newer
+
+
+def test_overview_appends_twenty_preferences_after_eight_newest_notes(open_as):
+    writer = open_as("cursor")
+    everywhere = {"kind": "preference", "scope": "everywhere"}
+    held = remember_id(writer, "Prefer late starts.", sensitive=["health"], **everywhere)
+    shared = remember_id(writer, "Prefer short replies.", **everywhere)
+    writer.remember([NoteInput(f"Style {i}", kind="preference") for i in range(20)])
+    writer.remember([NoteInput(f"Style guide {i}") for i in range(7)])
+    recent = remember_id(writer, "Prefer examples.", **everywhere)
+    reader = open_as()
+    rows = reader.overview()["notes"]
+    assert len(rows) == 28 and rows[0]["id"] == recent
+    assert [row["id"] for row in rows[8:10]] == [shared, held]
+    assert rows[9]["held"] == "ask" and "text" not in rows[9]
+    assert [row["text"] for row in rows[10:]] == [f"Style {i}" for i in range(19, 1, -1)]
+    assert len(reader.recall("style")["notes"]) == 20
+
+
+def test_overview_keeps_current_preferences_that_apply_here(open_as, other):
+    here, there = open_as(), open_as(project=other)
+    old = remember_id(here, "Use tabs.", kind="preference")
+    current = remember_id(here, "Use spaces.", kind="preference", supersedes=[old])
+    remember_id(here, "Use two spaces.", kind="preference", valid_until="2020-01-01")
+    remember_id(there, "Prefer short reviews.", kind="preference")
+    everywhere = remember_id(there, "Prefer early reviews.", kind="preference", scope="everywhere")
+    here.remember([NoteInput(f"Build {i}") for i in range(8)])
+    assert note_ids(here.overview())[8:] == [everywhere, current]
+
+
+def test_only_overview_limits_similarities_per_pool(memory_as, monkeypatch):
+    monkeypatch.setattr("memoket_kite.agent.operations.recall.OVERVIEW_POOL", 2)
+    memory = memory_as()
+    text = "Keep the beacon gateway on the west side of the staging cluster"
+    older = remember_id(memory, text)
+    remember_id(memory, text + " today.")
+    remember_id(memory, "Publish release notes.")
+    fields = {"kind": "preference", "scope": "everywhere"}
+    pref = remember_id(memory, text, **fields)
+    remember_id(memory, text + " tomorrow.", **fields)
+    assert note_ids(memory.overview()["review"]) == [pref]
+    assert note_ids(memory.review()) == [older, pref]
 
 
 def test_overview_lists_old_todos_for_review_and_counts_them(memory_as, clock):
@@ -176,8 +218,16 @@ def test_overview_shows_at_most_five_review_rows_but_counts_all(memory_as, clock
     for number in range(REVIEW_SHOWN + 2):
         memory.remember([NoteInput(f"Follow up on ticket {number} with ops.", kind="todo")])
     clock.advance(40)
-    review = memory.overview()["review"]
+    memory.remember(
+        [NoteInput(f"Style {i}", kind="preference", source="灯" * 300) for i in range(20)]
+    )
+    recent = memory.remember([NoteInput(f"Build {i}") for i in range(8)])["stored"]
+    result = memory.overview()
+    review = result["review"]
     assert review["count"] == REVIEW_SHOWN + 2 and len(review["notes"]) == REVIEW_SHOWN
+    assert note_ids(result)[:8] == [row["id"] for row in reversed(recent)]
+    assert 8 < len(result["notes"]) == 28 - result["omitted"]
+    assert len(as_json(result).encode()) <= PAYLOAD_LIMIT
 
 
 def test_overview_rows_do_not_count_as_use(memory_as, clock):

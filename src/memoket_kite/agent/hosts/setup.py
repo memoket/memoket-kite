@@ -64,6 +64,7 @@ SHIPPED_SKILLS = frozenset(
         "17473f98f9ea6da85efaad58108b42ab56a9dbd95db7fce887109bb490ca47a1",
         "9ef5bea7b95d42d548722029b80bbd2910ee8dd99b28796f2cb44add1550f14d",
         "617620a2c8b24bb444c18b906d50d474ddeef284ca81e5d0d32e7615d2f9c384",
+        "543551170abfaee6d3dda270e4043957991a56b647e2bb3caf05913982bd080f",
     }
 )
 
