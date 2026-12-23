@@ -136,6 +136,12 @@ def test_runtime_loads_once_concurrently_and_revalidates_replaced_files(monkeypa
     model_file.write_bytes(good)
     loads = []
 
+    def rewrite(data):
+        # Quick rewrites at the same size can share a modification time on Windows.
+        before = model_file.stat()
+        model_file.write_bytes(data)
+        os.utime(model_file, ns=(before.st_atime_ns, before.st_mtime_ns + 10**9))
+
     def load(data):
         loads.append(data)
         return SimpleNamespace(classify=lambda text, deadline: frozenset({"money"}))
@@ -145,9 +151,9 @@ def test_runtime_loads_once_concurrently_and_revalidates_replaced_files(monkeypa
         results = list(pool.map(lambda _: runtime.classify(tmp_path, "example"), range(20)))
     assert all(result.labels == {"money"} for result in results)
     assert len(loads) == 1
-    model_file.write_bytes(b"edited")
+    rewrite(b"edited")
     assert runtime.classify(tmp_path, "example").status == "invalid_model"
-    model_file.write_bytes(good)
+    rewrite(good)
     assert runtime.classify(tmp_path, "example").labels == {"money"}
     assert len(loads) == 2
 
