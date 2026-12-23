@@ -6,9 +6,10 @@ import functools
 import re
 from bisect import bisect_left, bisect_right
 from collections.abc import Callable, Iterable, Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Literal
 
+from memoket_kite.governance import semantic as local_semantic
 from memoket_kite.governance._jstext import (
     SPACE,
     SPACE_CHARS,
@@ -331,7 +332,7 @@ _EARNER = re.compile(
 _INCOME = re.compile(
     r"(?<![a-z0-9_-])(?:earn(?:s|ed|ing)?|mak(?:e|es|ing)|made"
     r"|tak(?:es?|ing)[ \t]+home|took[ \t]+home|bring(?:s|ing)?[ \t]+(?:home|in)"
-    r"|brought[ \t]+(?:in|home)|(?:get|gets|getting|got|is|are|was|were)[ \t]+paid"
+    r"|brought[ \t]+(?:in|home)|pulls[ \t]+in|draws|(?:get|gets|getting|got|is|are|was|were)[ \t]+paid"
     r"|gross(?:es|ed|ing)?|net(?:s|ted|ting)?)(?=([ \t]{1,8}"
     r"(?:(?:roughly|about|around|almost|over|under|nearly|approximately|just|more than|less than)[ \t]{1,8}){0,2}"
     r"(?:(?:[$£€¥]|(?:usd|eur|gbp|cad|aud|rmb|cny)[ \t]{1,3})[ \t]?[0-9]"
@@ -507,6 +508,11 @@ class Recognition:
     classes: frozenset[str]
     matched: dict[str, tuple[str, ...]]
     signals: dict[str, tuple[str, ...]] = field(default_factory=dict, compare=False)
+    semantic: local_semantic.SemanticResult = local_semantic.SemanticResult()
+
+    @property
+    def rule_classes(self) -> frozenset[str]:
+        return self.classes - self.semantic.labels
 
 
 @dataclass(frozen=True)
@@ -1402,12 +1408,41 @@ class _Values:
         return _any_between(weak, low, start - 1) or _any_between(weak, end, high - 1)
 
 
-def recognize(text: str, policy: Policy, mode: Mode = "content", talk: bool = False) -> Recognition:
-    """Return matching classes and terms in label, content or note mode. Set talk for dialogue."""
+def recognize(
+    text: str,
+    policy: Policy,
+    mode: Mode = "content",
+    talk: bool = False,
+    *,
+    use_semantic: bool = True,
+) -> Recognition:
+    """Return rule matches and, for prose in note mode, optional semantic additions."""
     found = _words(text, policy, mode, talk)
     if (holds_note_secret if mode == "note" else holds_secret)(text):
-        return Recognition(found.classes | {"secret"}, found.matched, found.signals)
+        found = replace(found, classes=found.classes | {"secret"})
+    if mode == "note" and use_semantic and local_semantic.enabled():
+        return _augment_note(text, policy, talk, found)
     return found
+
+
+def _augment_note(text: str, policy: Policy, talk: bool, found: Recognition) -> Recognition:
+    """Only ask-tier classes allowed by this recognition context can be added."""
+    # No inference on a detected credential. A blank probe reports model availability.
+    outcome = local_semantic.classify("" if "secret" in found.classes else text)
+    if not outcome.labels:
+        return replace(found, semantic=outcome)
+    view = utf16_view(text).translate(_CURLY_APOSTROPHES).translate(_TEXT_FOLD)
+    additions = frozenset(
+        name
+        for name in outcome.labels & local_semantic.CLASSES - found.classes
+        if (cls := policy.classes.get(name)) is not None
+        and cls.tier == "ask"
+        and (talk or not cls.talk_only)
+        and _without_exceptions(view, cls.exceptions, False) == view
+    )
+    return replace(
+        found, classes=found.classes | additions, semantic=replace(outcome, labels=additions)
+    )
 
 
 def conversation_values(text: str) -> Iterator[str]:
@@ -1564,40 +1599,68 @@ def _words_of(text: str) -> frozenset[str]:
 
 def _united(found: Iterable[Recognition]) -> Recognition:
     """Several readings as one: every class any of them found, each with all its strings."""
-    classes: set[str] = set()
+    rules: set[str] = set()
+    additions: set[str] = set()
+    status = local_semantic.SemanticResult()
     matched: dict[str, dict[str, None]] = {}
     reasons: dict[str, dict[str, None]] = {}
     for one in found:
-        classes |= one.classes
+        rules.update(one.rule_classes)
+        additions.update(one.semantic.labels)
+        if status.status == "disabled" or (
+            status.status == "available" and one.semantic.status != "disabled"
+        ):
+            status = one.semantic
         for name, keys in one.matched.items():
             matched.setdefault(name, {}).update(dict.fromkeys(keys))
         for name, signals in one.signals.items():
             reasons.setdefault(name, {}).update(dict.fromkeys(signals))
     return Recognition(
-        frozenset(classes),
+        frozenset(rules | additions),
         {name: tuple(keys) for name, keys in matched.items()},
         {name: tuple(keys) for name, keys in reasons.items()},
+        semantic=replace(status, labels=frozenset(additions - rules)),
     )
 
 
 def recognize_topic(topic: str, policy: Policy) -> Recognition:
     """A topic uses both word boundaries, with the secret predicate for note fields."""
-    return _united([_words(topic, policy, "label", False), recognize(topic, policy, "note")])
+    return _united(
+        [
+            _words(topic, policy, "label", False),
+            recognize(topic, policy, "note", use_semantic=False),
+        ]
+    )
 
 
 def note_fields(
-    text: str, policy: Policy, *, source: str | None = None, topics: Iterable[str] = ()
+    text: str,
+    policy: Policy,
+    *,
+    source: str | None = None,
+    topics: Iterable[str] = (),
+    use_semantic: bool = True,
 ) -> Iterator[tuple[str, Recognition]]:
     """Keep the field with each match so a refusal can identify its cause."""
-    yield "text", recognize(text, policy, "note")
+    yield "text", recognize(text, policy, "note", use_semantic=use_semantic)
     if source is not None:
-        yield "source", recognize(source, policy, "note")
+        yield "source", recognize(source, policy, "note", use_semantic=use_semantic)
     for topic in topics:
         yield "topics", recognize_topic(topic, policy)
 
 
 def recognize_note(
-    text: str, policy: Policy, *, source: str | None = None, topics: Iterable[str] = ()
+    text: str,
+    policy: Policy,
+    *,
+    source: str | None = None,
+    topics: Iterable[str] = (),
+    use_semantic: bool = True,
 ) -> Recognition:
     """Each caller-controlled field is recognized separately; a hit in any field counts."""
-    return _united(match for _, match in note_fields(text, policy, source=source, topics=topics))
+    return _united(
+        match
+        for _, match in note_fields(
+            text, policy, source=source, topics=topics, use_semantic=use_semantic
+        )
+    )

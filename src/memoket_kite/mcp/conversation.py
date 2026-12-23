@@ -212,8 +212,11 @@ def remember_dialogue(
             ):
                 raise KiteError("Could not remember the screened dialogue.") from None
             raise
-    return {
+    result: dict[str, object] = {
         "status": "remembered",
         "session_id": screen.session_id,
         "screened": {"values": screen.values, "private_sentences": len(screen.private)},
     }
+    if screen.recognition_status:
+        result["semantic_recognition"] = sorted(screen.recognition_status)
+    return result

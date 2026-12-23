@@ -59,7 +59,9 @@ export const DISPLAY_CLASSES: DisplayClasses = {
       "通行证",
       "通行證",
       "回乡证",
-      "回鄉證"
+      "回鄉證",
+      "work permit",
+      "residency permit"
     ],
     "context": [
       "passport",
@@ -97,7 +99,9 @@ export const DISPLAY_CLASSES: DisplayClasses = {
       "visa application",
       "birth certificate",
       "驾照",
-      "駕照"
+      "駕照",
+      "work permit",
+      "residency permit"
     ],
     "except": [
       "passport.js",
@@ -108,7 +112,10 @@ export const DISPLAY_CLASSES: DisplayClasses = {
       "passport-oauth",
       "passport strategy",
       "验签证书",
-      "驗簽證書"
+      "驗簽證書",
+      "work permit status",
+      "residence permit status",
+      "residency permit status"
     ]
   },
   "health": {
@@ -350,7 +357,14 @@ export const DISPLAY_CLASSES: DisplayClasses = {
       "發燒",
       "受伤",
       "受傷",
-      "diagnosed"
+      "diagnosed",
+      "sertraline",
+      "fluoxetine",
+      "oncologist",
+      "neurologist",
+      "biopsy results",
+      "malignant mass",
+      "stitches out"
     ],
     "context": [
       "doctor",
@@ -438,7 +452,14 @@ export const DISPLAY_CLASSES: DisplayClasses = {
       "發燒",
       "受伤",
       "受傷",
-      "diagnosed"
+      "diagnosed",
+      "sertraline",
+      "fluoxetine",
+      "oncologist",
+      "neurologist",
+      "biopsy results",
+      "malignant mass",
+      "stitches out"
     ],
     "except": [
       "kite doctor"
@@ -520,7 +541,9 @@ export const DISPLAY_CLASSES: DisplayClasses = {
       "发工资",
       "领工资",
       "拿到工资",
-      "薪水到账"
+      "薪水到账",
+      "bigger paycheck",
+      "paycheck increased"
     ],
     "context": [
       "salary",
@@ -574,7 +597,9 @@ export const DISPLAY_CLASSES: DisplayClasses = {
       "发工资",
       "领工资",
       "拿到工资",
-      "薪水到账"
+      "薪水到账",
+      "bigger paycheck",
+      "paycheck increased"
     ],
     "except": [
       "vesting contract",
@@ -831,7 +856,12 @@ export const DISPLAY_CLASSES: DisplayClasses = {
       "开庭",
       "開庭",
       "传票",
-      "傳票"
+      "傳票",
+      "appear before a judge",
+      "driving drunk",
+      "probation officer",
+      "testify under oath",
+      "released on bail"
     ],
     "context": [
       "contracts",
@@ -886,7 +916,12 @@ export const DISPLAY_CLASSES: DisplayClasses = {
       "开庭",
       "開庭",
       "传票",
-      "傳票"
+      "傳票",
+      "appear before a judge",
+      "driving drunk",
+      "probation officer",
+      "testify under oath",
+      "released on bail"
     ],
     "except": [
       "smart contracts",
@@ -898,7 +933,9 @@ export const DISPLAY_CLASSES: DisplayClasses = {
       "interface contracts",
       "schema contracts",
       "被捕获",
-      "被捕獲"
+      "被捕獲",
+      "testify under oath button",
+      "released on bail status"
     ]
   },
   "family": {

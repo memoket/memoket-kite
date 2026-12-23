@@ -588,7 +588,8 @@ export const DEFAULT_POLICY: Policy = {
       "my patch",
       "my commit",
       "his branch",
-      "her branch"
+      "her branch",
+      "users see their"
     ]
   },
 }

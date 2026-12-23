@@ -147,7 +147,7 @@ class Reader:
         interactive: bool,
         clock: Callable[[], datetime],
         load_grants: Callable[[datetime], Sequence[grants.Grant]],
-        recognized: dict[Note, ReadGroups],
+        recognized: dict[Note, ReadGroups] | None,
         policy: Policy,
         receipt: Receipt,
         once: SessionScopes | None = None,
@@ -266,10 +266,11 @@ class Reader:
             self.deadline.tick()
             if self.receipt.op == "request_access" and not self._current(note):
                 continue
-            groups = recognized.get(note)
+            groups = recognized.get(note) if recognized is not None else None
             if groups is None:
                 groups = _read_classes(note, policy, self.deadline, self._partial)
-                recognized[note] = groups
+                if recognized is not None:
+                    recognized[note] = groups
             place = place_of(note.scope, note.project, self.project_id)
             inputs = (groups, place, note.speaker, note.origin)
             decision = decisions.get(inputs)

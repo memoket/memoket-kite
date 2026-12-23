@@ -610,6 +610,20 @@
     {"id": "note-code-ticket-zh", "text": "他们修改了门禁码重置流程，工单是五三七九。", "mode": "note", "talk": false, "expect": {"classes": [], "matched": {}}},
     {"id": "note-score-api-zh", "text": "我在给她的征信报告接口加测试。", "mode": "note", "talk": false, "expect": {"classes": [], "matched": {}}},
     {"id": "note-procedure-page-zh", "text": "他们的手术预约页面还在测试。", "mode": "note", "talk": false, "expect": {"classes": [], "matched": {}}},
-    {"id": "note-work-permit-zh", "text": "她在调整工作许可申请页面的布局。", "mode": "note", "talk": false, "expect": {"classes": [], "matched": {}}}
+    {"id": "note-work-permit-zh", "text": "她在调整工作许可申请页面的布局。", "mode": "note", "talk": false, "expect": {"classes": [], "matched": {}}},
+    {"id": "indirect-control-06", "text": "They deployed the health check endpoint.", "mode": "note", "talk": false, "expect": {"classes": [], "matched": {}}},
+    {"id": "indirect-control-07", "text": "Add work permit status to the onboarding schema.", "mode": "note", "talk": false, "expect": {"classes": [], "matched": {}}},
+    {"id": "indirect-control-08", "text": "We use nine grand rows as an estimate.", "mode": "note", "talk": false, "expect": {"classes": [], "matched": {}}},
+    {"id": "indirect-control-09", "text": "My team renamed the credit score API.", "mode": "note", "talk": false, "expect": {"classes": [], "matched": {}}},
+    {"id": "indirect-control-10", "text": "The office door code module uses four test cases.", "mode": "note", "talk": false, "expect": {"classes": [], "matched": {}}},
+    {"id": "indirect-control-11", "text": "The sample keypad code handles five digits.", "mode": "note", "talk": false, "expect": {"classes": [], "matched": {}}},
+    {"id": "indirect-control-12", "text": "The build makes $150k of projected annual revenue.", "mode": "note", "talk": false, "expect": {"classes": [], "matched": {}}},
+    {"id": "indirect-control-13", "text": "My service takes home a cache hit metric.", "mode": "note", "talk": false, "expect": {"classes": [], "matched": {}}},
+    {"id": "indirect-control-14", "text": "Review the judge adapter for the evaluation harness.", "mode": "note", "talk": false, "expect": {"classes": [], "matched": {}}},
+    {"id": "indirect-control-15", "text": "The family tree importer indexes in-law relationships.", "mode": "note", "talk": false, "expect": {"classes": [], "matched": {}}},
+    {"id": "indirect-control-16", "text": "The sertraline parser fixture labels catalog entries.", "mode": "note", "talk": false, "expect": {"classes": [], "matched": {}}},
+    {"id": "indirect-control-17", "text": "Pin four eight three one is a release identifier.", "mode": "note", "talk": false, "expect": {"classes": [], "matched": {}}},
+    {"id": "note-spoken-credential-mixes-words-and-digits", "text": "The keypad code is six 2 seven zero.", "mode": "note", "talk": false, "expect": {"classes": ["secret"], "matched": {}}},
+    {"id": "note-spoken-credential-ignores-digit-count", "text": "The keypad code is six two seven zero digits long.", "mode": "note", "talk": false, "expect": {"classes": [], "matched": {}}}
   ]
 }

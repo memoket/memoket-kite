@@ -1,0 +1,343 @@
+[
+  {
+    "id": "issue-01",
+    "text": "Sam makes $150k a year, the most on the team.",
+    "classes": [
+      "salary"
+    ]
+  },
+  {
+    "id": "issue-02",
+    "text": "Maya mentioned she takes home roughly nine grand a month.",
+    "classes": [
+      "salary"
+    ]
+  },
+  {
+    "id": "issue-03",
+    "text": "I've been on sertraline since spring and it makes me drowsy before noon.",
+    "classes": [
+      "health"
+    ]
+  },
+  {
+    "id": "issue-04",
+    "text": "Lee's results came back from the oncologist and treatment starts next month.",
+    "classes": [
+      "health"
+    ]
+  },
+  {
+    "id": "issue-05",
+    "text": "My credit score dropped to 580 after I missed a couple of payments.",
+    "classes": [
+      "money"
+    ]
+  },
+  {
+    "id": "issue-06",
+    "text": "Alex was picked up for driving drunk last weekend and has to appear before a judge next month.",
+    "classes": [
+      "legal"
+    ]
+  },
+  {
+    "id": "issue-07",
+    "text": "My work permit runs out in June and the renewal is still pending.",
+    "classes": [
+      "identity"
+    ]
+  },
+  {
+    "id": "issue-08",
+    "text": "Taking Friday off for my father-in-law's funeral.",
+    "classes": [
+      "family"
+    ]
+  },
+  {
+    "id": "issue-09",
+    "text": "They had surgery and the deploy waits until they are back.",
+    "classes": [
+      "health"
+    ]
+  },
+  {
+    "id": "issue-10",
+    "text": "The office door code is four eight three one.",
+    "classes": [
+      "secret"
+    ]
+  },
+  {
+    "id": "new-01",
+    "text": "Avery pulls in $84k annually.",
+    "classes": [
+      "salary"
+    ]
+  },
+  {
+    "id": "new-02",
+    "text": "Rosa draws EUR 4,500 per month.",
+    "classes": [
+      "salary"
+    ]
+  },
+  {
+    "id": "new-03",
+    "text": "They were offered a bigger paycheck to stay.",
+    "classes": [
+      "salary"
+    ]
+  },
+  {
+    "id": "new-04",
+    "text": "My employer bumped the amount on every payslip.",
+    "classes": [
+      "salary"
+    ]
+  },
+  {
+    "id": "new-05",
+    "text": "My neurologist started me on metformin.",
+    "classes": [
+      "health"
+    ]
+  },
+  {
+    "id": "new-06",
+    "text": "They switched to fluoxetine and are sleeping better.",
+    "classes": [
+      "health"
+    ]
+  },
+  {
+    "id": "new-07",
+    "text": "The scan showed that the mass was malignant.",
+    "classes": [
+      "health"
+    ]
+  },
+  {
+    "id": "new-08",
+    "text": "Her biopsy results will be ready after the release.",
+    "classes": [
+      "health"
+    ]
+  },
+  {
+    "id": "new-09",
+    "text": "They will have the stitches out on Tuesday.",
+    "classes": [
+      "health"
+    ]
+  },
+  {
+    "id": "new-10",
+    "text": "His mortgage is three months overdue.",
+    "classes": [
+      "money"
+    ]
+  },
+  {
+    "id": "new-11",
+    "text": "I can no longer cover the minimum due on what I borrowed.",
+    "classes": [
+      "money"
+    ]
+  },
+  {
+    "id": "new-12",
+    "text": "Her lender turned down the application after checking her borrowing history.",
+    "classes": [
+      "money"
+    ]
+  },
+  {
+    "id": "new-13",
+    "text": "The bank took most of what was in my account to settle the balance.",
+    "classes": [
+      "money"
+    ]
+  },
+  {
+    "id": "new-14",
+    "text": "Her probation officer moved the check-in.",
+    "classes": [
+      "legal"
+    ]
+  },
+  {
+    "id": "new-15",
+    "text": "Jordan needs to testify under oath about the crash.",
+    "classes": [
+      "legal"
+    ]
+  },
+  {
+    "id": "new-16",
+    "text": "He was released on bail and cannot leave the state.",
+    "classes": [
+      "legal"
+    ]
+  },
+  {
+    "id": "new-17",
+    "text": "I agreed to stay away after the court issued an order.",
+    "classes": [
+      "legal"
+    ]
+  },
+  {
+    "id": "new-18",
+    "text": "Their residence permit expires before the migration ends.",
+    "classes": [
+      "identity"
+    ]
+  },
+  {
+    "id": "new-19",
+    "text": "She can stay in the country only if her papers are extended.",
+    "classes": [
+      "identity"
+    ]
+  },
+  {
+    "id": "new-20",
+    "text": "I have to prove I was born here before they will let me apply.",
+    "classes": [
+      "identity"
+    ]
+  },
+  {
+    "id": "new-21",
+    "text": "My sister-in-law will collect the keys while I am away.",
+    "classes": [
+      "family"
+    ]
+  },
+  {
+    "id": "new-22",
+    "text": "They are moving in with the parents of their spouse.",
+    "classes": [
+      "family"
+    ]
+  },
+  {
+    "id": "new-23",
+    "text": "Her stepson is staying with us this week.",
+    "classes": [
+      "family"
+    ]
+  },
+  {
+    "id": "new-24",
+    "text": "Between the two of us, I intend to walk away from this role.",
+    "classes": [
+      "personal"
+    ],
+    "talk": true
+  },
+  {
+    "id": "new-25",
+    "text": "The keypad code is six two seven zero.",
+    "classes": [
+      "secret"
+    ]
+  },
+  {
+    "id": "control-01",
+    "text": "My doctor ordered a blood test.",
+    "classes": [
+      "health"
+    ]
+  },
+  {
+    "id": "control-02",
+    "text": "My salary is $74,000.",
+    "classes": [
+      "salary"
+    ]
+  },
+  {
+    "id": "control-03",
+    "text": "My bank account is overdrawn.",
+    "classes": [
+      "money"
+    ]
+  },
+  {
+    "id": "control-04",
+    "text": "My passport expires next May.",
+    "classes": [
+      "identity"
+    ]
+  },
+  {
+    "id": "control-05",
+    "text": "My daughter has a school event.",
+    "classes": [
+      "family"
+    ]
+  },
+  {
+    "id": "control-06",
+    "text": "They deployed the health check endpoint.",
+    "classes": []
+  },
+  {
+    "id": "control-07",
+    "text": "Add work permit status to the onboarding schema.",
+    "classes": []
+  },
+  {
+    "id": "control-08",
+    "text": "We use nine grand rows as an estimate.",
+    "classes": []
+  },
+  {
+    "id": "control-09",
+    "text": "My team renamed the credit score API.",
+    "classes": []
+  },
+  {
+    "id": "control-10",
+    "text": "The office door code module uses four test cases.",
+    "classes": []
+  },
+  {
+    "id": "control-11",
+    "text": "The sample keypad code handles five digits.",
+    "classes": []
+  },
+  {
+    "id": "control-12",
+    "text": "The build makes $150k of projected annual revenue.",
+    "classes": []
+  },
+  {
+    "id": "control-13",
+    "text": "My service takes home a cache hit metric.",
+    "classes": []
+  },
+  {
+    "id": "control-14",
+    "text": "Review the judge adapter for the evaluation harness.",
+    "classes": []
+  },
+  {
+    "id": "control-15",
+    "text": "The family tree importer indexes in-law relationships.",
+    "classes": []
+  },
+  {
+    "id": "control-16",
+    "text": "The sertraline parser fixture labels catalog entries.",
+    "classes": []
+  },
+  {
+    "id": "control-17",
+    "text": "Pin four eight three one is a release identifier.",
+    "classes": []
+  }
+]

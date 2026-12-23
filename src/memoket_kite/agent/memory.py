@@ -60,6 +60,7 @@ from memoket_kite.errors import ConfigurationError, KiteError, StorageError
 from memoket_kite.governance import Decision, Policy
 from memoket_kite.governance._jstext import utf16_length
 from memoket_kite.governance.policy import PolicySource, kite_home
+from memoket_kite.governance.semantic import enabled as semantic_enabled
 from memoket_kite.memory import Memory
 from memoket_kite.providers.llm import ensure_configured
 
@@ -886,7 +887,7 @@ class AgentMemory:
             clock=self._clock,
             load_grants=lambda at: grants.list_grants(self._file, at),
             recognized=self._cache.use_policy(policy),
-            partial=self._cache.partial,
+            partial=None if semantic_enabled() else self._cache.partial,
             policy=policy,
             receipt=receipt,
             once=once,

@@ -13,7 +13,7 @@ from memoket_kite.agent.storage.notes.records import Note as StoredNote
 from memoket_kite.core.algebra import FactRecord, Store
 from memoket_kite.core.vocab import Vocab
 from memoket_kite.governance import Policy
-from memoket_kite.governance._jstext import utf16_length
+from memoket_kite.governance._jstext import from_utf16_view, utf16_length
 from memoket_kite.governance.recognize import NOTE_FIELD_LIMIT, recognize
 
 
@@ -50,7 +50,9 @@ def fact_classes(
 ) -> Iterator[frozenset[str]]:
     for values, is_label in ((text, False), (labels, True)):
         for window in chain.from_iterable(map(windows, values)):
-            yield recognize(window, policy, "note", talk=True).classes
+            yield recognize(
+                from_utf16_view(window), policy, "note", talk=True, use_semantic=not is_label
+            ).classes
             if is_label:
                 yield recognize(window, policy, "label", talk=True).classes
 

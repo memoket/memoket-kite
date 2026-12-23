@@ -75,6 +75,9 @@ def _parser() -> argparse.ArgumentParser:
     explain = actions.add_parser("explain", help="show which classes and rules apply to a note")
     explain.add_argument("text", help="the text, or - to read it from standard input")
     explain.add_argument("--agent", default="agent", help="agent name to use when evaluating rules")
+    explain.add_argument(
+        "--talk", action="store_true", help="use dialogue and attached-memory classes"
+    )
     add_home(explain, help=None)
     explain.set_defaults(run=_policy_explain)
     test = actions.add_parser("test", help="test the policy engine against the shipped profile")
@@ -170,7 +173,7 @@ def _policy_explain(args: argparse.Namespace) -> int:
     if errors:
         print("kite: policy.json has errors; explaining with the default profile", file=sys.stderr)
     text = input_text(args.text)
-    found = recognize(text, policy, mode="note")
+    found = recognize(text, policy, mode="note", talk=args.talk)
     reasons = dict(found.matched)
     if "secret" in found.classes:
         reasons["secret"] = tuple(sorted({kind for _, _, kind in note_secret_spans(text)}))
@@ -197,6 +200,11 @@ def _policy_explain(args: argparse.Namespace) -> int:
         for note, writer in (("own note", agent), ("another agent's note", other)):
             decision = policy.decide_read(_facts(found.classes, place, writer), request)
             print(f"read {note} {label}: {decision.action} ({decision.rule})")
+    print(f"rule labels: {', '.join(sorted(found.rule_classes)) or 'none'}")
+    print(f"semantic labels added: {', '.join(sorted(found.semantic.labels)) or 'none'}")
+    print(f"semantic classifier: {found.semantic.status}")
+    if found.semantic.version:
+        print(f"semantic model: {found.semantic.version}")
     return 0
 
 

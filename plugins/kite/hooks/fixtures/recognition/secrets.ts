@@ -73,7 +73,7 @@ const LABEL_TOTP = /(?<![A-Za-z0-9])(?:(?:2fa|mfa|totp|otp|authenticator)[ \t_-]
 // Counts and version numbers can follow the same labels as numeric codes.
 const DIGITS_END = String.raw`(?![0-9A-Za-z_])(?![.,][0-9])(?!-[A-Za-z])(?![ \t]{0,2}(?:(?:digits?|chars?|characters?|bits?|bytes?|times|attempts?|tries|retries|mins?|minutes?|secs?|seconds?|ms|hours?|hrs?|days?|weeks?|months?|years?|lines?|rows?|files?|tests?|users?|items?|requests?|records?|entries|steps?)(?![A-Za-z])|%|位|次|秒|分钟|分鐘|小时|小時|天|个|個|字|行|条|條|件|人))`
 const SPOKEN_LEAD = /(?:(?:will[ \t]{1,3}be|now|still|remains|changed[ \t]{1,3}to)[ \t]{1,4}|(?:改|换|換|设|設)(?:成了?|为|為)|现在是|現在是)/iy
-const SPOKEN_DIGIT = /[ \t,、-]{0,4}([A-Za-z]{1,5}(?![A-Za-z0-9_])|[\u3007\u3400-\u9fff])/y
+const SPOKEN_DIGIT = /[ \t,、-]{0,4}([A-Za-z]{1,5}(?![A-Za-z0-9_])|[0-9](?![A-Za-z0-9_])|[\u3007\u3400-\u9fff])/y
 const SPOKEN_END = new RegExp(DIGITS_END, 'iy')
 const CREDENTIAL_DIGITS = new RegExp('(?:G-)?(?:[0-9]{3}[ -][0-9]{3}|[0-9]{2}(?:-[0-9]{2}){2,3}|[0-9]{2} [0-9]{2}|[0-9]{4,12})' + DIGITS_END, 'iy')
 const CARD_CODE_DIGITS = new RegExp('[0-9]{3,12}' + DIGITS_END, 'iy')
@@ -139,21 +139,25 @@ function spokenDigitsAt(view: string, at: number, explicit: boolean, minimum: nu
     explicit = true
   }
   let digits = ''
+  let spelled = false
   let match: RegExpExecArray | null
   while ((match = matchAt(SPOKEN_DIGIT, view, at)) !== null) {
-    const digit = CREDENTIAL_DIGIT_WORDS[match[1]!.toLowerCase()]
-    if (digit === undefined) break
+    const token = match[1]!
+    let digit = CREDENTIAL_DIGIT_WORDS[token.toLowerCase()]
+    if (digit !== undefined) spelled = true
+    else if (explicit && /^[0-9]$/.test(token)) digit = token
+    else break
     if (digits.length === 12) return false
     digits += digit
     at += match[0].length
   }
-  return digits.length >= minimum && /[1-9]/.test(digits) && matchAt(SPOKEN_END, view, at) !== null &&
+  return spelled && digits.length >= minimum && /[1-9]/.test(digits) && matchAt(SPOKEN_END, view, at) !== null &&
     (explicit || !YEAR.test(digits))
 }
 
-function digitsAt(view: string, at: number, explicit: boolean, pattern: RegExp): boolean {
+function digitsAt(view: string, at: number, explicit: boolean, pattern: RegExp, spoken = true): boolean {
   const found = matchAt(pattern, view, at)
-  if (found === null) return spokenDigitsAt(view, at, explicit, pattern === CARD_CODE_DIGITS ? 3 : 4)
+  if (found === null) return spoken && spokenDigitsAt(view, at, explicit, pattern === CARD_CODE_DIGITS ? 3 : 4)
   if (!/[1-9]/.test(found[0])) return false
   return explicit || !YEAR.test(found[0])
 }
@@ -221,10 +225,16 @@ function valueAfter(kind: LabelKind, view: string, label: string, end: number, t
   if (kind === 'password') return passwordAfter(view, label, end)
   const [at, explicit] = afterLabel(view, end)
   switch (kind) {
-    case 'digits':
+    case 'digits': {
       // `Pin #2024` can refer to an issue.
-      if ((label === 'pin' || label === 'Pin') && view.slice(end, at).replace(/^[ \t]+|[ \t]+$/g, '') === '#') return false
-      return digitsAt(view, at, explicit, CREDENTIAL_DIGITS)
+      let spoken = true
+      if (label === 'pin' || label === 'Pin') {
+        if (view.slice(end, at).replace(/^[ \t]+|[ \t]+$/g, '') === '#') return false
+        const prefix = view.slice(Math.max(0, end - label.length - 24), end - label.length)
+        spoken = explicit && !/\brelease[ \t]+$/i.test(prefix)
+      }
+      return digitsAt(view, at, explicit, CREDENTIAL_DIGITS, spoken)
+    }
     case 'said digits':
       return explicit && digitsAt(view, at, true, CREDENTIAL_DIGITS)
     case 'card code':

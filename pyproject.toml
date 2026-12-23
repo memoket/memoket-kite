@@ -35,6 +35,7 @@ Issues = "https://github.com/memoket/memoket-kite/issues"
 [project.optional-dependencies]
 benchmark = ["tiktoken>=0.7"]
 mcp = ["mcp>=2.3,<3"]
+semantic = ["numpy>=2.2.6,<3", "safetensors>=0.6.2,<1", "tokenizers>=0.21.4,<1"]
 dev = [
     "build>=1.2",
     "pytest>=8",
