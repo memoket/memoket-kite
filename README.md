@@ -2,6 +2,8 @@
 
 <a href="https://memoket.ai/"><img src="https://raw.githubusercontent.com/memoket/memoket-kite/main/assets/kite-banner-stack.png" width="100%" alt="KITE: The memory engine that governs itself"></a>
 
+[日本語で試す（ターミナルで実行、API キー不要）](https://github.com/memoket/memoket-kite/blob/main/docs/quickstart-ja.md)
+
 **Share project decisions across AI agents. Choose who can read sensitive notes.**
 
 KITE turns conversations into **[interoperable context](https://interoperable-context.org/letter)** for agents on your machine. By default, an agent can read its own notes in the same project. Another agent sees a card for recognized health or salary details unless you approve access. For a merged note, KITE checks every contributor.

@@ -1,0 +1,66 @@
+# KITE を日本語で試す
+
+「桜町の説明会、火曜から金曜に変更になったよ」
+
+この一言をメモに残したあと、次の担当者には金曜の予定を伝えたい。一方で、古い案内状に火曜と書いてある理由も後から確認したい。架空の説明会を例に、KITE で**今の決定**と**変更の履歴**をどう読み分けるか試します。
+
+## ターミナルで試す
+
+macOS のターミナルで、次のブロックをまとめて実行します。検証環境は Python 3.14.5 と [KITE 2.0.1](https://github.com/memoket/memoket-kite/releases/tag/v2.0.1) です。パッケージのインストールにはネット接続が必要です。この例ではモデルの API キーやエージェントの設定は不要です。
+
+仮想環境、練習用のプロジェクト、メモの保存先を一時フォルダにまとめます。終了時に削除するので、手元のメモは使いません。
+
+```sh
+(
+  set -eu
+  demo=$(mktemp -d)
+  trap 'rm -rf -- "$demo"' EXIT
+  unset KITE_MEMORY
+  export KITE_HOME="$demo/data"
+  mkdir "$demo/project"
+  cd "$demo/project"
+  python3 -m venv "$demo/venv"
+  "$demo/venv/bin/python" -m pip install -q "memoket-kite==2.0.1"
+  kite="$demo/venv/bin/kite"
+
+  saved=$("$kite" remember "桜町の説明会は火曜日に開く。" \
+    --kind decision --source file:plan.md)
+  old_id=$(printf '%s\n' "$saved" | awk '$1 == "stored" {print $2}')
+  test -n "$old_id"
+  "$kite" remember "桜町の説明会は金曜日に変更した。" \
+    --kind decision --source file:review.md --supersedes "$old_id"
+
+  echo '【今の決定】'
+  "$kite" recall 説明会
+  echo '【変更の履歴】'
+  "$kite" history "$old_id"
+  echo '【火曜日で検索】'
+  "$kite" recall 火曜日
+)
+```
+
+## どこを確認するか
+
+| 操作 | 実行時に返った本文 |
+| --- | --- |
+| 今の決定を検索 | 桜町の説明会は金曜日に変更した。 |
+| 古い ID から履歴を確認 | 桜町の説明会は火曜日に開く。 → 桜町の説明会は金曜日に変更した。 |
+| 「火曜日」で検索 | 桜町の説明会は金曜日に変更した。 |
+
+最初のメモを保存すると ID が返ります。金曜のメモに `--supersedes` でその ID を指定すると、火曜のメモは履歴に残ります。火曜に準備会、金曜に説明会があるなら、両方とも有効な予定なので別々に保存します。
+
+`file:plan.md` と `file:review.md` は自分で付けた出典のラベルです。ファイルを読み込んだり、実際のカレンダーを変更したりする処理はありません。
+
+## 「火曜日」で金曜日が出るのはなぜ？
+
+2.0.1 の[検索処理](https://github.com/memoket/memoket-kite/blob/v2.0.1/src/memoket_kite/core/algebra.py#L31-L46)は、連続する漢字を二文字ずつ切り出します。「火曜日」は「火曜」「曜日」、「金曜日」は「金曜」「曜日」。共通する「曜日」が検索に使われます。
+
+そこで、検索結果が何件あったかに加えて、**どの ID が返ったか**を確認します。最後の検索で返るのは金曜のメモと同じ ID です。火曜の古い ID は履歴の中で確認できます。
+
+## エージェント同士で共有するには
+
+ここまで試したのは、自分でメモを保存して読む操作です。Claude Code と Codex で同じプロジェクトのメモを共有する場合は、[エージェントの接続手順](https://github.com/memoket/memoket-kite/blob/v2.0.1/docs/agent-memory.md#quick-start)を参照してください。接続には継続して使える環境に MCP 対応版を入れ、まず `kite setup claude codex --print` で変更予定を確認します。
+
+接続後は、片方で架空の決定を保存し、もう片方で本文と出典を確認してみてください。読み手によっては本文が伏せられる場合もあります。会話からの情報抽出や、取り出したメモを使ってエージェントが回答する際には、設定したモデルの提供先に内容が送られることがあります。
+
+[GitHub で KITE を開く](https://github.com/memoket/memoket-kite)
