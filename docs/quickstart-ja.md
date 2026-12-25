@@ -6,20 +6,28 @@
 
 ## ターミナルで試す
 
-macOS のターミナルで、次のブロックをまとめて実行します。検証環境は Python 3.14.5 と [KITE 2.0.1](https://github.com/memoket/memoket-kite/releases/tag/v2.0.1) です。パッケージのインストールにはネット接続が必要です。この例ではモデルの API キーやエージェントの設定は不要です。
+macOS のターミナルで `python3 --version` を確認してください。[KITE 2.0.1](https://github.com/memoket/memoket-kite/releases/tag/v2.0.1) には Python 3.10 以上が必要です。たとえば `python3.14` を使うなら、下の `py=python3` を `py=python3.14` に変更してください。
+
+次のブロックをまとめて実行します。macOS の zsh と Bash で、Python 3.10.20 と 3.14.5 を使って確認しました。インストールにはネット接続が必要です。モデルの API キーやエージェントの設定は不要です。
 
 仮想環境、練習用のプロジェクト、メモの保存先を一時フォルダにまとめます。終了時に削除するので、手元のメモは使いません。
 
 ```sh
 (
   set -eu
+  py=python3
+  "$py" -c '
+import sys
+if sys.version_info < (3, 10):
+    sys.exit(f"Python 3.10 以上が必要です。現在は {sys.version.split()[0]} です。")
+'
   demo=$(mktemp -d)
   trap 'rm -rf -- "$demo"' EXIT
   unset KITE_MEMORY
   export KITE_HOME="$demo/data"
   mkdir "$demo/project"
   cd "$demo/project"
-  python3 -m venv "$demo/venv"
+  "$py" -m venv "$demo/venv"
   "$demo/venv/bin/python" -m pip install -q "memoket-kite==2.0.1"
   kite="$demo/venv/bin/kite"
 
