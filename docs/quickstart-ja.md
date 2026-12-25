@@ -10,11 +10,11 @@ macOS のターミナルで `python3 --version` を確認してください。[K
 
 次のブロックをまとめて実行します。macOS の zsh と Bash で、Python 3.10.20 と 3.14.5 を使って確認しました。インストールにはネット接続が必要です。モデルの API キーやエージェントの設定は不要です。
 
-仮想環境、練習用のプロジェクト、メモの保存先を一時フォルダにまとめます。終了時に削除するので、手元のメモは使いません。
+仮想環境、練習用のプロジェクト、メモの保存先を一時フォルダにまとめます。終了時に削除するので、手元のメモは使いません。pip のインストール先を指定する設定が見つかった場合は、別のフォルダに書き込まないようにインストール前に止まります。
 
 ```sh
 (
-  set -eu
+  set -euo pipefail
   py=python3
   "$py" -c '
 import sys
@@ -28,6 +28,11 @@ if sys.version_info < (3, 10):
   mkdir "$demo/project"
   cd "$demo/project"
   "$py" -m venv "$demo/venv"
+  keys=$("$demo/venv/bin/python" -m pip config list | cut -d= -f1)
+  if printf '%s\n' "$keys" | grep -E '^(global|install|:env:)\.(target|prefix|root|user|python)$'; then
+    echo 'pip の上記の設定を確認してください。KITE はまだインストールしていません。' >&2
+    exit 1
+  fi
   "$demo/venv/bin/python" -m pip install -q "memoket-kite==2.0.1"
   kite="$demo/venv/bin/kite"
 
@@ -46,6 +51,8 @@ if sys.version_info < (3, 10):
   "$kite" recall 火曜日
 )
 ```
+
+「pip の上記の設定を確認してください」と表示されたら、表示された項目が設定されていない環境で試してください。たとえば `:env:.target` は環境変数 `PIP_TARGET` を指します。会社の端末では、管理者の指定を確認してください。
 
 ## どこを確認するか
 
