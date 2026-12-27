@@ -8,6 +8,8 @@
 
 macOS のターミナルで `python3 --version` を確認してください。[KITE 2.0.1](https://github.com/memoket/memoket-kite/releases/tag/v2.0.1) には Python 3.10 以上が必要です。たとえば `python3.14` を使うなら、下の `py=python3` を `py=python3.14` に変更してください。
 
+プロジェクトごとに pyenv で Python を切り替えている方は、バージョンを確認したフォルダでそのまま実行してください。別のフォルダに移ると、同じ `python3` でも違うバージョンが起動することがあります。
+
 UTF-8 のターミナルで次のブロックをまとめて実行します。日本語が文字化けしないよう、丸括弧の中だけ Python の入出力を UTF-8 に指定しています。macOS の zsh と Bash で、Python 3.10.20 と 3.14.5 を使って確認しました。インストールにはネット接続が必要です。モデルの API キーやエージェントの設定は不要です。
 
 仮想環境、練習用のプロジェクト、メモの保存先を一時フォルダにまとめます。終了時に削除するので、手元のメモは使いません。pip のインストール先を指定する設定が見つかった場合は、別のフォルダに書き込まないようにインストール前に止まります。
@@ -27,8 +29,8 @@ if sys.version_info < (3, 10):
   unset KITE_MEMORY
   export KITE_HOME="$demo/data"
   mkdir "$demo/project"
+  "$py" -I -m venv "$demo/venv"
   cd "$demo/project"
-  "$py" -m venv "$demo/venv"
   keys=$("$demo/venv/bin/python" -m pip config list | cut -d= -f1)
   if printf '%s\n' "$keys" | grep -E '^(global|install|:env:)\.(target|prefix|root|user|python)$'; then
     echo 'pip の上記の設定を確認してください。KITE はまだインストールしていません。' >&2
