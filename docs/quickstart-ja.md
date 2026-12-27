@@ -8,7 +8,7 @@
 
 macOS のターミナルで `python3 --version` を確認してください。[KITE 2.0.1](https://github.com/memoket/memoket-kite/releases/tag/v2.0.1) には Python 3.10 以上が必要です。たとえば `python3.14` を使うなら、下の `py=python3` を `py=python3.14` に変更してください。
 
-次のブロックをまとめて実行します。macOS の zsh と Bash で、Python 3.10.20 と 3.14.5 を使って確認しました。インストールにはネット接続が必要です。モデルの API キーやエージェントの設定は不要です。
+UTF-8 のターミナルで次のブロックをまとめて実行します。日本語が文字化けしないよう、丸括弧の中だけ Python の入出力を UTF-8 に指定しています。macOS の zsh と Bash で、Python 3.10.20 と 3.14.5 を使って確認しました。インストールにはネット接続が必要です。モデルの API キーやエージェントの設定は不要です。
 
 仮想環境、練習用のプロジェクト、メモの保存先を一時フォルダにまとめます。終了時に削除するので、手元のメモは使いません。pip のインストール先を指定する設定が見つかった場合は、別のフォルダに書き込まないようにインストール前に止まります。
 
@@ -16,6 +16,7 @@ macOS のターミナルで `python3 --version` を確認してください。[K
 (
   set -euo pipefail
   py=python3
+  export PYTHONIOENCODING=utf-8
   "$py" -c '
 import sys
 if sys.version_info < (3, 10):
