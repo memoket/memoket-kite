@@ -17,6 +17,8 @@ How agents use the shared memory is described in [Shared agent memory](../docs/a
 
 The memory server and CLI enforce the write and read rules. Claude Code displays shared notes and held cards. For eligible local calls, Codex can show up to three shared titles and counts of held notes by class.
 
+Memory governance means three things: what can go into memory, what each agent can read from it, and a record of both. It isn't AI safety, and KITE doesn't ask you about every read. Every connected agent follows the same policy, and what a note says matters more than which agent is asking.
+
 The rules guard against accidental disclosure through KITE. Any process running as you can read the SQLite database and attached memory files directly. Copies in transcripts, model context and backups remain accessible there.
 
 ## Tiers
