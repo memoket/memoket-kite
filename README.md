@@ -14,7 +14,7 @@
 </div>
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/memoket/memoket-kite/readme-refresh/assets/kite-hero.gif" width="100%" alt="Four sheets of paper labeled Chats, Meetings, Calls and Notes fold into one that reads One memory. It unfolds to show Codex, Claude, Gemini CLI and Cursor around the words For all your agents.">
+  <img src="https://raw.githubusercontent.com/memoket/memoket-kite/readme-refresh/assets/kite-hero.gif" width="100%" alt="Four sheets of paper labeled Chats, Meetings, Calls and Notes fold into one that reads One memory. It unfolds to show Codex, Claude, Grok and Muse around the words For all your agents.">
 </p>
 
 <a id="memory-engine"></a>
