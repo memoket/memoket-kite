@@ -78,7 +78,15 @@ if sys.version_info < (3, 10):
 
 ## エージェント同士で共有するには
 
-ここまで試したのは、自分でメモを保存して読む操作です。Claude Code と Codex で同じプロジェクトのメモを共有する場合は、[エージェントの接続手順](https://github.com/memoket/memoket-kite/blob/v2.0.1/docs/agent-memory.md#quick-start)を参照してください。接続には継続して使える環境に MCP 対応版を入れ、まず `kite setup claude codex --print` で変更予定を確認します。
+ここまで試したのは、自分でメモを保存して読む操作です。Claude Code と Codex で同じプロジェクトのメモを共有する場合は、[エージェントの接続手順](https://github.com/memoket/memoket-kite/blob/v2.0.1/docs/agent-memory.md#quick-start)を参照してください。
+
+練習用の環境はすでに削除されています。ここからは、普段使う仮想環境 `.venv` に `memoket-kite[mcp]==2.0.1` を入れた場合の例です。`.venv` のあるフォルダで、まず登録予定を確認します。
+
+```sh
+.venv/bin/kite setup claude codex --print
+```
+
+インストール前に別の環境の `kite` を実行していると、シェルがその場所を覚えていることがあります。手元の Bash と zsh では、`kite` とだけ指定すると、MCP が入っていない方の環境が登録予定に出ました。表示された起動コマンドが意図した環境を指すか確認してください。2.0.1 の [`--print` は MCP の有無を確認する前に終了します](https://github.com/memoket/memoket-kite/blob/v2.0.1/src/memoket_kite/agent/hosts/agents.py#L485-L493)。この段階ではまだ登録も接続もしていません。
 
 接続後は、片方で架空の決定を保存し、もう片方で本文と出典を確認してみてください。読み手によっては本文が伏せられる場合もあります。会話からの情報抽出や、取り出したメモを使ってエージェントが回答する際には、設定したモデルの提供先に内容が送られることがあります。
 
