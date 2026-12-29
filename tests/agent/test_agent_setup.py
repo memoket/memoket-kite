@@ -1137,7 +1137,9 @@ def test_print_names_a_skill_path_once_when_an_agents_folder_is_the_shared_one(t
 
 def test_the_cli_refuses_an_unknown_agent(capsys):
     assert main(["setup", "vim"]) == 2
-    assert "unknown agent vim" in capsys.readouterr().err
+    error = capsys.readouterr().err
+    assert "unknown agent vim" in error
+    assert error.endswith("; for Muse for Mac, run kite setup muse\n")
 
 
 def test_every_agent_name_is_unique_and_listed():

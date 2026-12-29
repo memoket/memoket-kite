@@ -139,6 +139,7 @@ def create_server(memory: AgentMemory, *, read_only: bool = False) -> "MCPServer
     Field, ConfigDict = sdk.Field, sdk.ConfigDict
     InputRequiredResult, ToolAnnotations = sdk.InputRequiredResult, sdk.ToolAnnotations
 
+    memory.refresh_muse()
     memory_lock = anyio.Lock()
     # Refusal and stopped receipts must not wait behind a running call.
     workers = anyio.CapacityLimiter(inf)
@@ -164,6 +165,7 @@ def create_server(memory: AgentMemory, *, read_only: bool = False) -> "MCPServer
                     raise ToolError(str(error)) from error
                 raise ToolError("KITE memory is busy. Try again.")
             try:
+                await dispatch(memory.refresh_muse)
                 yield
             finally:
                 memory_lock.release()
@@ -468,7 +470,8 @@ def create_server(memory: AgentMemory, *, read_only: bool = False) -> "MCPServer
             else:
                 cleaned = "".join(c for c in reason if c.isprintable()).strip()
                 if not cleaned or len(reason) > MAX_REASON:
-                    raise ToolError(f"give a reason of 1 to {MAX_REASON} characters")
+                    async with serialized(timeout=LOCK_SECONDS):
+                        raise ToolError(f"give a reason of 1 to {MAX_REASON} characters")
                 request = await reserve_access(question, ids)
                 if isinstance(request, dict):
                     return as_json(request)

@@ -58,7 +58,7 @@ KEPT_COPY = re.compile(
     r"(?:damaged|replaced)-[0-9]{8}T[0-9]{6}Z(?:-[0-9]{1,4})?\.(?:xml|sqlite3|salt|tar\.gz)"
 )
 SIDECAR_FILE = re.compile(
-    rf"lock|salt|pending-secrets\.json|{re.escape(PENDING)}|receipts(?:\.[0-9]{{1,3}}|\.rotating)?\.jsonl"
+    rf"lock|salt|muse\.json|pending-secrets\.json|{re.escape(PENDING)}|receipts(?:\.[0-9]{{1,3}}|\.rotating)?\.jsonl"
     rf"|account-[a-f0-9]{{64}}\.json|receipts\.jsonl\.lock|{KEPT_COPY.pattern}"
 )
 _PENDING_LIMIT = 1 << 16

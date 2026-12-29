@@ -20,6 +20,7 @@ from memoket_kite._durable import (
     private_file,
     remove_file,
 )
+from memoket_kite.agent import muse
 from memoket_kite.agent.access import secret_names
 from memoket_kite.agent.diagnostics import policy_refusal
 from memoket_kite.agent.storage import DamagedMemory, receipt_log, receipts
@@ -350,6 +351,7 @@ def import_memory(
                     "this folder's rules"
                 )
         file.require_policy(here)
+        muse.clear(file)  # An import that cannot remove Muse's file must change nothing.
         file.sidecar.remove_staged()
         if pending is None:
             forgotten = root.find("forgotten")

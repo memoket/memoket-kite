@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from memoket_kite.agent import muse
 from memoket_kite.agent.access import grants, keychain, secret_names, secret_offers, secrets
 from memoket_kite.agent.access.reader import (
     AccessRequest,
@@ -892,6 +893,10 @@ class AgentMemory:
             once=once,
             deadline=deadline,
         )
+
+    def refresh_muse(self) -> None:
+        """Bring the file Muse reads up to date with the notes and rules."""
+        muse.refresh(self._file)
 
     def query_deadline(self) -> Deadline:
         return Deadline(self.query_seconds)

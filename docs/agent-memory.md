@@ -130,6 +130,60 @@ variable the agent sets to its project folder, or `--no-project`. The
 `kite setup` names in the table above are also the `--agent` values setup
 registers, except Claude Code, which setup registers as `claude-code`.
 
+### Share a project with Muse on Mac
+
+Muse runs in Meta's cloud and cannot start a local MCP server, but Muse for
+Mac can read a file on your computer. KITE can keep one project's shareable
+notes in such a file. This is off until you turn it on, for one project at a
+time. It needs macOS.
+
+1. In the project folder, run `kite setup muse --share .`
+2. Paste the sentence it prints into Muse.
+
+Then restart all open agents before using Muse. One that started before you
+updated KITE can forget a note and leave it in Muse's file until a newer
+`kite` command or agent runs.
+
+**Muse may send the whole file to its provider whenever you ask about the
+project.** Forgetting a note in KITE cannot remove what Muse already read.
+
+The file is `~/KITE for Muse/PROJECT-HASH.md`, readable only by your account.
+It holds up to 100 notes or 32 KiB, newest first: this project's notes and
+your `everywhere` preferences, as KITE would share them with an agent named
+`muse` without asking. Only notes in the `open` and `task` tiers go in, even
+if a rule or a grant lets agents read more. To leave more out, write a
+[policy rule](#check-or-change-the-policy) with `"agent": "muse"`. Held notes
+stay out and leave no mark. Attached memory and notes that
+an agent saved under the name `muse` stay out too. A note with an end date
+shows that date, and another person's words start with "Someone else said".
+
+KITE removes the file before each change to the memory and writes it again
+afterwards. If it cannot remove the file, the change stops and KITE says so.
+Each `kite` command, server start and memory tool call also checks whether the
+notes, the rules or the KITE version changed since KITE wrote the file, or a
+note in it expired. If so, KITE replaces it. KITE does not look for edits made
+to the file itself. There is no file while `policy.json` has errors or the
+project folder is missing. If you move the KITE home or the memory folder,
+share the project again.
+
+Muse differs from the connected agents:
+
+- KITE applies the rules when it writes the file, not when Muse reads it.
+- A held note gives Muse no card, and you cannot approve one for Muse.
+- When Muse reads the file, KITE writes no receipt.
+- Muse cannot save notes to KITE.
+- After you edit `policy.json` by hand, run any `kite` command, such as
+  `kite policy check`. Until then Muse can read the old file.
+- Muse can still read an expired note until KITE next runs.
+
+`kite setup muse` brings the file up to date and prints the sentence again.
+Sharing another project removes the first project's file. `kite setup muse
+--off` stops sharing and removes every file KITE wrote for Muse. Add `--print`
+to see what a command would do. The file keeps its name when you turn sharing
+off and on, so Muse can go on using the sentence it remembers. If two memory
+files share projects, `--off` removes every file but turns off only the memory
+you run it for. A copy of the memory folder, such as a backup, shares nothing.
+
 ### Check the connection
 
 Run `claude mcp get kite_memory` or `codex mcp get kite_memory`, then open
@@ -1025,6 +1079,7 @@ starting with `~/`. The memory commands and `kite mcp` accept `--home DIR`,
 | `grants.json.kite/pending.json` | Details of a grant change while its receipts are pending. |
 | `memory/agents.xml.kite/pending-secrets.json` | Pending keychain accounts during a write or recovery. |
 | `memory/agents.xml.kite/account-*.json` | Local account identifiers and salted fingerprints for committed items. |
+| `memory/agents.xml.kite/muse.json` | The project shared with [Muse](#share-a-project-with-muse-on-mac), its file and what KITE last wrote there. |
 | `memory/agents.sqlite3` | Notes, revision history, sources, topics, projects, tombstones, memory metadata, access grants and the index of secret names. Secret values stay in the system keychain. |
 | `memory/agents.sqlite3-wal` and `memory/agents.sqlite3-shm` | SQLite's write-ahead log and shared memory index while in use. |
 | `memory/agents.xml.kite/` | Writer lock, fingerprint salt, `receipts.jsonl` with up to three rotated logs and their lock file, `snapshots/`, any damaged file kept by a repair, any memory replaced by an import and, while an import is cut short, its record `import.json`. |
@@ -1221,6 +1276,9 @@ the import and changes nothing else. An import that kept nothing to go back
 to is ended instead, and the memory stays as it is.
 
 ### Back up and move
+
+After restoring a copy of the memory folder, run `kite setup muse --off`. To
+go on sharing with Muse, share the project again.
 
 Archives include receipts and placeholder notes. Grants, the index of secret
 names and keychain values stay on this computer. Import preserves the
@@ -1434,7 +1492,7 @@ including an agent with shell access, can read or change it. Governance
 guards against accidental disclosure through KITE's tools. The host
 controls filesystem sandboxing.
 Recognition covers listed terms and formats.
-Forgetting reaches the memory file and its folder only. Existing transcripts,
+Forgetting reaches the memory file, its folder and the file for Muse. Existing transcripts,
 model contexts, exports and other backups can still contain the original text.
 
 Use [the shared memory Python API](api.md#shared-agent-memory) for the same policy checks as the CLI.
@@ -1446,6 +1504,14 @@ server, and the `recall`, `query`, `overview`, `history` and `review` methods of
 Python API. Full-text exports can include held notes without read screening.
 
 ## Remove it
+
+If you shared a project with Muse on Mac, remove its file first:
+
+```bash
+kite setup muse --off
+```
+
+To stop Muse asking for the file, tell it to forget the sentence you pasted.
 
 Run the commands for each host you connected:
 
@@ -1517,6 +1583,7 @@ API. Follow a call from `commands.py` (CLI) or `mcp.py` (MCP) to
 - **Set up a host.** In `hosts/`, `catalog.py` lists supported agents and
   `agents.py` plans setup. `setup.py` installs the skill from `skill/SKILL.md`.
   `diagnostics.py` in the agent package quotes commands for PowerShell and POSIX shells.
+- **Share with Muse on Mac.** `muse.py` writes the notes file and keeps it current.
 
 For persistence, start at `storage/store.py`.
 `store.MemoryFile` coordinates transactions, XML migration and erasure.

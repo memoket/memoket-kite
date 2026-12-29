@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import sys
 from collections.abc import Sequence
+from contextlib import suppress
 from pathlib import Path
 
 from memoket_kite._terminal import (
@@ -14,11 +15,12 @@ from memoket_kite._terminal import (
     print_json,
     utf8_streams,
 )
-from memoket_kite.agent import PERSON, Caller, open_memory
+from memoket_kite.agent import PERSON, Caller, muse, open_memory
 from memoket_kite.agent.commands import configure_memory
 from memoket_kite.agent.hosts.agents import connect
 from memoket_kite.agent.hosts.catalog import NAMES
 from memoket_kite.agent.mcp import create_server
+from memoket_kite.agent.storage.store import open_file
 from memoket_kite.errors import ConfigurationError, KiteError, StorageError
 from memoket_kite.governance import NoteFacts, Request, load_policy, recognize
 from memoket_kite.governance.conformance import run_cases
@@ -34,6 +36,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     utf8_streams()
     args = _parser().parse_args(argv)
     try:
+        _refresh_muse(args)
         return args.run(args)
     except HandoffError as error:
         print(f"kite: {error}", file=sys.stderr)
@@ -48,6 +51,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         else:
             raise
         return 1
+
+
+def _refresh_muse(args: argparse.Namespace) -> None:
+    """Update Muse's file, except for a preview or --off. The command reports any bad path itself."""
+    if muse.on_mac() and not (getattr(args, "print", False) or getattr(args, "off", False)):
+        with suppress(KiteError, OSError, RuntimeError, ValueError):
+            muse.refresh(open_file(getattr(args, "memory", None), getattr(args, "home", None)))
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -112,7 +122,8 @@ def _parser() -> argparse.ArgumentParser:
         help="connect the coding agents on this computer to the shared memory",
         description="With no AGENT, connect every supported agent found on this computer: "
         + ", ".join(NAMES)
-        + ".",
+        + ". Muse for Mac reads a file instead and is set up on its own with "
+        "kite setup muse --share PATH.",
     )
     setup.add_argument("agents", nargs="*", metavar="AGENT", help="only these agents")
     setup.add_argument("--print", action="store_true", help="only print what would change")
@@ -121,7 +132,15 @@ def _parser() -> argparse.ArgumentParser:
         action="store_true",
         help="replace an existing kite_memory entry or an edited skill",
     )
-    setup.set_defaults(run=_setup)
+    # Kept as text: Path("") reads as ".", which would share the current folder.
+    sharing = setup.add_mutually_exclusive_group()
+    sharing.add_argument(
+        "--share",
+        metavar="PATH",
+        help="with muse, keep a file of this project's shareable notes for Muse for Mac",
+    )
+    sharing.add_argument("--off", action="store_true", help="with muse, remove that file")
+    setup.set_defaults(run=_setup, parser=setup)
 
     handoff = commands.add_parser(
         "handoff", help="continue a conversation in Codex or Claude Code, with a receipt"
@@ -240,10 +259,18 @@ def _mcp(args: argparse.Namespace) -> int:
 
 
 def _setup(args: argparse.Namespace) -> int:
+    if "muse" in args.agents or args.share is not None or args.off:
+        if args.agents != ["muse"]:
+            args.parser.error(
+                "set up muse on its own: kite setup muse --share PATH, or --off to stop"
+            )
+        muse.setup(args.share, off=args.off, print_only=args.print)
+        return 0
     unknown = [name for name in args.agents if name not in NAMES]
     if unknown:
         print(
-            f"kite setup: unknown agent {unknown[0]}; choose from {', '.join(NAMES)}",
+            f"kite setup: unknown agent {unknown[0]}; choose from {', '.join(NAMES)}"
+            "; for Muse for Mac, run kite setup muse",
             file=sys.stderr,
         )
         return 2

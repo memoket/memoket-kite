@@ -77,6 +77,10 @@ To connect only some, list them by name:
 kite setup cursor zed
 ```
 
+**Muse for Mac** reads project notes from a file KITE keeps on your Mac. In your project
+folder, run `kite setup muse --share .`, then paste the sentence it prints into Muse. Muse may
+send the file to its provider. See [the details](https://github.com/memoket/memoket-kite/blob/main/docs/agent-memory.md#share-a-project-with-muse-on-mac).
+
 Claude Desktop chats don't belong to a project, so they only share preferences that apply
 everywhere. See [Shared agent memory](https://github.com/memoket/memoket-kite/blob/main/docs/agent-memory.md#quick-start) for agent names,
 the changes setup makes and how to [remove KITE](https://github.com/memoket/memoket-kite/blob/main/docs/agent-memory.md#remove-it).

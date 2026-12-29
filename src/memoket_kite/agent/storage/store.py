@@ -7,7 +7,7 @@ import os
 import sqlite3
 import xml.etree.ElementTree as ET
 from collections.abc import Iterator, Sequence
-from contextlib import ExitStack, contextmanager, suppress
+from contextlib import ExitStack, contextmanager, nullcontext, suppress
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -336,7 +336,10 @@ class MemoryFile:
         policy: str | None = None,
     ) -> str | None:
         """Validate, retire erased copies, commit and snapshot the new memory."""
+        from memoket_kite.agent import muse  # Its reader imports this module.
+
         self._validate(db, rows, added)
+        muse.clear(self)
         version = None
         if (erase or copies) and staged is None:
             if copies:
@@ -382,15 +385,13 @@ class MemoryFile:
             self._publish(staged, existing=existing, retire_legacy=retire_legacy)
         elif erase or copies:
             problem = self._finish(db, wait=True, version=version)
-        if keep:
-            try:
-                if staged:
-                    with sql.connection(self.path) as source:
-                        self.sidecar.keep_version(source)
-                else:
-                    self.sidecar.keep_version(db)
-            except (OSError, StorageError, sqlite3.Error):
-                pass  # The change committed. Check reports a missing current snapshot.
+        try:
+            with sql.connection(self.path) if staged else nullcontext(db) as source:
+                muse.publish(self, source)
+                if keep:
+                    self.sidecar.keep_version(source)
+        except (OSError, StorageError, sqlite3.Error):
+            pass  # The change committed. Check reports a missing current snapshot.
         return problem
 
     def _finish(
@@ -487,6 +488,9 @@ class MemoryFile:
         if version.suffix == ".xml":
             self.install(data, policy=current_policy(self.home)[0], keep=False)
             return
+        from memoket_kite.agent import muse  # Its reader imports this module.
+
+        muse.clear(self)
         try:
             existing = sql.exists(self.path)
             staged = self.sidecar.stage(b"")
