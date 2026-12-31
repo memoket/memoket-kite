@@ -10,6 +10,8 @@
 - `may_supersede` lists up to three earlier notes with similar words and now includes their text.
 - A merged note too large for one reply comes back with the newest sources that fit.
 - Agents are asked to check memory before their first change or recommendation and to save what later sessions need before they finish.
+- `kite setup muse --share .` keeps a file of the project notes your policy allows, for [Muse for Mac](docs/agent-memory.md#share-a-project-with-muse-on-mac) to read.
+- `kite setup grok-bot` prints a read-only connector to add in [Grok Bot](docs/agent-memory.md#connect-grok-bot). Grok Bot runs it on your computer.
 
 ### Upgrading
 

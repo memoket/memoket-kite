@@ -31,6 +31,7 @@ from memoket_kite.agent.hosts.catalog import (
 from memoket_kite.agent.hosts.catalog import (
     Agent as Agent,
 )
+from memoket_kite.agent.hosts.project import find_project
 from memoket_kite.agent.hosts.registration import INSTALL_HINT
 from memoket_kite.agent.hosts.setup import (
     EditedSkill,
@@ -459,6 +460,52 @@ def _shared_skill(results: list[Result], m: Machine, force: bool) -> Result | No
     except FAILURES as error:
         result.problem = str(error)
     return result
+
+
+def print_grok_bot_connector(
+    directory: str | os.PathLike[str] = ".",
+    *,
+    executable: Path | None = None,
+    environ: Mapping[str, str] = os.environ,
+) -> None:
+    """Print a connector to paste, because Grok Bot keeps connectors in the person's account.
+
+    The server is read-only: the Bot also reads mail and web pages, which could tell it what
+    to write.
+    """
+    project = find_project(directory)
+    if project is None:
+        raise SetupError("run kite setup grok-bot in the folder of the project to share")
+    if _mcp_missing():
+        raise SetupError(f"{INSTALL_HINT}, then kite setup grok-bot again")
+    # The server resolves the folder again. A root inside another repository would become that one.
+    folder = project.root if find_project(project.root) == project else Path(directory).resolve()
+    title = re.sub(r"[^A-Za-z0-9]+", "-", project.name).strip("-") or "memory"
+    command = str(executable or kite_executable())
+    location = location_args(environ)
+    args = [
+        "mcp",
+        "--agent=grok-bot",
+        f"--project={folder}",
+        "--read-only",
+        *(f"{flag}={path}" for flag, path in zip(location[::2], location[1::2])),
+    ]
+    if any(value != value.strip() or len(value.splitlines()) > 1 for value in (command, *args)):
+        raise SetupError("a folder name with a line break or a space at its end cannot be pasted")
+    print(
+        "Paste this into a chat with your personal Grok Bot:\n\n"
+        "Add a custom connector that runs on my computer, not on yours. Use these exact values:\n"
+        f"Name: kite-{title}\n"
+        f"Command: {command}\n"
+        "Arguments, one per line:"
+    )
+    print("\n".join(args))
+    print(
+        "\nIf the card it shows offers This computer, choose that and add the connector. If not, "
+        "open Connect apps > Add a custom connector, set Type to Command and Run on to This "
+        "computer, and enter the values there. If This computer is missing there too, your "
+        "account doesn't have local connectors yet."
+    )
 
 
 def connect(

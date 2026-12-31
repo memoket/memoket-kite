@@ -81,6 +81,10 @@ kite setup cursor zed
 folder, run `kite setup muse --share .`, then paste the sentence it prints into Muse. Muse may
 send the file to its provider. See [the details](https://github.com/memoket/memoket-kite/blob/main/docs/agent-memory.md#share-a-project-with-muse-on-mac).
 
+**Grok Bot** can read project notes if your account lets connectors run on your computer. In
+your project folder, run `kite setup grok-bot` and follow the steps it prints. See
+[the details](https://github.com/memoket/memoket-kite/blob/main/docs/agent-memory.md#connect-grok-bot).
+
 Claude Desktop chats don't belong to a project, so they only share preferences that apply
 everywhere. See [Shared agent memory](https://github.com/memoket/memoket-kite/blob/main/docs/agent-memory.md#quick-start) for agent names,
 the changes setup makes and how to [remove KITE](https://github.com/memoket/memoket-kite/blob/main/docs/agent-memory.md#remove-it).

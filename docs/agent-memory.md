@@ -130,6 +130,42 @@ variable the agent sets to its project folder, or `--no-project`. The
 `kite setup` names in the table above are also the `--agent` values setup
 registers, except Claude Code, which setup registers as `claude-code`.
 
+### Connect Grok Bot
+
+Grok Bot runs in its vendor's cloud, but its desktop app can start a connector
+on your computer. Grok Bot keeps connectors in your account, so `kite setup`
+cannot add one for you. In the project folder, run:
+
+```bash
+kite setup grok-bot
+```
+
+Paste the message it prints into a chat with your personal Bot. If the card it
+shows offers **This computer**, choose that and add the connector. If not, open
+**Connect apps > Add a custom connector**, set **Type** to **Command** and
+**Run on** to **This computer**, and enter the values there. If **This
+computer** is missing there too, your account does not have local connectors
+yet. When the Bot first uses KITE, choose **Connect**, then **Allow once** for
+each read it asks about.
+
+The desktop app must be running when the Bot uses KITE. Use an installed copy
+of KITE: one that runs through `uvx` can disappear when you clear its cache.
+
+KITE applies your [policy](#check-or-change-the-policy) at each read, held
+notes come back as cards, and receipts name `grok-bot`.
+
+- By default, the Bot searches this project and your `everywhere` preferences.
+  For another project, run the command there and add another connector. Like the
+  other agents, the Bot can also search other projects. See
+  [Projects and scopes](#projects-and-scopes) to restrict that.
+- It is read-only, because a web page or an email that the Bot reads could tell
+  it what to save. Without `--read-only`, the Bot can save and delete notes and
+  append conversations to attached memory that allows it.
+- The connector follows Grok Bot's permission setting for your computer. To
+  approve each call, set its own **Execution permission** to **Ask every time**.
+
+The notes it reads go to its provider, as with any cloud agent.
+
 ### Share a project with Muse on Mac
 
 Muse runs in Meta's cloud and cannot start a local MCP server, but Muse for
@@ -193,6 +229,8 @@ CLI) with `overview`, `recall`, `query`, `history`, `request_access`, `remember`
 `remember_conversation` and `forget`. The host may prefix names, as in `mcp__kite_memory__recall`.
 Add `--read-only` to the server command to offer only `overview`, `recall`, `query`,
 `history` and `request_access`. This limits approvals to the current session.
+In Grok Bot, look for the connector's name, such as `kite-harbor`, and those
+five tools.
 
 From your project folder, try the same memory from the terminal:
 
@@ -1512,6 +1550,7 @@ kite setup muse --off
 ```
 
 To stop Muse asking for the file, tell it to forget the sentence you pasted.
+If you connected Grok Bot, delete each KITE connector in its app.
 
 Run the commands for each host you connected:
 

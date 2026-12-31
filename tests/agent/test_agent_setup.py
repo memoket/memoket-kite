@@ -18,7 +18,7 @@ from memoket_kite.agent.hosts import agents, catalog, configfile
 from memoket_kite.agent.hosts.agents import MARKETPLACE, connect
 from memoket_kite.agent.hosts.catalog import AGENTS, NAMES
 from memoket_kite.agent.hosts.configfile import CONFLICT, UNCHANGED, load_jsonc, set_json_entry
-from memoket_kite.agent.hosts.project import launch_directory
+from memoket_kite.agent.hosts.project import find_project, launch_directory
 from memoket_kite.agent.hosts.setup import SHIPPED_SKILLS, skill_text
 from memoket_kite.cli import _parser, main
 from tests.fake_windows import windows_environment
@@ -1139,7 +1139,76 @@ def test_the_cli_refuses_an_unknown_agent(capsys):
     assert main(["setup", "vim"]) == 2
     error = capsys.readouterr().err
     assert "unknown agent vim" in error
-    assert error.endswith("; for Muse for Mac, run kite setup muse\n")
+    assert error.endswith(
+        "; for Muse for Mac, run kite setup muse; for Grok Bot, run kite setup grok-bot\n"
+    )
+
+
+def _connector(shown: str) -> tuple[str, str, list[str]]:
+    """The name, command and arguments in the message for Grok Bot."""
+    message = shown.split("\n\n")[1].splitlines()
+    name, command = (line.partition(": ")[2] for line in message[1:3])
+    return name, command, message[4:]
+
+
+def test_grok_bot_gets_a_read_only_connector_to_paste(tmp_path, capsys, monkeypatch):
+    project = tmp_path / "记忆 & harbor's demo"
+    (project / ".git").mkdir(parents=True)
+    (project / "src").mkdir()
+    kite = tmp_path / "Program Files" / "kite.exe"
+    location = {"KITE_HOME": str(tmp_path / "kite home"), "KITE_MEMORY": str(tmp_path / "m.db")}
+    agents.print_grok_bot_connector(project / "src", executable=kite, environ=location)
+    name, command, arguments = _connector(capsys.readouterr().out)
+    assert (name, command) == ("kite-harbor-s-demo", str(kite))
+    args = _parser().parse_args(arguments)
+    assert (args.agent, args.project, args.read_only) == ("grok-bot", str(project.resolve()), True)
+    assert (str(args.home), str(args.memory)) == (location["KITE_HOME"], location["KITE_MEMORY"])
+
+    monkeypatch.chdir(project)
+    assert main(["setup", "grok-bot"]) == 0
+    assert "--read-only" in _connector(capsys.readouterr().out)[2]
+
+
+def test_grok_bot_opens_the_project_that_setup_found(tmp_path, capsys):
+    """A checkout keeps its Git folder inside another repository."""
+    outer, checkout = tmp_path / "outer", tmp_path / "checkout"
+    (outer / ".git").mkdir(parents=True)
+    checkout.mkdir()
+    subprocess.run(
+        ["git", "init", "-q", "--separate-git-dir", outer / "checkout.git", checkout], check=True
+    )
+    agents.print_grok_bot_connector(checkout, executable=KITE, environ={})
+    folder = _parser().parse_args(_connector(capsys.readouterr().out)[2]).project
+    assert find_project(folder) == find_project(checkout)
+
+
+def test_grok_bot_needs_a_project_and_is_set_up_on_its_own(tmp_path, capsys, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.chdir(tmp_path)
+    assert main(["setup", "grok-bot"]) == 1
+    shown = capsys.readouterr()
+    assert not shown.out and "in the folder of the project to share" in shown.err
+    for extra in (["codex"], ["--share", "."], ["--off"]):
+        with pytest.raises(SystemExit):
+            main(["setup", "grok-bot", *extra])
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows does not allow these names")
+@pytest.mark.parametrize("name", ["shop\n--project=other", "shop "])
+def test_grok_bot_gets_no_folder_that_a_paste_would_change(name, tmp_path, capsys):
+    (tmp_path / name).mkdir()
+    with pytest.raises(agents.SetupError, match="cannot be pasted"):
+        agents.print_grok_bot_connector(tmp_path / name, executable=KITE, environ={})
+    assert not capsys.readouterr().out
+
+
+def test_grok_bot_waits_for_the_mcp_extra(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(agents, "_mcp_missing", lambda: True)
+    monkeypatch.chdir(tmp_path)
+    assert main(["setup", "grok-bot"]) == 1
+    shown = capsys.readouterr()
+    assert not shown.out and "then kite setup grok-bot again" in shown.err
 
 
 def test_every_agent_name_is_unique_and_listed():

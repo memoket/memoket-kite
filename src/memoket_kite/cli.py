@@ -17,7 +17,7 @@ from memoket_kite._terminal import (
 )
 from memoket_kite.agent import PERSON, Caller, muse, open_memory
 from memoket_kite.agent.commands import configure_memory
-from memoket_kite.agent.hosts.agents import connect
+from memoket_kite.agent.hosts.agents import connect, print_grok_bot_connector
 from memoket_kite.agent.hosts.catalog import NAMES
 from memoket_kite.agent.mcp import create_server
 from memoket_kite.agent.storage.store import open_file
@@ -122,8 +122,9 @@ def _parser() -> argparse.ArgumentParser:
         help="connect the coding agents on this computer to the shared memory",
         description="With no AGENT, connect every supported agent found on this computer: "
         + ", ".join(NAMES)
-        + ". Muse for Mac reads a file instead and is set up on its own with "
-        "kite setup muse --share PATH.",
+        + ". Two apps are set up on their own. For Muse for Mac, which reads a file, run "
+        "kite setup muse --share PATH. For Grok Bot, kite setup grok-bot prints a message "
+        "to paste into its chat.",
     )
     setup.add_argument("agents", nargs="*", metavar="AGENT", help="only these agents")
     setup.add_argument("--print", action="store_true", help="only print what would change")
@@ -266,11 +267,16 @@ def _setup(args: argparse.Namespace) -> int:
             )
         muse.setup(args.share, off=args.off, print_only=args.print)
         return 0
+    if "grok-bot" in args.agents:
+        if args.agents != ["grok-bot"]:
+            args.parser.error("set up grok-bot on its own: kite setup grok-bot")
+        print_grok_bot_connector()
+        return 0
     unknown = [name for name in args.agents if name not in NAMES]
     if unknown:
         print(
             f"kite setup: unknown agent {unknown[0]}; choose from {', '.join(NAMES)}"
-            "; for Muse for Mac, run kite setup muse",
+            "; for Muse for Mac, run kite setup muse; for Grok Bot, run kite setup grok-bot",
             file=sys.stderr,
         )
         return 2
